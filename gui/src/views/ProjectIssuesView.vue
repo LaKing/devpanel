@@ -216,6 +216,8 @@ function tagsFor (item) {
   else if (run.status === 'paused') tags.push({ key: 'paused', text: 'paused', color: 'info', icon: '$pause', title: 'The run is paused, waiting for a person' })
   else if (run.live) tags.push({ key: 'live', text: run.status, color: 'primary', live: true, title: 'A run is in progress' })
   else if (run.status === 'completed' && run.outcome === 'resolved') tags.push({ key: 'result', text: RESULT_TEXT[run.result] ?? run.result ?? 'completed', color: 'success', title: `${run.resultLabel ?? 'The last run reached closure'}. The issue itself is decided by its disposition.` })
+  // A run landed by hand (run.landed) keeps its blocked status; its result says delivered, and that is what the row shows.
+  else if (run.resultReason === 'manual-landing' || (run.result === 'delivered' && run.status !== 'completed')) tags.push({ key: 'result', text: 'delivered', color: 'success', title: `${run.resultLabel ?? 'Landed by hand'}. The issue itself is decided by its disposition.` })
   else if (run.status === 'blocked') tags.push({ key: 'blocked', text: BLOCKED_TEXT[run.blockedReason] ?? 'blocked', color: 'warning', title: `Blocked: ${run.blockedReason ?? 'no reason recorded'}` })
   else if (run.status === 'cancelled') tags.push({ key: 'cancelled', text: 'cancelled', title: 'The last run was stopped' })
   else if (run.status === 'failed') tags.push({ key: 'failed', text: 'failed', color: 'warning', title: `Failed: ${run.blockedReason ?? 'no reason recorded'}` })
