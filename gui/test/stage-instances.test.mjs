@@ -11,7 +11,7 @@ import { currentOwner } from '../server/runtime/lock.mjs'
 import { slotDirectory } from '../server/runtime/drive-slots.mjs'
 import { modulesDrive } from '../server/runtime/modules-tier.mjs'
 import { checkSummary } from '../server/runtime/check-summary.mjs'
-import { CREATE_ID, driveCommands, INSTANCE_NAME, instanceName, instanceVerdict, instanceWords, START_ID } from '../server/runtime/instance-drive.mjs'
+import { CREATE_ID, cycleInstanceName, driveCommands, INSTANCE_NAME, instanceName, instanceVerdict, instanceWords, START_ID } from '../server/runtime/instance-drive.mjs'
 import { destroyInstance, destroyRunInstances, holdInstance, holdsInstance, instanceCap, LOCAL_HOST, sweepInstances } from '../server/runtime/stage-instances.mjs'
 import { createSupervisor } from '../server/supervisor.mjs'
 import { createFullVerification, driveIdOf } from '../server/full-verification.mjs'
@@ -379,7 +379,9 @@ export default async function (t) {
       await destroyInstance(other.name, { reason: 'run-completed' })
       await fv.settle()
       const entry = await entryOf()
-      const name = instanceName(driveIdOf(started.id, P))
+      // The cycle's own instance name (cycleInstanceName), not the drive id's; the drive id stays on the slot's owner.
+      const name = cycleInstanceName(started.id, P)
+      t.eq('the instance is named for the cycle, apart from the drive id', [name.startsWith(`dp-fv-${started.date.replaceAll('-', '')}-`), name === instanceName(driveIdOf(started.id, P)), name.length - 3 <= 32], [true, false, true])
       t.eq('then it creates its own instance from the snapshot, runs the whole suite and the collectors, and destroys it', await lines(), ['create', 'start', 'ready', 'suite', 'collect', 'log', 'destroy'])
       t.eq('green, on that instance, the wait recorded', [entry.verdict, entry.instance.name, entry.waits?.[0]?.reason, entry.suiteRan?.command, entry.coverageEstablished], ['green', name, 'instances-full', 'full-suite', true])
       t.eq('the instance is gone, its slot free, the snapshot released', [await exists(path.join(dir, 'instances', name)), holdsInstance(name), entry.instance.destroyed.passed, entry.workspace.released, await exists(entry.workspace.path)], [false, false, true, true, false])

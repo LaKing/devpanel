@@ -712,6 +712,15 @@ instance"): no run and no release. The cycle snapshots each project's developmen
 it stands (always as a `working-tree` base, uncommitted deliveries included, whatever base the project's runs take; the framework composed with its application by the
 instance's own `create`, as the modules tier does it), creates a dynamic instance of the
 cycle's own from it (counted against `testDrive.maxInstances`, waiting for a free slot),
+named `dp-fv-<yyyymmdd>-<n>-<h>`: the cycle id's date and ordinal and the first 8 hex characters of
+the project id's sha256 (`dp-fv-20261201-1-8472569e` for `shop.example-project` in cycle `2026-12-01.1`;
+instance-drive.mjs `cycleInstanceName`). The name applies to an entry driven on an instance of its own, depends
+only on the cycle id and the project id, and has at most 30 characters after `dp-` (an ordinal of more than 9
+digits throws), shorter than a run's 36, so the framework's longest Unix socket path under
+`<instance root>/<name>/runtime/processes/` stays under its 107-byte limit; two project ids sharing those 8 hex
+characters in one cycle is taken not to occur. The entry records both this name (`instance.name`) and the drive
+id `fv-<cycle id>-<project>` (`driveId`: snapshot ref, directory, `DEVPANEL_RUN_ID`), which maps the name back
+to its project;
 runs the project's whole suite there (`modules.instance.fullSuite.test`) and, where the
 project declares browser checks, its whole browser run (`fullSuite.browser`), then the
 collectors, and destroys the instance however the drive ended. The base stage instance of

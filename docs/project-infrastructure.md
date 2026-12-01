@@ -540,7 +540,8 @@ Every command names the instance (`{{instance}}` or `{{instanceName}}`); none ta
 `{{files}}`, `{{filter}}` or `{{filters}}`; the tier's own `finallyCommands` must name it too
 once `fullSuite` is declared, and a selftest report must be collected (the suite or a
 finalizer with `report: selftest`). The instance's name is derived from the cycle and project
-(`fv-<cycle id>-<project>`, the drive's `DEVPANEL_RUN_ID` too), it takes an instance slot of
+as tactical-playbooks.md "Full verification cycles" states, apart from the drive id `fv-<cycle id>-<project>`
+(the drive's `DEVPANEL_RUN_ID`, its directory and snapshot ref), it takes an instance slot of
 `testDrive.maxInstances` and waits for one, as a run's does (no drive slot), and it is
 destroyed when the drive ends, whatever the outcome; an interrupted cycle's instance is
 destroyed at the next start (`recover()`, and the sweep of dead owners). Everything the drive

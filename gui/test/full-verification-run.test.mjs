@@ -11,7 +11,6 @@ import { createSupervisor, supportedActions } from '../server/supervisor.mjs'
 import { explainRun } from '../server/runtime/run-explanation.mjs'
 import { runResult } from '../server/runtime/run-result.mjs'
 import { awaitsAutoResume } from '../server/runtime/run-control.mjs'
-import { instanceName } from '../server/runtime/instance-drive.mjs'
 import { listRuns, getRun } from '../server/runs-api.mjs'
 import { sandbox, cleanupSandboxes, startCycleByHand } from './helpers.mjs'
 
@@ -152,7 +151,8 @@ async function panel ({ root, dir, issueIds, paused = [], harnessDir, changesOf 
       })
       return { result: how === 'aborted' ? 'failed' : 'passed', dir: path.join('checks', dirName), commands: [{ id: 'full-suite', passed: how !== 'aborted', exitCode: how === 'aborted' ? 143 : 0 }], stageInstance: { name: target.stageInstance.name, root: target.stageInstance.root, host: HOST, slot: 0, cap: 4, fresh: true, state: 'live' } }
     },
-    destroyInstances: async (driveId) => { calls.destroys.push(driveId); return [{ name: instanceName(driveId), passed: true }] },
+    // What stage-instances.mjs destroyRunInstances answers: the instances the drive held, by their own names (one project here).
+    destroyInstances: async (driveId) => { calls.destroys.push(driveId); return [...new Set(calls.drives)].map((name) => ({ name, passed: true })) },
     coverageOf: async () => ({ basis: 'cycle-snapshot', covered: [], indeterminate: [], notShipped: [] }),
     deliveriesOf: async () => [],
     projectPathOf: async (project) => `/fixture/${project}`,

@@ -1,10 +1,11 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
 import { createFullVerification, derivedVerdict, driveIdOf } from '../server/full-verification.mjs'
 import { manualClock } from '../server/runtime/clock.mjs'
-import { driveCommands, instanceName } from '../server/runtime/instance-drive.mjs'
+import { cycleInstanceName, driveCommands, INSTANCE_NAME, instanceName } from '../server/runtime/instance-drive.mjs'
 import { deliveryCounts } from '../server/verification-trigger.mjs'
 import { createSupervisor, supportedActions } from '../server/supervisor.mjs'
 import { readVerificationFile, VERIFICATION_PAGE_CHARS } from '../server/runtime/check-log.mjs'
@@ -79,7 +80,7 @@ function seams ({ issuesDir, infra, outcome, deliveries = {}, covered = () => ({
     async ensureRunHome () { throw new Error('an instance stage has no run home') }
   }
   const drive = async ({ target, runDir, dirName, runId }) => {
-    calls.targets.push(target)
+    calls.targets.push({ ...target, runId })
     const commands = [...driveCommands(target, true), ...(target.finallyCommands ?? [])]
     calls.commands.push(...commands.map((c) => c.run), target.stageInstance.destroy.run)
     const dir = path.join(runDir, 'checks', dirName)
@@ -95,7 +96,8 @@ function seams ({ issuesDir, infra, outcome, deliveries = {}, covered = () => ({
     provision: async (args) => { calls.provisions.push(args); const p = path.join(args.root, `worktree-${args.runId}`); await fs.mkdir(p, { recursive: true }); return { path: p, baseCommit: 'snap', isolation: 'git-worktree' } },
     releaseWorkspace: async (w) => { calls.releases.push(w.path) },
     drive,
-    destroyInstances: async (driveId) => { calls.destroys.push(driveId); return [{ name: instanceName(driveId), passed: true, reason: 'cycle-ended' }] },
+    // What stage-instances.mjs destroyRunInstances answers: every instance the drive id holds, by its own name.
+    destroyInstances: async (driveId) => { calls.destroys.push(driveId); return [...new Set(calls.targets.filter((tg) => tg.runId === driveId).map((tg) => tg.stageInstance.name))].map((name) => ({ name, passed: true, reason: 'cycle-ended' })) },
     coverageOf: async ({ project, candidates }) => { const c = covered(project, candidates) ?? {}; return { basis: 'cycle-snapshot', covered: (c.covered ?? candidates ?? []).map((runId) => ({ runId })), indeterminate: (c.indeterminate ?? []).map((runId) => ({ runId, reason: 'snapshot-differs' })), notShipped: [] } },
     deliveriesOf: async (project) => deliveries[project] ?? [],
     projectPathOf: async (project) => `/fixture/${project}`,
@@ -149,9 +151,11 @@ export default async function (t) {
       t.eq('the project without an instance on that host is refused, never released to', [shop.verdict, shop.refusal?.code], ['red', 'HOST_HAS_INSTANCES'])
       t.eq('and its playbook was not even resolved', s.calls.resolves, ['app-project'])
       t.eq('the record names the protected host and who declares its instances', record.protectedHosts, { [HOST]: ['app-project'] })
-      t.ok('every command of the cycle names its instance', s.calls.commands.every((run) => run.includes(`/opt/stage-instances/${instanceName(driveId)}`) || run.includes(instanceName(driveId))), s.calls.commands.join(' | '))
+      const named = cycleInstanceName(record.id, 'app-project')
+      t.ok('every command of the cycle names its instance', s.calls.commands.every((run) => run.includes(`/opt/stage-instances/${named}`) || run.includes(named)), s.calls.commands.join(' | '))
       t.eq('no command names the base instance\'s root', s.calls.commands.filter((run) => run.includes(BASE)), [])
-      t.eq('the record names the instance it used', [app.mode, app.instance.name, app.instance.root, app.driveId], ['instance', instanceName(driveId), `/opt/stage-instances/${instanceName(driveId)}`, driveId])
+      t.eq('the record names the instance it used', [app.mode, app.instance.name, app.instance.root, app.driveId], ['instance', named, `/opt/stage-instances/${named}`, driveId])
+      t.ok('the instance is named apart from the drive id: the cycle\'s date and number, then 8 hex of the project id\'s sha256', /^dp-fv-20261114-1-[0-9a-f]{8}$/.test(named) && named !== instanceName(driveId), named)
       t.eq('its candidate: the development checkout, snapshotted as a run\'s working-tree base', [s.calls.provisions[0].projectPath, s.calls.provisions[0].runId, s.calls.provisions[0].policy.base, app.snapshot.baseCommit], ['/fixture/app-project', driveId, 'working-tree', 'snap'])
       t.eq('the instance is destroyed and the snapshot released at the cycle\'s end', [s.calls.destroys, s.calls.releases.length, app.instance.destroyed.passed, app.workspace.released], [[driveId], 1, true, true])
       t.eq('green: the suite ran, compared with no earlier instance drive', [app.verdict, app.check.gating, app.suiteRan?.command, app.coverageEstablished], ['green', 'passed', 'full-suite', true])
@@ -163,7 +167,7 @@ export default async function (t) {
       t.eq('one red entry (the refused project) makes the cycle red, and red opens its issue', [record.verdict, s.calls.issues.map((i) => i.project)], ['red', ['shop-project']])
       const notice = s.calls.ended[0]
       t.eq('the top-level supervisor is told once, with the outcome and the record', [s.calls.ended.length, notice.cycleId, notice.verdict, notice.record], [1, record.id, 'red', path.join(verificationDir, record.date, 'cycle.json')])
-      t.eq('and where each entry\'s evidence is, and what it covered', notice.projects.map((p) => [p.project, p.instance, p.evidence, p.covered]), [['app-project', instanceName(driveId), app.evidence.dir, ['r1']], ['shop-project', null, null, []]])
+      t.eq('and where each entry\'s evidence is, and what it covered', notice.projects.map((p) => [p.project, p.instance, p.evidence, p.covered]), [['app-project', named, app.evidence.dir, ['r1']], ['shop-project', null, null, []]])
       t.eq('the cycle resolved no issue', s.calls.dispositions, 0)
     }
 
@@ -175,7 +179,7 @@ export default async function (t) {
       const record = await (await cycle(s, verificationDir)).run()
       const app = record.projects[0]
       t.eq('the drive threw: red, the instance destroyed, the snapshot released', [app.verdict, app.refusal.message, s.calls.destroys.length, s.calls.releases.length, app.coverageEstablished], ['red', 'ssh: connection reset', 1, 1, false])
-      t.eq('and its issue opened, naming the drive', s.calls.issues[0].input.includes(`on stage instance \`${instanceName(driveIdOf(record.id, 'app-project'))}\``), true)
+      t.eq('and its issue opened, naming the drive', s.calls.issues[0].input.includes(`on stage instance \`${cycleInstanceName(record.id, 'app-project')}\``), true)
 
       const bare = seams({ issuesDir: await temp('devpanel-fvi-bare-'), infra: { 'app-project': instanceInfra({ fullSuite: false }) }, outcome: passing() })
       const bareRecord = await (await cycle(bare, path.join(bare.options.issues.ISSUES_DIR, '.verification'))).run()
@@ -769,7 +773,7 @@ export default async function (t) {
       const record = await run()
       const by = Object.fromEntries(record.projects.map((p) => [p.project, p]))
       const frameworkDrive = driveIdOf(record.id, 'framework-project')
-      t.eq('no instance, resolve, snapshot or suite for the framework', [s.calls.resolves, s.calls.provisions.filter((a) => a.runId === frameworkDrive).length, s.calls.targets.filter((tg) => tg.stageInstance.name === instanceName(frameworkDrive)).length, s.calls.destroys.includes(frameworkDrive)], [['site-project'], 0, 0, false])
+      t.eq('no instance, resolve, snapshot or suite for the framework', [s.calls.resolves, s.calls.provisions.filter((a) => a.runId === frameworkDrive).length, s.calls.targets.filter((tg) => tg.stageInstance.name === cycleInstanceName(record.id, 'framework-project')).length, s.calls.destroys.includes(frameworkDrive)], [['site-project'], 0, 0, false])
       const fw = by['framework-project']
       t.eq('its entry is derived from the instance entry, and green', [fw.mode, fw.state, fw.verdict, fw.derived.from.map((f) => [f.project, f.verdict, f.state, f.suiteRan, f.coverageEstablished, f.links]), fw.derived.red, fw.driveId, fw.instance, fw.snapshot], ['derived', 'settled', 'green', [['site-project', 'green', 'settled', true, true, [{ path: 'fw', prefix: 'lib' }]]], [], undefined, undefined, undefined])
       t.eq('it establishes coverage like the entries it comes from; it is not a static verified-through entry', [fw.coverageEstablished, fw.suiteRan, fw.verifiedThrough], [true, true, undefined])
@@ -859,18 +863,20 @@ export default async function (t) {
     {
       const dir = await temp('devpanel-fvi-recover-derived-')
       const verificationDir = path.join(dir, '.verification')
-      const site = { project: 'site-project', stage: 'stage', host: HOST, mode: 'instance', state: 'running', driveId: 'fv-x-site-project', instance: { name: instanceName('fv-x-site-project') } }
+      const site = { project: 'site-project', stage: 'stage', host: HOST, mode: 'instance', state: 'running', driveId: 'fv-x-site-project', instance: { name: cycleInstanceName('2026-11-14.1', 'site-project') } }
       const deriving = { project: 'framework-project', stage: 'stage', host: HOST, mode: 'derived', state: 'deriving', startedAt: '2026-11-14T09:20:00.000Z' }
       const deferred = { project: 'other-framework-project', stage: 'stage', host: HOST, mode: 'instance', state: 'deferred', derivation: { state: 'pending', instances: ['site-project'] } }
       await fs.mkdir(path.join(verificationDir, '2026-11-14'), { recursive: true })
       await fs.writeFile(path.join(verificationDir, '2026-11-14', 'cycle.json'), JSON.stringify({ id: '2026-11-14.1', date: '2026-11-14', state: 'running', projects: [deriving, deferred, site] }))
       const s = pool()
+      // An earlier process held that instance: the destroy answers by its name.
+      s.options.destroyInstances = async (driveId) => { s.calls.destroys.push(driveId); return [{ name: site.instance.name, passed: true }] }
       const fv = createFullVerification({ resolveHost: fakeResolve, ...s.options, issues: { ...s.options.issues, ISSUES_DIR: dir }, clock: manualClock(Date.parse('2026-11-14T10:00:00.000Z')), verificationDir })
       await fv.recover()
       const after = await readJson(path.join(verificationDir, '2026-11-14', 'cycle.json'))
       t.eq('only the instance entry\'s drive is destroyed; nothing is released; no run home is asked for', [s.calls.destroys, s.calls.releases], [['fv-x-site-project'], []])
       t.eq('the derived and the deferred entries read interrupted, red, establishing nothing', after.projects.map((p) => [p.project, p.state, p.verdict, p.coverageEstablished, p.instance ?? null]), [
-        ['framework-project', 'interrupted', 'red', false, null], ['other-framework-project', 'interrupted', 'red', false, null], ['site-project', 'interrupted', 'red', false, { name: instanceName('fv-x-site-project'), destroyed: { passed: true, at: '2026-11-14T10:00:00.000Z' } }]])
+        ['framework-project', 'interrupted', 'red', false, null], ['other-framework-project', 'interrupted', 'red', false, null], ['site-project', 'interrupted', 'red', false, { name: cycleInstanceName('2026-11-14.1', 'site-project'), destroyed: { passed: true, at: '2026-11-14T10:00:00.000Z' } }]])
     }
 
     t.section('24. a bound reached while the snapshot\'s coverage is read: no drive is begun, the instance is destroyed, the snapshot released, the entry interrupted (not refused)')
@@ -932,6 +938,27 @@ export default async function (t) {
       const afterA = await readJson(path.join(day, 'cycle.1.json'))
       t.eq('A\'s own file still reads interrupted, its entry as sealed (not settled or green), told once', [afterA.id, afterA.state, afterA.projects[0].state, afterA.projects[0].verdict ?? null, s.calls.ended.filter((n) => n.cycleId === a.id).length], [a.id, 'interrupted', 'interrupted', null, 1])
       t.eq('the late stage did finish meanwhile: its drive returned and its instance was destroyed', [s.calls.targets.length >= 2, s.calls.destroys.includes(driveIdOf(a.id, 'app-project')), Boolean(late)], [true, true, true])
+    }
+
+    t.section('27. a cycle\'s instance name: dp-fv-<yyyymmdd>-<n>-<8 hex of sha256(project id)>, within 32 characters after dp-, a function of the cycle id and the project id only; the drive id stays')
+    {
+      // The documented example (docs/tactical-playbooks.md "Full verification cycles", instance-drive.mjs).
+      t.eq('the example the documentation gives', cycleInstanceName('2026-12-01.1', 'shop.example-project'), 'dp-fv-20261201-1-8472569e')
+      // The longest socket path the framework creates under <instance root>/<name>/runtime/processes/, the limit 107 bytes.
+      // An instance root of the length the measured one has (20 bytes); the tracked tree names no installation path.
+      const socket = (name) => Buffer.byteLength(`/opt/stage-instances/${name}/runtime/processes/cli/ipc-vite-hmr-backend.socket`)
+      const projects = ['app-project', 'shop.example-project', 'a-very-long-application-name.example.org-project', 'devpanel-project', 'x']
+      const lengths = (cycle) => projects.map((p) => { const n = cycleInstanceName(cycle, p); return [n.length - 3, socket(n), INSTANCE_NAME.test(n)] })
+      t.eq('a day\'s first cycle: 22 characters after dp- for every project, socket path 96 bytes', lengths('2026-12-01.1'), projects.map(() => [22, 96, true]))
+      t.eq('a 9-digit ordinal: 30 characters after dp-, socket path 104 bytes', lengths('2026-12-01.123456789'), projects.map(() => [30, 104, true]))
+      t.eq('a run\'s 36-character name reaches the limit exactly; the old cycle name of a long project went over it', [socket('dp-2026-12-01t04-30-22-726z-e66d56ae'), socket(`dp-${driveIdOf('2026-12-01.1', 'shop.example-project')}`) > 107], [107, true])
+      // Stability: the name takes no list of the cycle's projects at all (section 1 drives two projects in one cycle and finds
+      // each on the name computed for it alone); the token is the project id's own sha256, whatever cycle it is in.
+      const own = crypto.createHash('sha256').update('sample863-project').digest('hex').slice(0, 8)
+      t.eq('stable: the token is the first 8 hex of the project id\'s own sha256, in every cycle', ['2026-12-01.1', '2026-12-02.7'].map((c) => cycleInstanceName(c, 'sample863-project')), [`dp-fv-20261201-1-${own}`, `dp-fv-20261202-7-${own}`])
+      const threw = (cycle) => { try { cycleInstanceName(cycle, 'app-project'); return null } catch (error) { return /at most 9 digits/.test(error.message) } }
+      t.eq('an ordinal of more than 9 digits throws, naming the bound', [threw('2026-12-01.1234567890'), threw('2026-12-01.123456789')], [true, null])
+      t.eq('the drive id (records, refs, directories) is unchanged', driveIdOf('2026-12-01.1', 'shop.example-project'), 'fv-2026-12-01-1-shop-example-project')
     }
   } finally {
     await Promise.all(temps.map((d) => fs.rm(d, { recursive: true, force: true })))

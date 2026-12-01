@@ -3755,6 +3755,8 @@ timing is people's and the top-level supervisor's. There is no daily cycle (`ful
 cycle at a time: an entrance while a cycle or a Full verification run is live is refused `FULL_VERIFICATION_RUNNING`
 before anything is reserved, and the delivery check waits while such a run is being started or previews; after a refused
 start it asks again for that stage host only once more deliveries came (kept in the process).
+The instance name of an entry driven on an instance of its own is stated in tactical-playbooks.md "Full verification
+cycles".
 
 Every cycle is therefore a playbook run's: its record carries `run: {project, issueId, runId}` and a `trigger` naming the
 entrance (`hand`, `deliveries`, `supervisor`, `playbook`).

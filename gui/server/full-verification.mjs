@@ -17,7 +17,7 @@ import { startProjectAction } from './project-actions.mjs'
 import { projectDiscovery, projectPath, projectsRoot, readProjectDirs, resolveProjectPath } from './project-path.mjs'
 import { cycleRecords, driveFiles, DRIVE_DIR, fullTierRanOf, fullVerificationDrive, instanceCycleTarget, notOnInstanceOf, readReports, suiteRanOf } from './runtime/full-verification-drive.mjs'
 import { flakyHistoryLines, judgeRerun, rerunCommands, rerunPlan, rerunSettings, RERUN_DIR } from './runtime/full-verification-rerun.mjs'
-import { fill, instanceName } from './runtime/instance-drive.mjs'
+import { fill, cycleInstanceName } from './runtime/instance-drive.mjs'
 import { runChecks } from './runtime/checks.mjs'
 import { recordDrive } from './runtime/selftest-history.mjs'
 import { destroyRunInstances } from './runtime/stage-instances.mjs'
@@ -236,7 +236,11 @@ export function derivedVerdict (sources) {
   return { verdict: sources.length && !red.length ? 'green' : 'red', red }
 }
 
-/** A run id for one cycle drive: names the instance, the snapshot ref and the drive's DEVPANEL_RUN_ID. */
+/**
+ * A run id for one cycle drive: names the snapshot ref, the drive's directory, its instance slot's owner and its
+ * DEVPANEL_RUN_ID. The instance itself is named apart and shorter (instance-drive.mjs cycleInstanceName): this id
+ * is on records and refs of earlier cycles that recover() and the coverage readers match by it, so it stays.
+ */
 export const driveIdOf = (cycleId, project) => `fv-${String(cycleId).replace(/[^A-Za-z0-9]+/g, '-')}-${String(project).replace(/[^A-Za-z0-9]+/g, '-')}`.toLowerCase()
 
 /**
@@ -1392,7 +1396,7 @@ export function createFullVerification ({
     const suite = infra.testDrive.modules.instance.fullSuite
     const driveId = driveIdOf(record.id, entry.project)
     const home = path.join(verificationDir, record.date, record.id, entry.project)
-    const target = instanceCycleTarget(infra, instanceName(driveId))
+    const target = instanceCycleTarget(infra, cycleInstanceName(record.id, entry.project))
     Object.assign(entry, { state: 'starting', driveId, runDir: home, recordFile: 'drive.json', startedAt: clock.iso(), instance: { name: target.stageInstance.name, root: target.stageInstance.root } })
     let workspace = null
     let projectDir = null

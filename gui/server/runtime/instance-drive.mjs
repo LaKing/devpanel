@@ -35,6 +35,20 @@ export function instanceName (runId, scope = null) {
   return `dp-${scope ? 's' : 'r'}-${sha(scope ? `${runId}\0${scope}` : String(runId)).slice(0, 24)}`
 }
 
+/**
+ * The instance of a full verification cycle's drive for one project (full-verification.mjs): `dp-fv-<yyyymmdd>-<n>-<h>`,
+ * the cycle id's date and ordinal and the first 8 hex of sha256(project id), e.g. `dp-fv-20261201-1-8472569e` for
+ * shop.example-project in cycle 2026-12-01.1. It depends on the cycle id and the project id only. Shorter than a run's
+ * `dp-<run id>` (36 after `dp-`): the framework refuses a Unix socket path over 107 bytes, and its longest one under
+ * `<instance root>/<name>/runtime/processes/` is exactly 107 with 36. An ordinal of more than 9 digits (30 characters
+ * after `dp-`, never reached) throws.
+ */
+export function cycleInstanceName (cycleId, project) {
+  const [, day, ordinal] = /^(\d{4}-\d{2}-\d{2})\.(\d+)$/.exec(String(cycleId)) ?? []
+  if (!day || ordinal.length > 9) throw new Error(`no stage instance name for cycle ${cycleId}: a cycle id is <yyyy-mm-dd>.<ordinal of at most 9 digits>, so the name stays within 30 characters after dp- (at most 32)`)
+  return `dp-fv-${day.replaceAll('-', '')}-${ordinal}-${sha(String(project)).slice(0, 8)}`
+}
+
 const PLACEHOLDER = /\{\{instance(Name)?\}\}/
 // The revision's changed dependency manifests in a syncDependencies command: a word of its own.
 export const CHANGED = '{{changed}}'

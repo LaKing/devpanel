@@ -7,7 +7,7 @@ import { createFullVerification, driveIdOf } from '../server/full-verification.m
 import { judgeRerun, rerunCommands, rerunPlan, rerunSettings } from '../server/runtime/full-verification-rerun.mjs'
 import { classifyAll, readDrives } from '../server/runtime/selftest-history.mjs'
 import { manualClock } from '../server/runtime/clock.mjs'
-import { instanceName } from '../server/runtime/instance-drive.mjs'
+import { cycleInstanceName } from '../server/runtime/instance-drive.mjs'
 import { modulesErrors } from '../server/infrastructure.mjs'
 import { startCycleByHand } from './helpers.mjs'
 
@@ -104,7 +104,8 @@ function seams ({ issuesDir, infra, suite, rerun = () => { throw new Error('no r
     provision: async (args) => { const p = path.join(args.root, `worktree-${args.runId}`); await fs.mkdir(p, { recursive: true }); return { path: p, baseCommit: 'snap' } },
     releaseWorkspace: async (w) => { calls.releases.push(w.path) },
     drive,
-    destroyInstances: async (driveId) => { calls.destroys.push(driveId); return [{ name: instanceName(driveId), passed: true }] },
+    // What stage-instances.mjs destroyRunInstances answers: every instance the drive id holds, by its own name.
+    destroyInstances: async (driveId) => { calls.destroys.push(driveId); return [...new Set(calls.targets.map((tg) => tg.stageInstance.name))].map((name) => ({ name, passed: true })) },
     coverageOf: async ({ candidates }) => ({ basis: 'cycle-snapshot', covered: (candidates ?? []).map((runId) => ({ runId })), indeterminate: [], notShipped: [] }),
     deliveriesOf: async () => [{ issueId: 'i1', runId: 'r1', at: '2026-11-15T08:00:00.000Z' }],
     projectPathOf: async (project) => `/fixture/${project}`,
@@ -137,7 +138,7 @@ export default async function (t) {
       const { fv, record } = await cycle(s)
       const app = record.projects[0]
       const driveId = driveIdOf(record.id, 'app-project')
-      const root = `/opt/stage-instances/${instanceName(driveId)}`
+      const root = `/opt/stage-instances/${cycleInstanceName(record.id, 'app-project')}`
       t.eq('each failed test ran alone, in a command of its own on the same instance (no load, no restart)', s.calls.reruns.map((c) => c.run), [`/opt/stage-tools/selftest.sh ${root} 'b: breaks'`, `/opt/stage-tools/selftest.sh ${root} 'c: wobbles'`])
       t.eq('each rerun drive runs only its rerun command and the collectors', s.calls.targets.slice(1).map((x) => [x.commands.map((c) => c.id), x.finallyCommands.map((c) => c.id)]), [[['module-selftest-rerun-1'], ['collect-selftest-report', 'collect-log']], [['module-selftest-rerun-2'], ['collect-selftest-report', 'collect-log']]])
       t.eq('green, the gate of the suite drive kept as it was', [app.verdict, app.check.gating, app.rerun.state, app.rerun.outcome, record.verdict], ['green', 'failed', 'ran', 'all-passed', 'green'])
