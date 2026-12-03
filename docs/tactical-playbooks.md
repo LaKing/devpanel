@@ -674,9 +674,17 @@ a person or a hand landing; the checkout as it stood was tested whole and no lat
 read it differently, so it is accounted for and the record keeps the distinction). A delivery
 made after the snapshot (`notShipped`) and every delivery of an entry that never got to
 its suite (refused, readiness failed, incomplete) keep counting. A stage whose latest automatic
-cycle established nothing is held back until as many deliveries again were made after that
-cycle began (`suppressed` in `GET /api/verification/latest`'s `deliveries`), so a stage that
-cannot be tested does not cycle without end; a hand start is never held. The panel counts after
+cycle established nothing, or withheld a commit of the stage (`commitWithheld`), is held back
+until as many deliveries again were made after that cycle began (`suppressed` in `GET /api/verification/latest`'s `deliveries`), so a stage that
+cannot be tested does not cycle without end; a later cycle of any trigger that establishes
+coverage for the stage and withholds no commit of it releases that hold too. Whatever the
+cycle established, its leftovers do not start the next one: **a stage is also held while every delivery it counts was made before its latest automatic
+cycle began** (the freeze of the latest cycle its own delivery count started), so those deliveries
+stayed uncovered there. One delivery made after that cycle began releases it, when the count is
+still at least `afterDeliveries`; no later cycle does. An example: an application's entry
+established coverage, but the framework's derived entry did not, because an instance of its pool on another
+host did not come up; the framework's deliveries keep counting and wait for a new one. Both
+holds are on the engine's own start only: a hand start and a supervisor start are never held. The panel counts after
 each run's end and every 15 minutes, never while a cycle runs or admission is frozen. Only a
 stage a cycle can verify counts. The staging pending list (staging releases) is a separate
 reading and a cycle changes nothing there.

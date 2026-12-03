@@ -462,7 +462,7 @@ documents the HTTP/socket API, issue storage rules, the front-end conventions, a
   without one, `FULL_VERIFICATION_NEEDS_RUN`), started by an entrance (`full-verification-run.mjs startEntrance`): after
   `fullVerification.afterDeliveries` (default 10; 0: the engine never starts one on its own, the timing is people's and the
   top-level supervisor's) deliveries per stage that no cycle covered (`verification-trigger.mjs`: a delivery retires only from an entry whose
-  whole suite ran, `coverageEstablished`; a stage whose last automatic cycle proved nothing waits for as many more; the check
+  whole suite ran, `coverageEstablished`; a stage whose last automatic cycle proved nothing or withheld its commit waits for as many more, and one with no delivery made since its last automatic cycle began waits for one; the check
   waits while a Full verification run is being started or previews, `setEntrance`), on
   request (`POST /api/verification/start`, the dashboard's button), by the supervisor (`start_verification`) or from an issue's
   start dialog (no daily time: `fullVerification.at` starts nothing), `supervisor.freeze`

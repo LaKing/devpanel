@@ -960,6 +960,58 @@ export default async function (t) {
       t.eq('an ordinal of more than 9 digits throws, naming the bound', [threw('2026-12-01.1234567890'), threw('2026-12-01.123456789')], [true, null])
       t.eq('the drive id (records, refs, directories) is unchanged', driveIdOf('2026-12-01.1', 'shop.example-project'), 'fv-2026-12-01-1-shop-example-project')
     }
+
+    t.section('28. 2026-12-01: an application entry establishes coverage, the derived framework entry does not (a pool instance on another host did not come up); the same ten framework deliveries start no second cycle until a new one arrives')
+    {
+      const FAR = '/fixture/far-project'
+      const s = pool()
+      const infra = { 'far-project': instanceInfra(), 'framework-project': instanceInfra(), 'site-project': instanceInfra() }
+      infra['far-project'].staging.ssh.hostRef = 'ssh-config:far-host'
+      const ten = Array.from({ length: 10 }, (_, i) => ({ issueId: `i${i}`, runId: `r${i}`, at: '2026-11-14T08:00:00.000Z' }))
+      const issuesDir = await temp('devpanel-fvi-same-ten-')
+      const verificationDir = path.join(issuesDir, '.verification')
+      Object.assign(s.options.issues, { ISSUES_DIR: issuesDir, listProjects: async () => Object.keys(infra).map((id) => ({ id })) })
+      Object.assign(s.options, {
+        infrastructureOf: async (project) => infra[project],
+        projectsConfig: async () => new Map([['framework-project', { id: 'framework-project' }], ...['far-project', 'site-project'].map((id) => [id, { id, framework: 'framework-project' }])]),
+        recordSnapshot: async ({ projectDir }) => ({ repository: `${projectDir}/.git`, ownCommit: 'own', excludes: [], links: [SITE, FAR].includes(projectDir) ? [{ path: 'fw', owner: FRAMEWORK, prefix: 'lib', consumerExcludes: [], skipped: [] }] : [] }),
+        deliveriesOf: async (project) => project === 'framework-project' ? ten : [],
+        coverageOf: async ({ project, candidates }) => ({ basis: 'instance-views', covered: [], indeterminate: project === 'framework-project' ? (candidates ?? []).map((runId) => ({ runId, reason: 'snapshot-differs' })) : [], notShipped: [] })
+      })
+      const driven = s.options.drive
+      s.options.drive = async (args) => { if (args.runId.endsWith('far-project')) throw new Error('the instance never booted'); return driven(args) }
+      const clock = manualClock(Date.parse('2026-11-14T09:00:00.000Z'))
+      const fv = createFullVerification({ resolveHost: fakeResolve, ...s.options, clock, verificationDir, afterDeliveries: () => 10 })
+      const entered = []
+      fv.setEntrance({
+        busy: () => false,
+        start: async (o) => {
+          entered.push(o)
+          const run = { project: 'site-project', issueId: 'verification-cycle', runId: `r-entrance-${entered.length}` }
+          await fv.startForRun({ ...o, run })
+          return { run, status: 'running' }
+        }
+      })
+      const check = async () => { const c = await fv.deliveryCheck(); await fv.settle(); clock.advance(60 * 60 * 1000); return c.stages.find((x) => x.host === HOST) }
+      await check()
+      const record = await readJson(path.join(verificationDir, '2026-11-14', 'cycle.json'))
+      const by = Object.fromEntries(record.projects.map((p) => [p.project, p]))
+      t.eq('one stage: the application established coverage, the derived framework did not, for the far instance', [by['site-project'].coverageEstablished, by['framework-project'].mode, by['framework-project'].coverageEstablished, by['framework-project'].derived.red.map((r) => r.project), by['far-project'].host], [true, 'derived', false, ['far-project'], 'ssh-config:far-host'])
+      const held = await check()
+      t.eq('the same ten still count and start nothing', [held.count, held.due, held.suppressed?.sinceCycle, held.suppressed?.needs, entered.length], [10, false, record.id, 1, 1])
+      const hand = await startCycleByHand(fv, { by: 'tester' })
+      await fv.settle()
+      const supervised = await fv.startForRun({ by: 'supervisor', trigger: 'supervisor', run: { project: 'site-project', issueId: 'verification-cycle', runId: 'r-supervisor' } })
+      await fv.settle()
+      t.eq('a hand start and a supervisor start are not held', [hand.trigger, supervised.cycle.trigger], ['hand', 'supervisor'])
+      const still = await check()
+      t.eq('and they do not release the same ten', [still.due, still.suppressed?.sinceCycle, entered.length], [false, record.id, 1])
+      ten.push({ issueId: 'i10', runId: 'r10', at: clock.iso() })
+      await check()
+      t.eq('one delivery made after that cycle began: the next one starts', [entered.length, entered[1]?.deliveries.count], [2, 11])
+      const again = await check()
+      t.eq('once', [again.due, entered.length], [false, 2])
+    }
   } finally {
     await Promise.all(temps.map((d) => fs.rm(d, { recursive: true, force: true })))
   }
