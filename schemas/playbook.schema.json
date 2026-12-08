@@ -721,6 +721,16 @@
               "pattern": "^[A-Za-z0-9_@%+=:,./-]+$",
               "description": "The selftest filter a change at the repository root gets (the root's own core selftests). Default `.`."
             },
+            "targeted": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["test"],
+              "properties": {
+                "test": { "type": "string", "minLength": 1 },
+                "browser": { "type": "string", "minLength": 1 }
+              },
+              "description": "On approved timing, run named failures on repair revisions before review, and use the same commands for named diagnostic variants. Each template takes {{tests}} as a separate word."
+            },
             "lint": {
               "$ref": "#/$defs/checkTarget/properties/commands/items",
               "description": "The project's lint command over the revision's changed .mjs/.vue files: `command word... {{files}} word...` (the targeted template's rules), each file shell-quoted. Left out of a drive with no such files."

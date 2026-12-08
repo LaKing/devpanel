@@ -11,7 +11,7 @@ export function checkSummary (check, fullEvidence = null) {
     revision: check.revision, result: check.result, target: check.target, at: check.at,
     // A smoke result answers whether the revision boots; only the full drive counts for closure.
     ...(check.tier ? { tier: check.tier, tierNote: check.tier === 'smoke' ? 'Smoke tier: boot and lint only. A failure returns the revision to the author; a pass does not stand in for the full drive, which runs on the approved revision and is what closure counts.'
-      : check.tier === 'targeted' ? 'Targeted tier: only the tests named in `targeted.tests` and the commands declared to run with them, not the whole drive. A failure returns the revision to the author; a pass shows those tests only and does not stand in for the full drive, which runs on the approved revision and is what closure counts.'
+      : check.tier === 'targeted' ? 'Targeted tier: the named tests and browser scenarios in `targeted`, with their setup commands. A failure returns the revision to the author. Closure reads the wider drive of the approved revision.'
         : check.tier === 'modules' ? `Modules tier: lint, the candidate loaded into ${check.stageInstance ? 'the run\'s own stage instance (created from the candidate on the run\'s first drive)' : 'the stage instance'}, and the selftests of the affected modules and core directories. Every failure blocks (no base comparison); this is the result closure counts.`
           : 'Full drive: the result closure counts.' } : {}),
     ...(check.targeted ? { targeted: check.targeted } : {}),
@@ -69,18 +69,19 @@ export function checkSummary (check, fullEvidence = null) {
  * left the instance in doubt.
  */
 function modulesSummary (check) {
-  if (check.tier !== 'modules') return null
+  if (!check.modules) return null
   const read = failedModuleTests(check)
   if (!read) return null
   const named = check.modules.selftestFailures ?? []
   return { modules: {
-    tested: check.modules.tests.flatMap((t) => t.filters ?? [t.filter]).filter((f, i, all) => all.indexOf(f) === i),
+    tested: [...new Set(check.modules.tests.flatMap((t) => t.names ?? t.filters ?? [t.filter]))],
     ...(check.modules.failedFirst?.length ? { failedFirst: check.modules.failedFirst } : {}),
     failed: read.failed, notRun: read.notRun,
     selftestFailures: named.slice(0, 60), ...(named.length > 60 ? { selftestFailuresTotal: named.length } : {}),
     ...(check.modules.reportUnreadable?.length ? { reportUnreadable: check.modules.reportUnreadable } : {}),
     // No module or core directory was affected: no selftest ran, so the gate cannot pass (baseline-failures testedNothing).
     ...(testedNothing(check) ? { testedNothing: true } : {}),
-    note: `Modules tier: a test or browser command that fails on its own exit does not stop the others, so \`failed\` lists EVERY failing module of this drive${read.failed.length ? ' — answer all of them in one revision, not only the first' : ''}. \`notRun\` holds commands that did not run because an earlier one timed out, was killed or could not be reached: their outcome is unknown, not a pass.${read.failed.some((f) => f.undetermined) ? ' An `undetermined` entry is one command that tested several filters: read `selftestFailures` and its log for which.' : ''}`
+    note: check.tier === 'targeted' ? 'The failed entries name the selections of each failed command. See the command verdicts for the individual failures and address them together.'
+      : `Modules tier: a test or browser command that fails on its own exit does not stop the others, so \`failed\` lists EVERY failing module of this drive${read.failed.length ? ' — answer all of them in one revision, not only the first' : ''}. \`notRun\` holds commands that did not run because an earlier one timed out, was killed or could not be reached: their outcome is unknown, not a pass.${read.failed.some((f) => f.undetermined) ? ' An `undetermined` entry is one command that tested several filters: read `selftestFailures` and its log for which.' : ''}`
   } }
 }

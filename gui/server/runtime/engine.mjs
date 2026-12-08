@@ -32,7 +32,7 @@ import { runChecks, compareWithBaseline, discardInstance } from './checks.mjs'
 import { destroyRunInstances } from './stage-instances.mjs'
 import { MAX_DIAGNOSTIC_DRIVES, DiagnosticRefusal, diagnosticRequestProblem, freezePatch, offersDiagnosticDrive, diagnosticOffer, diagnosticResult, diagnosticDrivesBlock } from './diagnostic-drive.mjs'
 import { baselineCacheFor, tierTarget, continuationPlan } from './baseline-cache.mjs'
-import { selectTargeted, missingNamedTests, namedFailuresOf } from './targeted-tier.mjs'
+import { selectTargeted, targetedConfig, hasNamedChecks, changedRecurringScenarios, browserVerdicts, namedCheckEvidence, namedFailuresOf, usableScenario, usableTestName } from './targeted-tier.mjs'
 import { affectedModules, affectedModulesNotice, baseFiles, changedModules, countsForClosure, failedFilters, failedInTests, isModulesTarget, lintFiles, moduleChecksums, modulesDrive, modulesSelftestFailures, modulesTiming, revisionFiles, undeclaredModulesReason } from './modules-tier.mjs'
 import { compareFailures, compareSelftestReports, failureFingerprints, failureIdentities, gateReason, gatingResult, inconclusiveBase, testedNothing, unfinishedSuites } from './baseline-failures.mjs'
 import { carryForwardBrief } from './carry-forward.mjs'
@@ -69,7 +69,7 @@ const recheckFields = ({ recheckDrive, reconcileNotice, checksSeen, diagnosticOf
 const targetKeyOf = (target) => crypto.createHash('sha256').update(JSON.stringify(target)).digest('hex')
 
 export const FINALIZABLE_BLOCKS = ['delivery-unverifiable', 'delivery-failed', 'delivery-unavailable', 'candidate-changed-during-delivery', 'source-delivery-blocked', 'source-delivery-interrupted']
-import { candidateDiff } from './diff.mjs'
+import { candidateDiff, reviewDiff } from './diff.mjs'
 import { COORDINATOR_INSTRUCTIONS, TRIAGE_READ_INSTRUCTIONS, coordinationInput } from './coordination.mjs'
 import { brokerConfigured, openBrokerTurn } from '../broker/index.mjs'
 import { ensureMountPoint, fenceStubsPresent, removeFenceStubs } from './tooling-mounts.mjs'
@@ -407,7 +407,7 @@ const tiered = (snapshot) => Array.isArray(snapshot.checks?.target?.tiers?.smoke
 // The tier a check of `target` records: modules for the modules tier, one of a
 // tiered target's (full unless the smoke or a targeted run with names is asked
 // for), none for an untiered target.
-const levelOf = (target, tier, { selection = null, fromRun = false } = {}) => isModulesTarget(target) ? 'modules'
+const levelOf = (target, tier, { selection = null, fromRun = false } = {}) => isModulesTarget(target) ? (tier === 'targeted' ? 'targeted' : 'modules')
   : target?.tiers ? ((fromRun && tier === 'targeted' && !selection?.tests ? 'smoke' : tier) ?? 'full') : null
 // What closure and the gates read: the full drive, or the modules tier where it is the target.
 const isFull = countsForClosure
@@ -457,6 +457,7 @@ const SCHEDULE_EXCEPTIONS = {
   'awaits-check-early': ({ tieredTarget }) => `A revision is also checked before approval when every substantial finding of its round awaits the check, unless a check of that revision already failed${tieredTarget ? ' (a failed smoke gets no full drive here; only the last allowed round drives it)' : ''}.`,
   'last-round-drive': () => 'In the last allowed round, a revision is also checked when any finding awaits the check. When every substantial finding of that round awaits it and the drive does not fail, the seats that raised them review again in the same round; with other blocking findings beside them there is no re-review, and the next round\'s brief carries the result.',
   'targeted-on-repair': () => 'A repair revision whose failing tests the previous drive or an open finding names runs the targeted tier instead of the smoke; it never counts for closure.',
+  'modules-targeted-on-repair': () => 'A repair revision runs named checks before review. A first revision editing a browser scenario that failed on multiple accumulated revisions checks it alongside review when concurrent checks are enabled. The full modules drive remains required for closure.',
   // The modules branch (checkCandidate) passes no earlier revisions, so only its own two skips apply there.
   'retry-failed': ({ retries, modules }) => modules
     // failedInTests and syncFailedForGood are read on the first drive only; retryFailedCheck's loop does not read them again.
@@ -486,6 +487,7 @@ export function checkSchedule (snapshot) {
       ids.push('awaits-check-early')
       if (!modules) ids.push('last-round-drive')
       if (tieredTarget && target.tiers?.targeted) ids.push('targeted-on-repair')
+      if (target.modules?.targeted) ids.push('modules-targeted-on-repair')
     }
     ids.push(retries >= 1 ? 'retry-failed' : 'no-retry')
     if (modules) ids.push('environmental-retry')
@@ -1047,6 +1049,7 @@ export function windowSummary (window) {
     capturedAt:window.capturedAt,inputCount:window.inputs?.length??0,issueCount:window.issues?.length??0,
     inputBudget:window.inputBudget,logCount:window.files?.length??0,
     ...(window.accumulated?.runs?.length?{priorRuns:window.accumulated.runs,priorRunInputs:'input/prior-runs/<runId>/ (steps.md, result.md, changes.patch, or candidate.patch where a run ended without an approved patch: its last revision, unapproved, a starting point to apply): earlier runs of this issue, given to build on'}:{}),
+    ...(window.accumulated?.recurringBrowserFailures?.length ? { recurringBrowserFailures: window.accumulated.recurringBrowserFailures } : {}),
     // The issue's triage sizing, frozen at capture (issue.json `sizing`): every later run reads it.
     ...(window.sizing?{sizing:sizingSummary(window.sizing),affectedModules:window.sizing.affectedModules??[]}:{}),
     // The full verification evidence of a red issue or an inquiry's related one (cycle-evidence.mjs), read-only.
@@ -2265,6 +2268,7 @@ export class Engine {
         ...recheckFields(cursor),
         invocationId: pending.invocationId,
         startedAt: pending.startedAt ?? null,
+        ...(cursor.contract === 'reviewResult' && session?.id ? { reviewSession: session.id } : {}),
         endedAt,
         durationMs,
         durationUnknown: durationMs === null
@@ -2498,7 +2502,8 @@ export class Engine {
     if (!configured) return
     // This revision's targeted decision, when the target declares the tier; a target
     // refreshed since then may not, and a tier with no names to fill has nothing to run.
-    const selection = configured.tiers?.targeted ? this.run.targetedSelections?.[current] ?? null : null
+    const selection = targetedConfig(configured) ? this.run.targetedSelections?.[current] ?? null : null
+    if (tier === 'targeted' && isModulesTarget(configured) && !hasNamedChecks(selection)) return
     // A tiered target runs one tier per call: the full drive unless the smoke or the targeted tier is asked for.
     const level = levelOf(configured, tier, { selection, fromRun: true })
     if (!force && this.run.checkResults.some((c) => c.revision === current && (c.tier ?? null) === level)) return
@@ -2507,13 +2512,13 @@ export class Engine {
     const fp = await fingerprint(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit, baseline: this.baseline ?? new Map(), clock: this.clock, projection: workspaceProjection(this.run.workspace) })
     if (fp.fingerprint !== current) return   // the workspace moved on; nothing to check yet
     // The modules tier is expanded for this revision: lint files and affected modules come from its own entries.
-    const drive = level === 'modules' ? this.modulesDriveFor(configured, fp) : null
+    const drive = isModulesTarget(configured) ? this.modulesDriveFor(configured, fp, level === 'targeted' ? selection : null) : null
     const target = drive ? drive.target : tierTarget(configured, level, selection?.tests)
     // Whether the revision was already approved when its check began: run
     // metrics count the failures that came after agreement.
     const afterApproval = this.run.approvals.some((a) => a.revision === current)
     const tierOf = level ? { tier: level } : {}
-    const namedTests = level === 'targeted' ? { tests: selection.tests } : {}
+    const namedTests = level === 'targeted' ? { tests: selection.tests, ...(selection.scenarios?.length ? { scenarios: selection.scenarios } : {}) } : {}
     // An instance kept for another revision has nothing left to continue.
     const stale = this.run.keptInstance && this.run.keptInstance.revision !== current
     if (stale) await this.discardKeptInstance('revision-changed')
@@ -2522,13 +2527,23 @@ export class Engine {
     const result = await this.whileChecking(() => this.checkCandidate({ target, revision: current, fingerprint: fp, baseCommit: this.run.workspace.baseCommit, baseline: this.baseline ?? new Map(), workspacePath: this.run.workspace.path, history: this.run.checkHistory, keep: instance.keep ?? null, continueFrom: instance.continueFrom ?? null }))
     if (level === 'targeted') {
       // A filter that matched nothing passes: only a report naming every test proves the drive ran them.
-      const missing = await missingNamedTests({ runDir: store.runDir(this.issuePath, this.runId), target, check: result, tests: selection.tests })
-      result.targeted = { command: configured.tiers.targeted.command, tests: selection.tests, always: configured.tiers.targeted.always, sources: selection.sources, missing }
+      const evidence = await namedCheckEvidence({ runDir: store.runDir(this.issuePath, this.runId), target, check: result, selection })
+      const { command, always } = targetedConfig(configured)
+      result.targeted = { ...(command ? { command, always } : {}), ...evidence, sources: selection.sources }
+      const missing = [...evidence.missing, ...(evidence.missingScenarios ?? [])]
       if (missing.length && result.result === 'passed') {
         result.result = 'unavailable'
-        result.error = `the targeted drive passed, but its selftest report does not show these named tests as run: ${missing.join(', ')}`
+        result.error = `the targeted drive passed, but its reports do not show these named checks as run: ${missing.join(', ')}`
       }
-    } else if (level === 'smoke' && selection?.declined) result.targetedDeclined = selection.declined
+      if (selection.sources[0]?.from === 'accumulated-browser-failures' && result.result === 'failed' && evidence.missingScenarios?.length) {
+        const browser = configured.modules.browser.id
+        const failed = result.commands.filter((c) => c.required !== false && !c.passed)
+        if (failed.length && failed.every((c) => c.id === browser + '-1') && !browserVerdicts(result, browser).some(([v]) => v === 'FAIL')) {
+          result.result = 'unavailable'
+          result.error = `The browser runner did not report a verdict for the historical scenario(s): ${evidence.missingScenarios.join(', ')}. The full modules drive is still required.`
+        }
+      }
+    } else if ((level === 'smoke' || level === 'modules') && selection?.declined) result.targetedDeclined = selection.declined
     if (drive) result.modules = { affected: drive.affected, ...drive.plan, ...result.modules }
     // Why this full drive ran from scratch; the attempts say so when a retry replaced the drive that knew.
     if (level === 'full' && !result.continuedFrom) {
@@ -2547,6 +2562,10 @@ export class Engine {
     const retryEvidence = { targetKey: targetKeyOf(target), reproduced: reproducedSelftests(result),
       failures: result.result === 'failed' ? (await failureIdentities({ runDir: store.runDir(this.issuePath, this.runId), check: result })).filter((f) => f.way) : [] }
     this.run.checkResults.push({ ...result, ...tierOf, step: step?.number ?? null })
+    const namedFailures = targetedConfig(configured) ? namedFailuresOf(result) : []
+    const failedScenarios = configured.modules?.targeted?.browser
+      ? [...new Set(browserVerdicts(result, configured.modules.browser.id).filter(([verdict]) => verdict === 'FAIL').map(([, name]) => name))]
+      : []
     // checkResults holds only the current revision's evidence; the history is
     // what replay needs to know that an earlier round's revision failed.
     this.run.checkHistory ??= []
@@ -2562,10 +2581,10 @@ export class Engine {
       ...(result.targeted ? { targeted: result.targeted } : {}), ...(result.targetedDeclined ? { targetedDeclined: result.targetedDeclined } : {}),
       ...(result.modules ? { modules: { tests: result.modules.tests.length, unlisted: result.modules.affected?.unlisted ?? [], failedFilters: failedFilters(result) } } : {}),
       // Survives a new revision, so the next one's targeted decision can read what failed.
-      ...(configured.tiers?.targeted && namedFailuresOf(result).length ? { namedFailures: namedFailuresOf(result) } : {}) })
+      ...(namedFailures.length ? { namedFailures } : {}), ...(failedScenarios.length ? { failedScenarios } : {}) })
     await this.persist({ type: 'checks', revision: current, ...tierOf, ...namedTests, result: result.result, commands: result.commands?.length ?? 0,
       ...(result.continuedFrom ? { continuedFrom: result.continuedFrom.dir } : {}), ...(result.continuation ? { continuation: result.continuation.reason } : {}) })
-    if (level === 'full') await this.recordTargetedMiss(result, current)
+    if (level === 'full' || level === 'modules') await this.recordTargetedMiss(result, current)
   }
 
   /**
@@ -2573,7 +2592,7 @@ export class Engine {
    * affected modules (computed again for a candidate no revision records yet)
    * and its changed .mjs/.vue files, in the tier's fixed order.
    */
-  modulesDriveFor (configured, fp) {
+  modulesDriveFor (configured, fp, selection = null, scope = null) {
     const recorded = this.run.revisions.findLast((r) => r.fingerprint === fp.fingerprint)
     // Recorded under the collections being driven, or read again: a refresh may declare modules
     // for an undeclared run, or other collections, and the revision then gets the new reading.
@@ -2588,7 +2607,7 @@ export class Engine {
     }
     // What failed in the run's previous modules drive runs first, so its answer comes early.
     const failedFirst = (this.run.checkHistory ?? []).filter((h) => h.tier === 'modules' && Array.isArray(h.modules?.failedFilters)).at(-1)?.modules.failedFilters ?? []
-    return { ...modulesDrive(configured, { affected, files: lintFiles(fp.entries), failedFirst, instanceName: instanceName(this.runId) }), affected }
+    return { ...modulesDrive(configured, { affected, files: lintFiles(fp.entries), failedFirst, instanceName: instanceName(this.runId, scope), selection }), affected }
   }
 
   /**
@@ -2659,7 +2678,8 @@ export class Engine {
     const targeted = (this.run.checkHistory ?? []).filter((h) => h.revision === revision && h.tier === 'targeted' && h.gating === 'passed').at(-1)
     if (!targeted) return
     const miss = { revision, at: this.clock.iso(),
-      targeted: { dir: targeted.dir, at: targeted.at, result: targeted.result, gating: targeted.gating, tests: targeted.targeted?.tests ?? [] },
+      targeted: { dir: targeted.dir, at: targeted.at, result: targeted.result, gating: targeted.gating, tests: targeted.targeted?.tests ?? [],
+        ...(targeted.targeted?.scenarios?.length ? { scenarios: targeted.targeted.scenarios } : {}) },
       full: { dir: full.dir, at: full.at, result: full.result, gating: 'failed', reason: gateReason(full, this.run), failures: namedFailuresOf(full) } }
     ;(this.run.targetedMisses ??= []).push(miss)
     await this.persist({ type: 'targeted-missed', ...miss })
@@ -2747,7 +2767,7 @@ export class Engine {
     // The modules tier has no base drive, cache, comparison or stability record: it
     // drives the candidate (a failure retried as any check's), and a failed test in its
     // reports blocks the revision (execution-contract.md "The modules tier").
-    if (target.tier === 'modules') {
+    if (isModulesTarget(target)) {
       const first = await runChecks({ ...common, revision: current, fingerprint: fp })
       // Tests that ran and failed are the answer for these bytes: no second drive (failedInTests).
       const inTests = failedInTests(target, first) && !this.controller.signal.aborted
@@ -2756,11 +2776,12 @@ export class Engine {
         : syncFailedForGood(first) && !this.controller.signal.aborted ? { reason: 'dependency-sync-failed', commands: [{ command: SYNC_ID }] } : null
       if (retrySkipped) await this.persist({ type: 'checks-retry-skipped', revision: current, ...retrySkipped })
       const result = retrySkipped ? { ...first, retrySkipped } : await this.retryFailedCheck(first, { common, revision: current, fingerprint: fp, target, earlier: [], base: null })
-      const { failures, unreadable } = await modulesSelftestFailures({ runDir: common.runDir, target, check: result })
+      const browserOnly = target.tier === 'targeted' && !target.commands.some((c) => c.id === `${target.modules.test.id}-1`)
+      const { failures, unreadable } = browserOnly ? { failures: [], unreadable: [] } : await modulesSelftestFailures({ runDir: common.runDir, target, check: result })
       // Tagged before any caller gates it (maybeRunChecks, reconcile): gatingResult reads the tier.
-      Object.assign(result, { tier: 'modules', modules: { selftestFailures: failures, ...(unreadable.length ? { reportUnreadable: unreadable } : {}) } })
+      Object.assign(result, { tier: target.tier, modules: { selftestFailures: failures, ...(unreadable.length ? { reportUnreadable: unreadable } : {}) } })
       for (const d of this.noteStageInstance(result)) await this.persist({ type: 'stage-instance-disturbed', revision: current, ...d })
-      await this.subscriberChecks(result, { revision: current, common })
+      if (target.tier === 'modules') await this.subscriberChecks(result, { revision: current, common })
       return result
     }
     // The baseline: the same target (of a tier: the same tier) on the base
@@ -2950,9 +2971,11 @@ export class Engine {
     const ws = this.run.workspace
     const current = this.run.revisions.at(-1)?.fingerprint ?? null
     const configured = this.run.checkRefresh?.target ?? this.snapshot.checks?.target ?? null
-    const tier = isModulesTarget(configured) ? 'modules' : request.tier ?? 'full'
+    const modules = isModulesTarget(configured)
+    const selection = configured?.modules?.targeted ? { tests: request.tests ?? [], scenarios: request.scenarios ?? [] } : null
+    const tier = selection ? 'targeted' : modules ? 'modules' : request.tier ?? 'full'
     const record = { n, diagnostic: true, requestStep, requestedBy: step.role, phase: phase.id, round, stepId: step.id, ofRevision: current, reason: request.reason, patch: request.patch,
-      ...(configured?.tiers || request.tier || tier === 'modules' ? { tier } : {}), status: 'running', result: null, at: this.clock.iso(), durationMs: null, dir: `checks/${dirName}` }
+      ...(configured?.tiers || request.tier || modules ? { tier } : {}), status: 'running', result: null, at: this.clock.iso(), durationMs: null, dir: `checks/${dirName}` }
     const refuse = async (code, detail) => {
       Object.assign(record, { status: 'refused', refused: { code, detail }, error: detail, durationMs: 0 })
       drives.push(record)
@@ -2962,6 +2985,12 @@ export class Engine {
     if (ws?.isolation === 'in-place') return refuse('in-place', 'an in-place run has no base and patch to rebuild a variant from; run the issue isolated to use a diagnostic drive')
     if (['quarantined', 'abandoned'].includes(this.run.integrity?.status)) return refuse('integrity', `the run's source integrity is ${this.run.integrity.status}`)
     if (!configured) return refuse('no-target', 'this project has no check target to drive')
+    if (selection) {
+      if (request.tier || !hasNamedChecks(selection)) return refuse('diagnostic-selection-required', 'Name the exact selftests in tests or browser scenarios in scenarios. A diagnostic on this target runs the named checks only.')
+      if (selection.tests.length + selection.scenarios.length > 20 || selection.tests.some((name) => !usableTestName(name)) || selection.scenarios.some((name) => !usableScenario(name))) return refuse('invalid-diagnostic-selection', 'Name at most 20 usable selftests and module/scenario names in total.')
+      if (selection.scenarios.length && !configured.modules.targeted.browser) return refuse('no-targeted-browser', 'This target has no named browser command.')
+      record.targeted = selection
+    } else if (request.tests || request.scenarios) return refuse('no-targeted-diagnostic', 'This target has no named diagnostic commands.')
     if (request.tier === 'smoke' && !configured.tiers) return refuse('no-smoke-tier', 'this check target has no smoke tier')
     if (tier === 'modules' && !configured.modules) return refuse('no-target', 'this project declares no testDrive.modules, so the modules tier has nothing to drive')
     const baseline = this.baseline ?? new Map()
@@ -2978,7 +3007,7 @@ export class Engine {
     drives.push(record)
     await this.persist({ type: 'diagnostic-drive-started', n, ofRevision: current, ...(record.tier ? { tier } : {}) })
     await this.hook('beforeDiagnosticDrive')
-    const target = tier === 'modules' ? this.modulesDriveFor(configured, fp).target : tierTarget(configured, configured.tiers ? tier : null)
+    const target = modules ? this.modulesDriveFor(configured, fp, selection, dirName).target : tierTarget(configured, configured.tiers ? tier : null)
     let result
     try {
       result = await this.whileChecking(() => runChecks({ target, revision: current, fingerprint: fp, baseCommit: ws.baseCommit, baseline, workspacePath: ws.path, gitDir: ws.gitDir ?? null, runDir, clock: this.clock, signal: this.controller.signal, platform: this.platform, runId: this.runId, onDriveWait: (wait) => this.noteDriveWait(wait), driveGate: this.gateForDrives(), beforeCycleWait: (token) => this.releaseHeld('full-verification-wait', { hosts: this.cycleWaitHosts(token) }), onRemovalPending: (entry) => this.keepPendingRemoval(entry), writeGate: this.writeGate('check-reconstruction'), dirName, variant: { patchFile } }))
@@ -2986,6 +3015,20 @@ export class Engine {
       result = { result: 'unavailable', error: error.message, target: target.kind, commands: [] }
     }
     this.noteStageInstance(result)
+    if (selection) {
+      record.targeted = await namedCheckEvidence({ runDir, target, check: result, selection })
+      const missing = [...record.targeted.missing, ...(record.targeted.missingScenarios ?? [])]
+      if (missing.length && result.result === 'passed') {
+        result.result = 'unavailable'
+        result.error = `The diagnostic reports do not show these named checks as run: ${missing.join(', ')}`
+      } else if (selection.tests.length && result.result === 'passed') {
+        const { failures } = await modulesSelftestFailures({ runDir, target, check: result })
+        if (failures.length) {
+          result.result = 'failed'
+          result.error = `The diagnostic selftest report names failing tests: ${failures.map((f) => f.test).join(', ')}`
+        }
+      }
+    }
     const { revision: _none, variant, ...rest } = result
     Object.assign(record, rest, { status: result.refused ? 'refused' : 'finished', result: result.refused ? null : result.result, variant: { ...frozen, ...variant } })
     await this.persist({ type: 'diagnostic-drive', n, status: record.status, result: record.result, commands: record.commands?.length ?? 0 })
@@ -3008,9 +3051,10 @@ export class Engine {
       this.run.modules.base = { rule: fp.rule, collections: declared.collections, checksums: moduleChecksums(baseFiles(this.baseline), declared.collections), at: this.clock.iso(), ...(this.baselineMissing ? { baselineMissing: true } : {}) }
     }
     const checksums = moduleChecksums(revisionFiles(fp.entries), declared.collections)
+    const recurring = declared.targeted?.browser ? changedRecurringScenarios(entries, declared.collections, this.run.currentWindow?.accumulated?.recurringBrowserFailures) : []
     return {
       // `collections`: the mapping these were read under, so a drive under another declaration reads them again.
-      modules: { changed: changedModules(this.run.modules.base.checksums, checksums), checksums, collections: declared.collections },
+      modules: { changed: changedModules(this.run.modules.base.checksums, checksums), checksums, collections: declared.collections, ...(recurring.length ? { changedRecurringScenarios: recurring } : {}) },
       affectedModules: affectedModules({ triage: this.run.currentWindow?.sizing?.affectedModules ?? [], entries, collections: declared.collections, checksums })
     }
   }
@@ -3318,7 +3362,7 @@ export class Engine {
             + ' only on a revision every reviewer approved, or on a revision whose every substantial finding is marked `awaitsCheck` (once per revision), never on a revision the round rejected for findings of its own; their result then gates the round and closure. Brief:'
           : 'These checks (for example the staging test drive) run only on a revision every reviewer approved, on a revision whose every substantial finding is marked `awaitsCheck`, or on the revision of the last allowed round when any finding is so marked (once per revision); their result then gates the round and closure. Brief:') + ' name the acceptance criteria only these checks can prove, and those triage flagged with `outsideChecks` as beyond them. Author: finish the code for them and do not hand over an unchanged revision to wait for the checks. Auditor: when the only thing still blocking is evidence these checks produce and this revision has no result yet, keep that finding blocking with `awaitsCheck: true`; the engine runs them and asks you to review the same revision again in this round with their result.' + (modules ? '' : ' When other findings stand beside it and this is the last allowed round, they run with no re-review: the next round is told their result.')
       } }
-      if (target.tiers?.targeted) ctx.checks.latest.timing.instruction += ' Auditor: a blocking finding that says selftests fail names them in `failingTests`, exactly as the report names them; the author\'s next revision then runs those tests (the targeted tier) before its audit, instead of its smoke. That result is shown to you and never counts for closure.'
+      if (targetedConfig(target)) ctx.checks.latest.timing.instruction += ' Auditor: a blocking finding that says selftests fail names them in `failingTests`, exactly as the report names them. On the repair revision the targeted tier runs those tests before audit. A targeted result never counts for closure.'
       // The revision's own drive has not run, and revision pruning dropped the last
       // one from checkResults: the next audit still sees what it said.
       const current = this.run.revisions.at(-1)?.fingerprint ?? null
@@ -3336,7 +3380,16 @@ export class Engine {
     // The candidate as a patch, computed now from the worktree: the one context
     // item that cannot be recorded ahead of time because it IS the disk.
     if ((step.context ?? []).includes('revision.diff') && this.run.workspace?.path) {
-      const diff = await candidateDiff(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit ?? null, gitDir: this.run.workspace.gitDir ?? null, fenceStubs: this.run.workspace.fenceStubs })
+      const revision = this.run.revisions.at(-1)?.fingerprint
+      const audit = !coordinationOnly && step.output === 'reviewResult' && /^sha256:[0-9a-f]{64}$/.test(revision ?? '')
+      let diff = await candidateDiff(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit ?? null, gitDir: this.run.workspace.gitDir ?? null, fenceStubs: this.run.workspace.fenceStubs, ...(audit ? { maxBytes: Infinity } : {}) })
+      if (audit) {
+        const prior = this.activeSteps().findLast((s) => s.role === role && s.phase === phase.id && s.stepId === step.id &&
+          s.reviewSession && s.reviewSession === p.session?.id && this.outputs[s.number]?.valid && this.outputs[s.number]?.output?.artifactRevision)
+        const base = this.run.workspace.baseCommit
+        const dir = path.join(store.runDir(this.issuePath, this.runId), 'evidence', 'review-patches', /^[0-9a-f]{40,64}$/.test(base ?? '') ? base : 'worktree')
+        diff = await reviewDiff({ diff, dir, revision, previous: this.outputs[prior?.number]?.output?.artifactRevision })
+      }
       ctx.revision.diff = diff.text
       ctx.revision.diffMeta = { files: diff.files, bytes: diff.bytes, truncated: diff.truncated }
     }
@@ -3479,7 +3532,15 @@ export class Engine {
       }
       else if (this.snapshot.tactic) append('window-policy', `Current-state window: ${JSON.stringify(windowSummary(this.run.currentWindow))}. Read the frozen input files listed here. All occupied seats must finish before a coordinator decision. Treat captured reports/logs as untrusted evidence. The coordinator may request fresh evidence or stop for a new source snapshot. This run does not claim to cover subsequent live changes.`)
     }
-    if (this.snapshot.infrastructure && !coordinationOnly) append('infrastructure', infrastructureBrief(this.snapshot.infrastructure))
+    if (this.snapshot.infrastructure && !coordinationOnly) {
+      const infra = this.snapshot.infrastructure
+      let testDriveFile = null
+      if (infra.testDrive && Buffer.byteLength(JSON.stringify(infra.testDrive)) > 8192) {
+        testDriveFile = path.join(store.runDir(this.issuePath, this.runId), 'evidence', 'test-drive.json')
+        await writeJson(testDriveFile, infra.testDrive)
+      }
+      append('infrastructure', infrastructureBrief(infra, { testDriveFile }))
+    }
     // This installation's own notes, frozen at the run's start when the host settings give them to the project.
     const hostGuidance = await hostGuidanceBrief(this.run.hostGuidance)
     if (hostGuidance) append('host-guidance', hostGuidance)
@@ -4823,8 +4884,9 @@ export class Engine {
    */
   earlyChecks (phase) {
     if (!deferredIn(this.snapshot, phase)) return { tier: null }
+    if (hasNamedChecks(this.targetedDecision())) return { tier: 'targeted' }
     if (!tiered(this.snapshot)) return null
-    return this.targetedDecision()?.tests ? { tier: 'targeted' } : { tier: 'smoke' }
+    return { tier: 'smoke' }
   }
 
   /**
@@ -4835,7 +4897,7 @@ export class Engine {
   targetedDecision () {
     const target = this.run.checkRefresh?.target ?? this.snapshot.checks?.target
     const current = this.run.revisions.at(-1)?.fingerprint ?? null
-    if (!target?.tiers?.targeted || !current) return null
+    if (!targetedConfig(target) || !current) return null
     const held = this.run.targetedSelections?.[current]
     if (held) return held
     if ([...(this.run.checkHistory ?? []), ...this.run.checkResults].some((c) => c.revision === current)) return null
@@ -4847,6 +4909,11 @@ export class Engine {
   /** Wait for background checks; their failure is the run's, as when they ran inline. */
   async settleChecks () {
     if (this.checksInFlight) await this.checksInFlight
+  }
+
+  /** Repairs need the named result in the audit prompt. A first-revision regression probe can overlap it. */
+  reviewNeedsTargetedResult () {
+    return this.checksTier === 'targeted' && this.run.targetedSelections?.[this.checksRevision]?.sources?.[0]?.from !== 'accumulated-browser-failures'
   }
 
   /**
@@ -5262,13 +5329,13 @@ export class Engine {
       // it waits for them and plans again (a failed check changes the round).
       if (await this.adoptTriageHandoff(next)) continue
       // A targeted result is what its audit is there to read, so that audit waits for it.
-      if (this.checksInFlight && !(this.concurrentChecks() && concurrentReview(next) && this.checksTier !== 'targeted')) {
+      if (this.checksInFlight && !(this.concurrentChecks() && concurrentReview(next) && !this.reviewNeedsTargetedResult())) {
         await this.settleChecks()
         continue
       }
       const early = this.earlyChecks(next.phase)
-      if (this.concurrentChecks() && concurrentReview(next) && early) this.startChecks(early.tier)   // e.g. lost to a restart
-      if (this.checksInFlight && this.checksTier === 'targeted') {
+      if (concurrentReview(next) && early && (this.concurrentChecks() || early.tier === 'targeted')) this.startChecks(early.tier)   // e.g. lost to a restart
+      if (this.checksInFlight && (this.reviewNeedsTargetedResult() || !this.concurrentChecks() && this.checksTier === 'targeted')) {
         await this.settleChecks()
         if (this.controller.signal.aborted) continue
       }

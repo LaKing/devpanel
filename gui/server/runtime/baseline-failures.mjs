@@ -568,17 +568,18 @@ export function failedModuleTests (check) {
   const byId = new Map((check.commands ?? []).map((c) => [c.id, c]))
   // The module a tester states beside a failed test, else the test name's first segment.
   const namedPrefixes = new Set((check.modules.selftestFailures ?? []).flatMap((f) => [f.module, String(f.test).split('/')[0]]).filter(Boolean))
+  const coverage = (t) => t.names ? { names: t.names } : t.filters ? { filters: t.filters } : t.module ? { module: t.module } : { core: t.core }
   const failed = []
   for (const t of tests) {
     const c = byId.get(t.id)
     if (!c || c.passed) continue
     const how = { slot: t.slot, command: t.id, exitCode: c.exitCode ?? null, ...(c.timedOut ? { timedOut: true } : {}), ...(c.signal ? { signal: c.signal } : {}) }
-    if (!t.filters) { failed.push({ ...(t.module ? { module: t.module } : { core: t.core }), ...how }); continue }
+    if (!t.filters) { failed.push({ ...coverage(t), ...how }); continue }
     const hit = (t.modules ?? []).filter((m) => namedPrefixes.has(m) || namedPrefixes.has(m.slice(m.lastIndexOf('/') + 1)))
     if (hit.length) for (const module of hit) failed.push({ module, ...how, by: 'test-names' })
     else failed.push({ filters: t.filters, ...how, undetermined: true })
   }
-  const notRun = tests.filter((t) => !byId.has(t.id)).map((t) => ({ ...(t.filters ? { filters: t.filters } : t.module ? { module: t.module } : { core: t.core }), slot: t.slot, command: t.id }))
+  const notRun = tests.filter((t) => !byId.has(t.id)).map((t) => ({ ...coverage(t), slot: t.slot, command: t.id }))
   return { failed, notRun }
 }
 
@@ -586,10 +587,10 @@ export function failedModuleTests (check) {
 export function failedModulesWords (check) {
   const read = failedModuleTests(check)
   if (!read || (!read.failed.length && !read.notRun.length)) return ''
-  const name = (f) => f.module ? f.module : f.core !== undefined ? `core ${f.core}` : `one of ${f.filters.join(', ')}`
+  const name = (f) => f.names ? f.names.join(', ') : f.module ? f.module : f.core !== undefined ? `core ${f.core}` : `one of ${f.filters.join(', ')}`
   const one = (f) => `${name(f)} (${f.command}${f.timedOut ? ', timed out' : f.signal ? `, ${f.signal}` : f.exitCode === null ? '' : `, exit ${f.exitCode}`}${f.by ? ', read off the failed tests\' names' : ''})`
   const parts = []
-  if (read.failed.length) parts.push(`failed modules of this drive: ${read.failed.map(one).join(', ')}`)
+  if (read.failed.length) parts.push(`failed ${check.tier === 'targeted' ? 'named checks' : 'modules'} of this drive: ${read.failed.map(one).join(', ')}`)
   if (read.notRun.length) parts.push(`not run, outcome unknown: ${read.notRun.map((f) => `${name(f)} (${f.command})`).join(', ')}`)
   return parts.join('; ')
 }
@@ -610,7 +611,7 @@ const selftestBlocks = (check) => ['new-failures', 'not-made'].includes(check?.b
 export function gatingResult (check, run) {
   // The modules tier has no base: a failure blocks, and so does a failed test or an
   // unreadable report behind a passing exit (execution-contract.md "The modules tier").
-  if (check?.tier === 'modules') return check.result === 'passed' && modulesReportBlocks(check) ? 'failed' : check?.result
+  if (check?.tier === 'modules' || (check?.tier === 'targeted' && check.modules)) return check.result === 'passed' && modulesReportBlocks(check) ? 'failed' : check?.result
   if (check?.result === 'passed') return selftestBlocks(check) ? 'failed' : 'passed'
   if (check?.result !== 'failed') return check?.result
   const f = check.baselineComparison?.failures
@@ -626,7 +627,7 @@ export function gateReason (check, run) {
   if (gatingResult(check, run) === 'passed') return null
   if (!['passed', 'failed'].includes(check?.result)) return `the check did not complete (${check?.result ?? 'no result'})${check?.error ? `: ${check.error}` : ''}`
   const named = (list) => `${list.slice(0, 5).map((f) => `${f.command ?? '?'}: ${f.test}${f.message ? ` (${f.message})` : ''}`).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`
-  if (check.tier === 'modules') {
+  if (check.tier === 'modules' || (check.tier === 'targeted' && check.modules)) {
     const parts = []
     const failed = (check.commands ?? []).filter((c) => c.required !== false && !c.passed).map((c) => c.id)
     if (check.result === 'failed') parts.push(failed.length ? `required ${failed.length === 1 ? 'command' : 'commands'} ${failed.join(', ')} failed` : check.error ?? 'the check failed')

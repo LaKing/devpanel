@@ -1,4 +1,5 @@
 import { isSelftestReport, isSuiteLevel, readReport, selftestStates } from './baseline-failures.mjs'
+import { collectionMatcher } from './modules-tier.mjs'
 
 /*
  * Which tests a repair revision's targeted tier runs (`tiers.targeted`,
@@ -17,39 +18,88 @@ const MAX_NAME_LENGTH = 200
 export const usableTestName = (name) => typeof name === 'string' && name.length > 0 && name.length <= MAX_NAME_LENGTH &&
   !name.startsWith('-') && !/[\u0000-\u001f\u007f-\u009f]/.test(name) && !isSuiteLevel(name)
 
+export const targetedConfig = (target) => target?.modules?.targeted ?? target?.tiers?.targeted
+export const hasNamedChecks = (selection) => Boolean(selection?.tests?.length || selection?.scenarios?.length)
+export const usableScenario = (name) => usableTestName(name) && /^[A-Za-z0-9_@.-]+\/[A-Za-z0-9_@.-]+$/.test(name)
+
+/** Match only a modified or added Boilerplate scenario definition, never its helpers or a deletion. */
+export function changedRecurringScenarios (entries, collections, recurring) {
+  if (!recurring?.length) return []
+  const wanted = new Set(recurring.filter(usableScenario))
+  const owns = collectionMatcher(collections)
+  const names = new Set()
+  for (const { path, status } of entries) {
+    if (status !== 'added' && status !== 'modified') continue
+    const match = /^([^/]+)\/([^/]+)\/browser-scenarios\/(?:opt-in\/)?([^/]+)\.mjs$/.exec(path)
+    if (!match || !owns(match[1])) continue
+    const name = match[2] + '/' + match[3]
+    if (wanted.has(name)) names.add(name)
+  }
+  return [...names].sort()
+}
+
+/** Browser runner's named verdicts. Ignore aggregate lines and SKIP results. */
+export function browserVerdicts (check, prefix) {
+  if (!prefix) return []
+  return (check?.commands ?? []).filter((c) => c.id.startsWith(prefix + '-') && /^\d+$/.test(c.id.slice(prefix.length + 1)))
+    .flatMap((c) => (c.results?.lines ?? []).map((line) => /^(PASS|FAIL) (\S+)(?:\s|$)/.exec(line)?.slice(1)).filter(Boolean))
+    .filter(([, name]) => usableScenario(name))
+}
+
 /** The failures a drive gated on, by name: new ones and those no comparison could judge. */
 export const namedFailuresOf = (check) => {
   const selftest = check?.baselineComparison?.selftest
-  return [...(selftest?.newFailures ?? []), ...(selftest?.unjudged ?? [])].map(({ command, test }) => ({ command, test }))
+  return [...(check?.modules?.selftestFailures ?? []), ...(selftest?.newFailures ?? []), ...(selftest?.unjudged ?? [])].map(({ command, test }) => ({ command, test }))
 }
 
 /**
  * The decision for `revision` of a target declaring the tier, from what the run
  * recorded before it: `{ tests, sources }` or `{ declined: { reason, names? } }`.
- * Null when there is no decision to make: not declared, or the run's first revision.
+ * The first revision can probe changed browser definitions with repeated failures
+ * in this issue's explicitly accumulated history. A historical result never gates it.
  */
 export function selectTargeted ({ target, run, revision }) {
-  const declared = target?.tiers?.targeted
+  const declared = targetedConfig(target)
   if (!declared) return null
   const revisions = run.revisions ?? []
   const at = revisions.findLastIndex((r) => r.fingerprint === revision)
-  if (at < 1) return null
+  if (at < 1) {
+    const scenarios = revisions[at]?.modules?.changedRecurringScenarios
+    if (!target.modules?.targeted?.browser || !scenarios?.length || scenarios.length > (declared.maxTests ?? DEFAULT_MAX_TESTS)) return null
+    return { tests: [], scenarios, sources: [{ from: 'accumulated-browser-failures', tests: [], scenarios }] }
+  }
   const sources = []
   // The latest drive of an earlier revision: a later pass of the same bytes (a full drive after
   // a failed smoke) supersedes what failed, and a revision that only asked for a diagnostic drive has none.
   const drive = (run.checkHistory ?? []).filter((h) => h.revision !== revision && h.result !== 'not-run').at(-1)
-  if (drive?.gating === 'failed' && !drive.inconclusive && drive.namedFailures?.length) {
-    sources.push({ from: 'drive', revision: drive.revision, ...(drive.tier ? { tier: drive.tier } : {}), dir: drive.dir ?? null, tests: drive.namedFailures.map((f) => f.test) })
+  if (drive?.gating === 'failed' && !drive.inconclusive) {
+    const tests = (drive.namedFailures ?? []).map((f) => f.test)
+    const scenarios = target.modules?.targeted?.browser ? drive.failedScenarios ?? [] : []
+    if (tests.length || scenarios.length) sources.push({ from: 'drive', revision: drive.revision, ...(drive.tier ? { tier: drive.tier } : {}), dir: drive.dir ?? null, tests, ...(scenarios.length ? { scenarios } : {}) })
   }
   for (const f of run.outstandingFindings ?? []) {
     if (f.blocking === true && f.failingTests?.length) sources.push({ from: 'finding', id: f.id, tests: f.failingTests })
   }
   const names = [...new Set(sources.flatMap((s) => s.tests))].sort()
-  if (!names.length) return { declined: { reason: 'no-named-tests' } }
-  const unusable = names.filter((name) => !usableTestName(name))
+  const scenarios = [...new Set(sources.flatMap((s) => s.scenarios ?? []))].sort()
+  if (!names.length && !scenarios.length) return { declined: { reason: 'no-named-tests' } }
+  const unusable = [...names.filter((name) => !usableTestName(name)), ...scenarios.filter((name) => !usableScenario(name))]
   if (unusable.length) return { declined: { reason: 'unusable-name', names: unusable.slice(0, 10).map((name) => String(name).slice(0, MAX_NAME_LENGTH)) } }
-  if (names.length > (declared.maxTests ?? DEFAULT_MAX_TESTS)) return { declined: { reason: 'too-many', names: names.slice(0, 10) } }
-  return { tests: names, sources }
+  if (names.length + scenarios.length > (declared.maxTests ?? DEFAULT_MAX_TESTS)) return { declined: { reason: 'too-many', names: [...names, ...scenarios].slice(0, 10) } }
+  return { tests: names, ...(scenarios.length ? { scenarios } : {}), sources }
+}
+
+/** Inspect the selected commands' evidence, including browser-only module repairs. */
+export async function namedCheckEvidence ({ runDir, target, check, selection }) {
+  const tests = selection.tests ?? []
+  const scenarios = selection.scenarios ?? []
+  // The selected test command reports its own results. A modules finalizer can
+  // read another report from the running instance, so it cannot prove the selector.
+  const reporting = target.modules ? { commands: target.commands.filter((c) => c.id === `${target.modules.test.id}-1`) } : target
+  const missing = tests.length ? await missingNamedTests({ runDir, target: reporting, check, tests }) : []
+  const ran = new Set(browserVerdicts(check, target.modules?.browser?.id).map(([, name]) => name))
+  const missingScenarios = scenarios.filter((name) => !ran.has(name))
+  return { tests, missing, ...(scenarios.length ? { scenarios, missingScenarios } : {}) }
 }
 
 /**

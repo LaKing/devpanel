@@ -652,6 +652,31 @@ host (a subscriber drive). Without a reader anywhere in the pool, hooks are not 
 
 ### The targeted tier: named selftests on a repair revision
 
+For a project whose coding runs use the modules tier, configure the exact-name
+commands under `infrastructure.testDrive.modules`:
+
+```yaml
+timing: approved
+targeted:
+  test: test-scripts/run-selftests {{instance}} --tests {{tests}}
+  browser: test-scripts/run-browser-scenarios {{instance}} {{tests}}
+```
+
+Each command receives its names as separate arguments. The selftest command
+prints its selftest report, and the optional browser command prints a
+`PASS` or `FAIL` verdict with the exact `module/scenario` name. The module
+drive still prepares the instance and runs its finalizers. These commands also
+serve a diagnostic variant whose author names the checks to run.
+
+When a run accumulates earlier attempts on the same issue, its first revision
+also probes a browser scenario if it edits that scenario's definition and two
+distinct earlier revisions failed it. A strategy with concurrent checks starts
+the named browser command alongside the first audit. On repair revisions the
+audit waits for the named results. The full modules drive gates delivery in
+both cases.
+
+For a smoke/full target, declare the targeted tier alongside its smoke:
+
 ```yaml
 tiers:
   smoke: [prepare, start, readiness]

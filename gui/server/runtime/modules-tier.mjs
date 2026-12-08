@@ -136,13 +136,13 @@ export function driveFilters (m, affected) {
  * the caller's instance for this tree: its commands name that instance, and the
  * check runner creates it on the first drive in place of load and restart.
  */
-export function modulesDrive (target, { affected, files = [], failedFirst = [], instanceName = null }) {
+export function modulesDrive (target, { affected, files = [], failedFirst = [], instanceName = null, selection = null }) {
   const m = target.modules
   const fill = (command, placeholder, values) => ({ ...command, run: command.run.replace(`{{${placeholder}}}`, () => values.map(shellQuote).join(' ')) })
   const commands = []
   if (files.length) commands.push(fill(m.lint, 'files', files))
   commands.push(m.load, m.restart, m.ready)
-  const declared = driveFilters(m, affected)
+  const declared = selection ? [] : driveFilters(m, affected)
   const first = new Set(failedFirst ?? [])
   const filters = [...declared.filter((f) => first.has(f.filter)), ...declared.filter((f) => !first.has(f.filter))]
   const tests = []
@@ -163,18 +163,28 @@ export function modulesDrive (target, { affected, files = [], failedFirst = [], 
       tests.push({ id, slot, ...f })
     })
   }
-  expand('test', m.test, filters)
-  if (m.browser) expand('browser', m.browser, filters.filter((f) => f.module))
+  if (selection) {
+    for (const [slot, names] of [['test', selection.tests], ['browser', selection.scenarios]]) {
+      if (!names?.length) continue
+      const { timeoutSecondsPerFilter, ...command } = m[slot]
+      const id = `${command.id}-1`
+      commands.push(fill({ ...command, id, run: m.targeted[slot], ...(slot === 'test' ? { report: 'selftest' } : {}), ownFailureContinues: true }, 'tests', names))
+      tests.push({ id, slot, names })
+    }
+  } else {
+    expand('test', m.test, filters)
+    if (m.browser) expand('browser', m.browser, filters.filter((f) => f.module))
+  }
   const ran = filters.filter((f) => first.has(f.filter)).map((f) => f.filter)
   const { tiers, compareBaseline, baselineCache, ...rest } = target
-  const driven = { ...rest, tier: 'modules', commands, ...(m.finallyCommands ? { finallyCommands: m.finallyCommands } : {}) }
+  const driven = { ...rest, tier: selection ? 'targeted' : 'modules', commands, ...(m.finallyCommands ? { finallyCommands: m.finallyCommands } : {}) }
   return {
     target: m.instance ? withInstance(driven, m, instanceName) : driven,
     plan: {
       lint: files.length ? { files } : { files: [], skipped: 'no-changed-files' },
       tests,
-      ...(ran.length ? { failedFirst: ran } : {}),
-      unusualFilters: [...new Set(filters.map((f) => f.filter).filter(unusual))]
+      ...(!selection && ran.length ? { failedFirst: ran } : {}),
+      unusualFilters: selection ? [] : [...new Set(filters.map((f) => f.filter).filter(unusual))]
     }
   }
 }
@@ -187,7 +197,7 @@ export function modulesDrive (target, { affected, files = [], failedFirst = [], 
  */
 export function failedFilters (check) {
   const failed = new Set((check?.commands ?? []).filter((c) => !c.passed).map((c) => c.id))
-  return [...new Set((check?.modules?.tests ?? []).filter((t) => failed.has(t.id)).flatMap((t) => t.filters ?? [t.filter]))]
+  return [...new Set((check?.modules?.tests ?? []).filter((t) => failed.has(t.id)).flatMap((t) => t.filters ?? (t.filter ? [t.filter] : [])))]
 }
 
 /** What an auditor is told of the revision under review: unlisted modules are told, never refused. */

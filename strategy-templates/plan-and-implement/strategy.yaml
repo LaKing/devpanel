@@ -83,9 +83,10 @@ phases:
         to: ask-owner
   - id: plan-review
     loop:
-      # Ten since 2026-11-18 (five before): a plan round costs minutes, and a strict plan auditor that
-      # names one real defect per round stopped a run at the limit five times in a row.
-      maxRounds: 10
+      # Five: with the definition of a blocking finding in audit.md a plan is approved in one or two rounds.
+      # A plan refused five times needs a design decision, not more rounds; extend-if-converging still
+      # gives a converging loop one more.
+      maxRounds: 5
       consensus: true
       until: review.verdict == approved && !review.substantial
       # Nobody is asked whether to go on when the rounds run out (an open owner

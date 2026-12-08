@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import { gitWorktreeProvider, worktreeDiffDelivery } from '../server/runtime/launch.mjs'
-import { candidateDiff } from '../server/runtime/diff.mjs'
+import { candidateDiff, reviewDiff } from '../server/runtime/diff.mjs'
 import { captureIntegrity, integrityChanges } from '../server/runtime/integrity.mjs'
 import { fingerprint, baselineOf } from '../server/runtime/fingerprint.mjs'
 import { engineFixture } from './fakes/fixture.mjs'
@@ -139,5 +139,26 @@ export default async function (t) {
     t.eq('the committed blob keeps its CRLF bytes', stored, 'a\r\nb\r\n')
   }
 
+  t.section('a repeat audit keeps the full patch and names edits and reversions since the previous review')
+  {
+    const { ws } = await provision()
+    const dir = await temp('eg-review-patches-')
+    const base = { baseCommit: ws.baseCommit, gitDir: ws.gitDir, maxBytes: Infinity }
+    const previous = 'sha256:' + '1'.repeat(64)
+    const revision = 'sha256:' + '2'.repeat(64)
+    await fs.writeFile(path.join(ws.path, 'large.txt'), 'unchanged-between-reviews\n'.repeat(1800))
+    await fs.writeFile(path.join(ws.path, 'first.txt'), 'only in the first review\n')
+    const first = await candidateDiff(ws.path, base)
+    const shown = await reviewDiff({ dir, diff: first, revision: previous, maxBytes: 512 })
+    t.ok('the first review gets the full evidence path when the inline diff is clipped', shown.truncated && shown.text.includes('read the complete patch'))
+    await fs.unlink(path.join(ws.path, 'first.txt'))
+    await fs.writeFile(path.join(ws.path, 'later.txt'), 'changed since review\n')
+    const second = await candidateDiff(ws.path, base)
+    const repeat = await reviewDiff({ dir, diff: second, revision, previous })
+    t.ok('the repair shows the new section and the exact reverted path', repeat.text.includes('+changed since review') && repeat.text.includes('Returned to base: ["first.txt"]'))
+    t.ok('the identical large section is retained on disk and omitted inline', !repeat.text.includes('unchanged-between-reviews') && (await fs.readFile(path.join(dir, revision.slice(7) + '.patch'), 'utf8')) === second.text)
+    const fresh = await reviewDiff({ dir, diff: second, revision, previous: 'sha256:' + '3'.repeat(64) })
+    t.ok('a missing previous artifact gives the whole ordinary review', fresh.text.includes('unchanged-between-reviews'))
+  }
   await Promise.all(temps.map((d) => fs.rm(d, { recursive: true, force: true })))
 }

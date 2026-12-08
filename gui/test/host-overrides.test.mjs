@@ -22,15 +22,15 @@ export default async (t) => {
     const hostDir = path.join(fixture, 'host-config')
     await fs.mkdir(path.join(hostDir, 'playbooks'), { recursive: true })
     const tree = await fs.readFile(path.join(CONFIG_ROOT, 'playbooks', 'implementation.yaml'), 'utf8')
-    const seats = async (cfg) => {
-      const r = await resolvePlaybook('implementation', { config: cfg })
+    const seats = async (cfg, playbook = 'implementation') => {
+      const r = await resolvePlaybook(playbook, { config: cfg })
       return r.ok ? Object.fromEntries(Object.entries(r.resolved.participants).map(([role, p]) => [role, p.model.id])) : r.errors.map((e) => e.message)
     }
 
     t.section('1. a playbook in host-config/playbooks shadows the in-tree one, which stays the default')
     const inTree = await loadConfig({ root: CONFIG_ROOT, hostDir })
-    t.eq('without a host copy the tree\'s auditor is used', (await seats(inTree))['auditor-1'], 'gpt-6.2-sol')
-    await fs.writeFile(path.join(hostDir, 'playbooks', 'implementation.yaml'), tree.replace(/model: gpt-6\.2-sol/, 'model: fable-5-1'))
+    t.eq('without a host copy the tree\'s auditor is used', (await seats(inTree))['auditor-1'], 'fable-5-2')
+    await fs.writeFile(path.join(hostDir, 'playbooks', 'implementation.yaml'), tree.replace(/model: fable-5-2/, 'model: fable-5-1'))
     const shadowed = await loadConfig({ root: CONFIG_ROOT, hostDir })
     t.eq('the host copy is read', (await seats(shadowed))['auditor-1'], 'fable-5-1')
     t.ok('and reported as shadowing the tree', shadowed.shadowed.some((s) => s.category === 'playbooks' && s.name === 'implementation.yaml'))
@@ -44,11 +44,13 @@ export default async (t) => {
     t.ok('no codex model remains', ![...off.roster.values()].some((m) => m.harness === 'codex'))
     t.ok('claude models do', off.roster.has('opus-5-5'))
     t.eq('the left-out ones are recorded with their harness', off.disabledModels.get('gpt-6.2-sol'), 'codex')
-    const refused = await seats(off)
+    // Triage is the default playbook that still seats a codex model (investigator-2).
+    const triageTree = await fs.readFile(path.join(CONFIG_ROOT, 'playbooks', 'triage.yaml'), 'utf8')
+    const refused = await seats(off, 'triage')
     t.ok('the default playbook naming one fails, saying why and what to do',
       Array.isArray(refused) && refused.some((m) => /gpt-6\.2-sol.*harness, codex, is disabled.*host-config\/playbooks/.test(m)), JSON.stringify(refused))
-    await fs.writeFile(path.join(hostDir, 'playbooks', 'implementation.yaml'), tree.replace(/model: gpt-6\.2-sol/, 'model: fable-5-1'))
-    t.eq('with a host override it resolves again', (await seats(await loadConfig({ root: CONFIG_ROOT, hostDir })))['auditor-1'], 'fable-5-1')
+    await fs.writeFile(path.join(hostDir, 'playbooks', 'triage.yaml'), triageTree.replace(/model: gpt-6\.2-sol/, 'model: fable-5-1'))
+    t.eq('with a host override it resolves again', (await seats(await loadConfig({ root: CONFIG_ROOT, hostDir }), 'triage'))['investigator-2'], 'fable-5-1')
     let invalid = null
     // In a directory nothing was read from yet: a file that turns invalid after a valid read keeps its last valid content.
     const badDir = `${hostDir}-invalid`

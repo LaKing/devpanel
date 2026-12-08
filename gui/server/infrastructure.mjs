@@ -170,6 +170,15 @@ export function modulesErrors (target) {
       if (problem) errors.push(`modules.${c.slot}.run ${problem}`)
     } else if (/\{\{(files|filters?|tests)\}\}/.test(c.run)) errors.push(`modules.${c.slot}.run: only lint takes {{files}} and only test and browser take {{filter}} or {{filters}}`)
   }
+  if (modules.targeted) {
+    if ((modules.timing ?? target.timing) !== 'approved') errors.push('modules.targeted requires timing: approved')
+    for (const [slot, run] of Object.entries(modules.targeted)) {
+      if (!modules[slot]) errors.push(`modules.targeted.${slot} needs a modules.${slot} command`)
+      const problem = templateProblem(run, 'tests', { instance: Boolean(modules.instance) })
+      if (problem) errors.push(`modules.targeted.${slot} ${problem}`)
+      if (namesInstance(run) !== Boolean(modules.instance)) errors.push(`modules.targeted.${slot} must name the same kind of instance as the modules drive`)
+    }
+  }
   errors.push(...instanceErrors(modules, all))
   if (target.tiers) errors.push('modules and tiers do not go on one target: the modules tier is the per-revision check, tiers are the full verification')
   if (target.compareBaseline || target.baselineCache) errors.push('the modules tier has no base drive: compareBaseline and baselineCache do not apply')
@@ -352,14 +361,18 @@ export function localTarget (checks) {
     ...(checks.tiers ? { tiers: checks.tiers } : {}) }
 }
 
-export function infrastructureBrief (infra) {
+export function infrastructureBrief (infra, { testDriveFile = null } = {}) {
   if (!infra) return 'No project infrastructure is configured. Do not invent container names, access methods or test results.'
+  const view = testDriveFile ? { ...infra, testDrive: {
+    ...JSON.parse(JSON.stringify(infra.testDrive, (key, value) => key === 'run' && typeof value === 'string' ? '(see full recipe)' : value)),
+    fullRecipe: testDriveFile
+  } } : infra
   return `Project infrastructure (operator configuration):
-${JSON.stringify(infra, null, 2)}
+${JSON.stringify(view, null, 2)}
 Orient yourself using the configured documentation and source ownership before editing. Work on the candidate in your isolated worktree; do not substitute the live checkout or deployment code for the candidate.
 Staging is the test-drive environment. Deployment containers are inspection-only during authoring: do not deploy, restart, install into, or mutate them. Never copy instance secrets, runtime state or business data between environments.
 SSH hostRef uses ssh-config:<destination> or a named env:/file: reference resolved by devpanel. Credentials stay on the host; never print them. Environment files are named diagnostic resources, not source for the patch.
-The engine uploads and verifies the exact candidate in a fresh directory under staging.ssh.workdir and runs testDrive commands there after each recorded revision. finallyCommands collect logs and stop the test instance even on failure. Commands must run the uploaded candidate, keep it unchanged, and clean up their own processes. A command with kind: candidate runs as the unit user inside an allow-list (the candidate directory, read-only /usr, /etc and /sys, an empty home with only testDrive.confinement paths) in its own transient unit — no host secrets, other projects or the shared instance are visible, and it has no network unless it declares network: true; service: true starts the application and the engine stops it after the finalizers (with startedMarker, the start command passes only once the unit is active and that file exists, within startedTimeoutSeconds, default 120); join: <service> enters that running service's own fenced view and private network (readiness, selftests). kind: privileged (unit management, the journal) sees the host but not the candidate. A check result records its confinement level. Do not run the live-checkout deployment script as a candidate test.
+The engine uploads and verifies the exact candidate in a fresh directory under staging.ssh.workdir and runs the testDrive commands there according to the resolved check schedule. finallyCommands collect logs and stop the test instance even on failure. Commands must run the uploaded candidate, keep it unchanged, and clean up their own processes. A command with kind: candidate runs as the unit user inside an allow-list (the candidate directory, read-only /usr, /etc and /sys, an empty home with only testDrive.confinement paths) in its own transient unit — no host secrets, other projects or the shared instance are visible, and it has no network unless it declares network: true; service: true starts the application and the engine stops it after the finalizers (with startedMarker, the start command passes only once the unit is active and that file exists, within startedTimeoutSeconds, default 120); join: <service> enters that running service's own fenced view and private network (readiness, selftests). kind: privileged (unit management, the journal) sees the host but not the candidate. A check result records its confinement level. Do not run the live-checkout deployment script as a candidate test.
 Inspect recorded checks and command logs before making verification claims. Do not assume the project cannot run locally means it cannot be tested: use staging. Report access failures as unavailable, not passed. Remote inspection is allowed via the configured access; automated candidate staging mutation belongs to the configured test drive. If stagingDeployment.enabled is true, explicitly requested shared-stage deployment is a separate supervisor deploy_staging operation, outside authoring playbooks. Analysis cannot deploy. The staging and deployment playbooks perform installed infrastructure.release target commands with verified checkpoints and recovery; production promotes an exact successful staging release. Participants inspect the receipts; only the engine runs release mutations. The legacy shared-stage operation remains available for its explicitly requested scope. Do not reinterpret a shared deployment request as an isolated candidate test. Local tooling restrictions still apply.
 Committing the live checkout is an operator/supervisor project action (checkpoint.sh), never something a participant runs from a worktree: author in the worktree and let delivery and integration carry the candidate.${brokerBrief(infra)}`
 }

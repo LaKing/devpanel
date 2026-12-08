@@ -44,8 +44,10 @@ Review of existing material belongs in Analysis.
 Default seats (since 2026-09-26): every coordinator is Claude Opus 5.5 (`opus-5-5`)
 at medium effort. The source writer of Implementation, Plan and implement and
 Refactoring (`implementer` / `planner`) is Opus 5.5 at medium, and their `auditor-1`
-is occupied by default with GPT-6.2 Sol (`gpt-6.2-sol`, since 2026-11-18) at medium, so those playbooks are
-independently audited unless a run empties the seat. Other worker seats (analyser,
+is occupied by default with Fable 5.2 (`fable-5-2`, since 2026-12-08; GPT-6.2 Sol before) at medium, so those playbooks are
+independently audited unless a run empties the seat. The audit prompts define what may block: an acceptance
+criterion unmet on a path that ordinary use reaches, a regression, or a new way to lose data or to pass an access
+check. An auditor records every other finding as non-blocking. Other worker seats (analyser,
 investigator, release operator, prompt worker) keep their own efforts. Any seat's
 model and effort can be overridden per run.
 

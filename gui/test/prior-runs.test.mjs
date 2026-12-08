@@ -82,6 +82,14 @@ export default async function (t) {
   t.ok('candidate.patch of the blocked run', carriedFiles.includes(path.join('prior-runs', 'a1', 'candidate.patch')), carriedFiles.join(', '))
   t.ok('never under the approved name', !carriedFiles.includes(path.join('prior-runs', 'a1', 'changes.patch')), carriedFiles.join(', '))
   t.eq('it is the last revision, not an earlier one', await fs.readFile(path.join(path.dirname(carried.manifest), 'input', 'prior-runs', 'a1', 'candidate.patch'), 'utf8'), 'diff --git a/last b/last\n')
+  await put('runs/a1/resolved-playbook.json', JSON.stringify({ checks: { target: { modules: { browser: { id: 'browser' } } } } }))
+  const first = { tier: 'modules', result: 'failed', revision: fp('a'), dir: 'checks/001' }
+  const second = { ...first, revision: fp('b'), dir: 'checks/002', failedScenarios: ['cart/submit', 'cart/once'] }
+  await put('runs/a1/checks/001/browser-1.stdout', 'FAIL cart/submit  console errors 0, page errors 0, failed requests 0\nFAIL cart/message prose in diagnostics\n')
+  await put('runs/a1/run.json', JSON.stringify({ ...record, checkHistory: [first, second, second, { ...second, revision: fp('c'), dir: 'checks/diagnostic-001' }] }))
+  const historical = await capture(blocked, true)
+  t.eq('a structured and a legacy failure on different revisions produce one frozen replay hint', historical.accumulated.recurringBrowserFailures, ['cart/submit'])
+  t.ok('the prior named verdicts and revisions are part of the budgeted evidence', rel(blocked, historical).includes('prior-runs/a1/browser-failures.json'))
   t.ok('the coordinator is told what it is', (await coordinationInput(carried)).instruction.includes('candidate.patch instead: its last revision, unapproved'))
   t.ok('a run with a patch of its own carries no candidate', !files.some((f) => f.endsWith('candidate.patch')), files.join(', '))
   await fs.rm(path.join(blocked, 'runs/a1/checks/002'), { recursive: true })

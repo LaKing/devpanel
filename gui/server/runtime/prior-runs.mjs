@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import path from 'node:path'
 import * as store from './store.mjs'
 import { readRegularFile } from './persistence.mjs'
+import { usableScenario } from './targeted-tier.mjs'
 
 /*
  * What earlier runs of the same issue did, for a run started with
@@ -26,6 +27,37 @@ import { readRegularFile } from './persistence.mjs'
  */
 
 const ENDED = ['completed', 'blocked', 'failed', 'cancelled']
+
+/** Only main modules checks provide replay hints. Older records kept browser verdicts in command stdout. */
+export async function priorBrowserFailures (issuePath, run) {
+  const rows = []
+  const dir = path.join(issuePath, 'runs', run.runId)
+  let browser
+  for (const h of run.checkHistory ?? []) {
+    if (h.tier !== 'modules' || (h.gating ?? h.result) !== 'failed' || !/^sha256:[a-f0-9]{64}$/.test(h.revision) || !/^checks\/\d+$/.test(h.dir)) continue
+    let names = h.failedScenarios
+    if (!Array.isArray(names)) {
+      if (browser === undefined) {
+        const snapshot = await store.readSnapshot(issuePath, run.runId).catch(() => null)
+        browser = snapshot?.checks?.target?.modules?.browser?.id ?? null
+      }
+      if (!browser) continue
+      names = []
+      const files = await fs.readdir(path.join(dir, h.dir)).catch(() => [])
+      for (const file of files.filter((f) => f.startsWith(browser + '-') && /^\d+\.stdout$/.test(f.slice(browser.length + 1)))) {
+        const opened = await openAccumulateInput(path.join(dir, h.dir, file), { maxFileBytes: 1024 * 1024 })
+        if (opened.state !== 'accepted') continue
+        for (const line of opened.bytes.toString().split('\n')) {
+          const hit = /^FAIL (\S+)\s+console errors \d+, page errors \d+, failed requests \d+/.exec(line)
+          if (hit && usableScenario(hit[1])) names.push(hit[1])
+        }
+      }
+    }
+    const scenarios = [...new Set(names.filter(usableScenario))].sort()
+    if (scenarios.length) rows.push({ revision: h.revision, dir: h.dir, scenarios })
+  }
+  return rows
+}
 
 /** Earlier ended runs of the issue, oldest first. */
 export async function priorRuns (issuePath, runId, { readRun = store.readRun } = {}) {
@@ -119,6 +151,7 @@ export async function lastCandidatePatch (issuePath, run) {
  */
 export async function priorRunSources (issuePath, runId, reservations, { readRun } = {}) {
   const sources = []
+  const hints = []
   for (const run of await priorRuns(issuePath, runId, { readRun })) {
     const text = await renderSteps(issuePath, run)
     if (text) sources.push({ runId: run.runId, name: 'steps.md', bytes: Buffer.from(text) })
@@ -127,6 +160,9 @@ export async function priorRunSources (issuePath, runId, reservations, { readRun
     const hasPatch = folder ? await fs.stat(path.join(issuePath, folder, 'changes.patch')).then((st) => st.isFile(), () => false) : false
     const candidate = hasPatch ? null : await lastCandidatePatch(issuePath, run)
     if (candidate) sources.push({ runId: run.runId, name: 'candidate.patch', source: candidate })
+    const failures = await priorBrowserFailures(issuePath, run)
+    if (failures.length) hints.push({ runId: run.runId, name: 'browser-failures.json', bytes: Buffer.from(JSON.stringify(failures)), failures })
   }
-  return sources
+  // Scheduling hints must never displace an original report or candidate at the capture budget.
+  return [...sources, ...hints]
 }

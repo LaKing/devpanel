@@ -250,6 +250,32 @@ export default async function (t) {
       await release(engine)
     }
 
+    t.section('a modules diagnostic runs only named checks on its variant')
+    {
+      const named = path.join(sshDir, 'named-module-test')
+      await fs.writeFile(named, `#!/bin/sh
+test "$#" = 1 || exit 3
+if [ "$1" = unit/variant ]; then test -f ${MARKER} || exit 4; else test ! -f ${MARKER} || exit 5; fi
+echo "== runtime/selftest.report"
+printf '{"tests":[{"test":"%s"}]}\\n' "$1"
+`, { mode: 0o755 })
+      const target = { kind: 'local', modules: {
+        timing: 'approved', collections: ['@*'],
+        lint: { id: 'lint', run: `${named} {{files}}` }, load: { id: 'load', run: 'true' },
+        restart: { id: 'restart', run: 'true' }, ready: { id: 'ready', run: 'true' },
+        test: { id: 'module-test', run: `${named} {{filter}}`, report: 'selftest' },
+        targeted: { test: `${named} {{tests}}` }
+      } }
+      const { engine } = await scenario({ target, ask: async (turn, scratch) => turn === 1 ? writeVariant(scratch)
+        : turn === 2 ? { ...(await writeVariant(scratch)), tests: ['unit/variant'] } : null })
+      const [refused, ran] = engine.run.diagnosticDrives
+      t.eq('missing selection refuses before running commands', [refused?.refused?.code, refused?.commands], ['diagnostic-selection-required', undefined])
+      t.eq('variant reports only the selected check', [ran?.tier, ran?.result, ran?.targeted], ['targeted', 'passed', { tests: ['unit/variant'], missing: [] }])
+      t.eq('the revision has its own full modules check', engine.run.checkHistory.map((c) => [c.tier, c.gating]), [['modules', 'passed']])
+      await notInCandidate(t, engine)
+      await release(engine)
+    }
+
     t.section('the delivered patch and the delivered source hold none of it')
     {
       const { engine, f } = await scenario({ target: local('true'), ask: once((scratch) => writeVariant(scratch)), delivery: 'apply-to-source', runOptions: { base: 'working-tree' } })

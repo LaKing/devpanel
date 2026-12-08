@@ -69,7 +69,9 @@ export function offersDiagnosticDrive (snapshot, phase, step) {
 
 /** How to ask, on an author turn. */
 export function diagnosticOffer ({ target, left }) {
-  const tiers = target.tiers ? ` This target has tiers: "tier": "smoke" drives only ${target.tiers.smoke.join(', ')}, and "full" (the default) drives every command.` : ''
+  const tiers = target.modules?.targeted
+    ? ` Name exactly the evidence-producing selftests in "tests"${target.modules.targeted.browser ? ' and/or exact module/scenario names in "scenarios"' : ''}. Supply at least one name and omit "tier".`
+    : target.tiers ? ` This target has tiers: "tier": "smoke" drives only ${target.tiers.smoke.join(', ')}, and "full" (the default) drives every command.` : ''
   return [
     `Diagnostic drive: when you need evidence from the check target (${target.kind}: ${(target.commands ?? []).map((c) => c.id).join(', ') || 'no commands listed'}) that only extra code can produce, do not add that code, or a changelog entry for it, to the candidate. Set diagnosticDrive in your result instead. ${left} left in this run.${tiers}`,
     'The engine then drives the target once on this turn\'s revision plus your patch, in a temporary copy, and gives you the result in another turn of this same step and round, before any audit. That uses no review round, but it is a step of the run\'s budget and real time on the target. The variant is never reviewed, delivered or counted as a check, and the patch must apply to the revision as it stands at the end of this turn.',
@@ -84,6 +86,7 @@ export const driveSummary = (d) => ({
   n: d.n, diagnostic: true, status: d.status, result: d.result, ofRevision: d.ofRevision, reason: d.reason,
   ...(d.tier ? { tier: d.tier } : {}), ...(d.target ? { target: d.target } : {}), dir: d.dir,
   ...(d.variant ? { variant: d.variant } : {}), ...(d.refused ? { refused: d.refused } : {}), ...(d.error ? { error: d.error } : {}),
+  ...(d.targeted ? { targeted: d.targeted } : {}),
   commands: (d.commands ?? []).map(commandLine), ...(d.skipped?.length ? { skipped: d.skipped } : {})
 })
 

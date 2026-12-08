@@ -13,8 +13,8 @@ participants:
     model: opus-5-5
     effort: medium   # Opus 5.5 medium by default since 2026-09-26; high/xhigh selectable per run
   auditor-1:
-    model: gpt-6.2-sol
-    effort: medium   # GPT-6.2 Sol medium is the default auditor since 2026-11-18 (GPT-6.1 Sol before)
+    model: fable-5-2
+    effort: medium   # Fable 5.2 medium is the default auditor since 2026-12-08 (GPT-6.2 Sol before; it stays selectable per run)
 autoClose:
   minimumVerification: review-only
   justification: All occupied auditors must approve the current revision. With no auditors, closure explicitly records that independent review was not performed; absent tests never count as passed.

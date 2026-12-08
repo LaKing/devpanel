@@ -647,6 +647,14 @@ locks are taken with each revision before its review, whether or not it is ever
 driven. Lint stays inside the drive: running it beside the reviews would need a
 check level of its own (record, gate and closure exclusion), which this does not add.
 
+With `testDrive.modules.targeted`, a repair revision runs the named selftests
+from the previous check or an open finding, and named browser scenarios that
+the previous check reports as failed, before its audit. The drive prepares
+the candidate as usual, then calls the configured exact-name commands with
+`{{tests}}` filled. The run records the selected names and requires evidence
+that they ran. Approval still requires the affected-module drive. When no
+usable names are available, approval timing applies without an early drive.
+
 - **Shapes.** The drive waits for a verdict the gate can read, so resolution
   refuses a strategy that could not give one (modules-tier.mjs
   `approvedModulesShapeErrors`, each refusal naming its rule): R0 `requirement:
@@ -936,6 +944,10 @@ configured target once on the current revision plus that patch, and gives the
 author the result in another turn of the same step and round (`step.diagnosticOf`)
 before any audit. That turn numbers its own attempts and uses no review round; it
 is a step of the run's budget. `runtime/diagnostic-drive.mjs`.
+
+On a modules target with `targeted` configured, the request supplies exact
+`tests` and/or `scenarios` instead of `tier`. The same named commands run on
+the variant. A request missing names is refused before starting staging.
 
 The variant is not a revision:
 
@@ -3290,7 +3302,22 @@ patch, run what can be run, cite what a finding violates and where, record what
 was not verified — does not depend on what the coordinator chose to write. The
 implementation auditor receives `revision.diff`: the candidate as a unified diff
 against the base commit, untracked files included, computed from the worktree at
-invocation time and capped at 256 KB.
+invocation time. A review of a recorded revision saves the full patch under
+`evidence/review-patches/` and includes its path even when the inline copy
+reaches 256 KiB. For patches over 32 KiB, a reviewer continuing its own valid
+review in the same session, phase and step receives the base-relative sections
+that changed and a list of files restored to base. The complete candidate,
+acceptance criteria and outstanding findings still govern the verdict. Missing
+or ambiguous prior evidence falls back to the full review.
+
+On runs that accumulate earlier attempts of the same issue, the frozen window
+records named browser failures from their modules drives. A first revision
+editing the definition of a scenario that failed on two distinct earlier
+fingerprints runs that named scenario alongside its first audit when the
+target supports named browser checks and concurrent reviews with checks.
+Sequential strategies wait. A failure reported on the new candidate gates the
+round. Missing historical selectors prove nothing and the full modules drive
+still gates delivery. Repair audits continue to wait for their targeted results.
 
 A substantial finding (`blocking: true`, or severity `major`/`critical`) must
 carry `criterion` and `location`; the engine treats a review missing either as

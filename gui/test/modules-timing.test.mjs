@@ -289,6 +289,76 @@ export default async function (t) {
       await releaseWorkspace(engine)
     }
 
+    t.section('named module repairs run before review, and only the approved modules drive closes')
+    {
+      const dir = await temp('devpanel-mt-named-')
+      const selftest = path.join(dir, 'selftest')
+      const browser = path.join(dir, 'browser')
+      await fs.writeFile(selftest, `#!/bin/sh
+if [ "$1" = "@c/a" ]; then set -- unit/one; fi
+echo "== runtime/selftest.report"
+if [ "$(cat @c/a/x.mjs)" = A ]; then
+  printf '{"tests":[{"test":"%s","error":"broken"}]}\\n' "$1"
+  exit 1
+fi
+printf '{"tests":[{"test":"%s"}]}\\n' "$1"
+`, { mode: 0o755 })
+      await fs.writeFile(browser, `#!/bin/sh
+if [ "$1" = "@c/a" ]; then set -- a/example; fi
+if [ "$(cat @c/a/x.mjs)" != C ]; then echo "FAIL $1  broken"; exit 1; fi
+echo "PASS $1  passed"
+`, { mode: 0o755 })
+      const target = await tier(dir, { modules: {
+        test: { id: 'module-selftest', run: `${selftest} {{filter}}`, report: 'selftest' }, finallyCommands: undefined,
+        browser: { id: 'module-browser', run: `${browser} {{filter}}` },
+        targeted: { test: `${selftest} {{tests}}`, browser: `${browser} {{tests}}` }
+      } })
+      const { engine, log, events } = await scenario({ target, tokens: ['A', 'B', 'C'] })
+      const launches = started(events)
+      t.eq('initial full, two targeted repairs, final full', launches.map((e) => [e.tier, e.tests, e.scenarios]), [
+        ['modules', undefined, undefined], ['targeted', ['unit/one'], ['a/example']], ['targeted', [], ['a/example']], ['modules', undefined, undefined]
+      ])
+      t.eq('the audits see finished targeted checks; failed repair gets no full drive', audits(log).map((a) => [a.round, a.drives, a.checksRunning]), [[0, 0, false], [1, 2, false], [2, 3, false]])
+      const checks = engine.run.checkHistory
+      t.eq('failed test and scenario names survive the full result', [checks[0].namedFailures?.map((f) => f.test), checks[0].failedScenarios], [['unit/one'], ['a/example']])
+      t.eq('the browser-only repair proves the exact scenario before the full drive', [checks[2].gating, checks[2].targeted?.missingScenarios], ['passed', []])
+      t.eq('the run completes with full verification of the repaired revision', [engine.run.status, checks.at(-1)?.tier, checks.at(-1)?.gating], ['completed', 'modules', 'passed'])
+      await releaseWorkspace(engine)
+
+      const historical = await scenario({ target,
+        beforeDrive: (e) => { e.run.currentWindow.accumulated = { runs: ['earlier'], recurringBrowserFailures: ['a/example', 'a/helper', 'a/deleted'] } },
+        author: async (round, ws) => {
+          const scenes = path.join(ws, '@c/a/browser-scenarios')
+          await fs.mkdir(path.join(scenes, 'helpers'), { recursive: true })
+          await fs.writeFile(path.join(scenes, 'example.mjs'), 'export default {}\n')
+          await fs.writeFile(path.join(scenes, 'helpers/helper.mjs'), 'export default {}\n')
+          if (!round) await fs.writeFile(path.join(ws, '@c/a/unchanged.txt'), 'stable-patch-section\n'.repeat(2200))
+          await fs.writeFile(path.join(ws, '@c/a/x.mjs'), round ? 'C' : 'A')
+        }
+      })
+      t.eq('only the changed recurring scenario starts with the first audit; a failed probe gets a repair before the full drive', started(historical.events).map(e => [e.tier, e.scenarios]), [
+        ['targeted', ['a/example']], ['targeted', ['a/example']], ['modules', undefined]
+      ])
+      t.ok('first audit overlaps the regression probe, the repair audit reads the finished result', audits(historical.log)[0].checksRunning && !audits(historical.log)[1].checksRunning)
+      t.eq('the historical hint grants no approval or check; only current evidence gates', historical.engine.run.checkHistory.map(h => h.gating), ['failed', 'passed', 'passed'])
+      const [initial, repair] = audits(historical.log)
+      t.ok('the actual continuing audit gets the edited section and the full evidence path', initial.prompt.includes('+stable-patch-section') &&
+        !repair.prompt.includes('+stable-patch-section') && repair.prompt.includes('Since your review of') && repair.prompt.includes('evidence/review-patches/'))
+      await releaseWorkspace(historical.engine)
+
+      const missing = await scenario({ target: { ...target, modules: { ...target.modules, targeted: { ...target.modules.targeted, browser: `${dir}/missing {{tests}}` } } },
+        setup: () => fs.writeFile(path.join(dir, 'missing'), '#!/bin/sh\necho "no such selector"; exit 2\n', { mode: 0o755 }),
+        beforeDrive: (e) => { e.run.currentWindow.accumulated = { runs: ['earlier'], recurringBrowserFailures: ['a/example'] } },
+        author: async (_round, ws) => {
+          await fs.mkdir(path.join(ws, '@c/a/browser-scenarios'), { recursive: true })
+          await fs.writeFile(path.join(ws, '@c/a/browser-scenarios/example.mjs'), 'export default {}\n')
+          await fs.writeFile(path.join(ws, '@c/a/x.mjs'), 'C')
+        }
+      })
+      t.eq('a historical selector without a current verdict needs the ordinary full drive', missing.engine.run.checkHistory.map(h => [h.tier, h.gating]), [['targeted', 'unavailable'], ['modules', 'passed']])
+      await releaseWorkspace(missing.engine)
+    }
+
     t.section('AC7: awaitsCheck — the drive runs on a revision whose every substantial finding awaits it, and the seat reviews again')
     {
       const dir = await temp('devpanel-mt-await-')

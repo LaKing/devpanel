@@ -137,6 +137,7 @@ export async function walkWindowInputs({ issuePath, runId, budget, accumulate=fa
   const prior=[]
   if(accumulate){
     accumulated={runs:[],omitted:0}
+    const failedOn = new Map()
     for(const item of await priorRunSources(issuePath,runId,reservations,{readRun})){
       if(stopped){prior.push({runId:item.runId,name:item.name,source:item.source??null,state:`capture-fails:${stopped.code??'error'}`,size:item.bytes?.length??null});continue}
       let bytes=item.bytes, size=item.bytes?.length??null
@@ -154,7 +155,13 @@ export async function walkWindowInputs({ issuePath, runId, budget, accumulate=fa
       inputBudget.bytes+=size;inputBudget.files++
       prior.push({runId:item.runId,name:item.name,source:item.source??null,state:'included',size})
       if(!accumulated.runs.includes(item.runId))accumulated.runs.push(item.runId)
+      for (const row of item.failures ?? []) for (const scenario of row.scenarios) {
+        if (!failedOn.has(scenario)) failedOn.set(scenario, new Set())
+        failedOn.get(scenario).add(row.revision)
+      }
     }
+    const recurring = [...failedOn].filter(([, revisions]) => revisions.size >= 2).map(([name]) => name).sort()
+    if (recurring.length) accumulated.recurringBrowserFailures = recurring
   }
   return { accumulated, prior, stopped: stopped ? { code: stopped.code ?? null, message: stopped.message } : null }
 }

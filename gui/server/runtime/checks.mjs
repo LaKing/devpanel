@@ -352,7 +352,8 @@ export async function withStageInstance ({ target, host, connection = null, resu
     if (disturbedBy.length) record.disturbedBy = disturbedBy
     const synced = holdsSync(instance.name)
     const verdict = instanceVerdict(target, slot.fresh, result)
-    if (verdict === 'live' && !synced) await markLive(instance.name, { revision: result.revision ?? result.ofRevision ?? null, manifests, stageMark: mark, clock })
+    if (verdict === 'live' && result.diagnostic && !synced) record.destroyed = await destroyInstance(instance.name, { reason: 'diagnostic-finished', clock })
+    else if (verdict === 'live' && !synced) await markLive(instance.name, { revision: result.revision ?? result.ofRevision ?? null, manifests, stageMark: mark, clock })
     else if (verdict === 'doubt') record.destroyed = await destroyInstance(instance.name, { reason: slot.fresh ? 'did-not-come-up' : 'reload-failed', clock })
     // It runs on the dependencies this drive installed, which are reverted next.
     else if (verdict === 'live') record.destroyed = await destroyInstance(instance.name, { reason: 'dependencies-reverted', clock })
