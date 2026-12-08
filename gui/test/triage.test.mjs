@@ -80,7 +80,7 @@ export default async function(t) {
   t.eq('issue stays open',(await f.issues.getIssue('devpanel-project',f.issue.id)).status,'open')
   t.eq('human result',runResult(e.run,e.outputs).resultLabel,'Confirmed — ready for implementation')
   t.ok('prompt exposes output limits',seen[1].prompt.includes('at most 800 characters'))
-  t.eq('default run guard is five minutes',e.run.budgets.limits.wallClockMinutes,5)
+  t.eq('default run guard is ten minutes',e.run.budgets.limits.wallClockMinutes,10)
   // Effects replay must not append the same finding again.
   const before=(await fs.readdir(f.issuePath)).length
   await e.applyCoordinatorEffects()

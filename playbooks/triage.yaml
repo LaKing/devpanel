@@ -21,6 +21,6 @@ budgets:
   maxSteps: 6        # brief + two concurrent investigators leaves room for repair turns
   # Two tool-using seats read the snapshot at once and Anthropic totals include cache reads: a plain triage
   # measured 722 000 tokens (2026-11-11), so the limit only guards against a runaway.
-  wallClockMinutes: 5
+  wallClockMinutes: 10   # the workspace of a large project takes one to three minutes to provision, and that time counts
   maxTokens: 2000000
   maxCostUsd: 1
