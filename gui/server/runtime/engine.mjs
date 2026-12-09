@@ -45,6 +45,9 @@ import { EngineDriveRelease } from './engine/drive-release.mjs'
 import { EngineFinalize } from './engine/finalize.mjs'
 import { EngineReturns } from './engine/returns.mjs'
 import { EngineClosure } from './engine/closure.mjs'
+import { EngineClosureEvidence } from './engine/closure-evidence.mjs'
+import { EngineClosureRecord } from './engine/closure-record.mjs'
+import { EngineClosureDelivery } from './engine/closure-delivery.mjs'
 import { installParts } from '../class-parts.mjs'
 export { HARNESS_LOAD_FAILURES, harnessUnavailable, FINALIZABLE_BLOCKS, Crash } from './engine/basics.mjs'
 export { evaluate } from './engine/expressions.mjs'
@@ -193,4 +196,4 @@ export class Engine {
   }
 }
 
-installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineRunTurn, EngineTurnPrompt, EngineTurnBriefs, EngineTurnLaunch, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineDriveGuards, EngineDriveTurn, EngineDriveRelease, EngineFinalize, EngineReturns, EngineClosure)
+installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineRunTurn, EngineTurnPrompt, EngineTurnBriefs, EngineTurnLaunch, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineDriveGuards, EngineDriveTurn, EngineDriveRelease, EngineFinalize, EngineReturns, EngineClosure, EngineClosureEvidence, EngineClosureRecord, EngineClosureDelivery)

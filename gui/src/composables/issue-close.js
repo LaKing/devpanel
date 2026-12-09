@@ -46,10 +46,13 @@ export function useIssueClose (page) {
       // Each step names the issue (and run) it writes to: if the page now shows another issue, it refuses.
       // After a write of this close the page is read again before the next step is judged: the reply to a stop or an
       // abandonment can arrive before the event that marks the page stale, and the runs on screen would refuse the step.
+      // The write's own events arrive in a burst, each starting a read: one that a newer read overtook is repeated.
       let wrote = false
+      const readAgain = async () => { for (let i = 0; i < 5 && stillOnIssue(op); i++) if (await load() !== 'superseded') return }
       const step = async (label, runId, offered, send) => {
+        if (wrote) await readAgain()
         const result = await guard({
-          label, issue: { project: op.project, issueId: op.id }, runId, retires: runId != null, offered, refresh: wrote ? 'always' : 'if-stale',
+          label, issue: { project: op.project, issueId: op.id }, runId, retires: runId != null, offered,
           verify: () => termsHold() || 'The issue changed while it was being closed (an outcome was recorded, or it was archived). Nothing more was sent; review it and close again.'
         }, () => send())
         wrote ||= result.sent
