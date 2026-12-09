@@ -39,6 +39,9 @@ import { EngineFailures } from './engine/failures.mjs'
 import { EngineReviews } from './engine/reviews.mjs'
 import { EngineCoordinatorEffects } from './engine/coordinator-effects.mjs'
 import { EngineDrive } from './engine/drive.mjs'
+import { EngineDriveGuards } from './engine/drive-guards.mjs'
+import { EngineDriveTurn } from './engine/drive-turn.mjs'
+import { EngineDriveRelease } from './engine/drive-release.mjs'
 import { EngineFinalize } from './engine/finalize.mjs'
 import { EngineReturns } from './engine/returns.mjs'
 import { EngineClosure } from './engine/closure.mjs'
@@ -190,4 +193,4 @@ export class Engine {
   }
 }
 
-installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineRunTurn, EngineTurnPrompt, EngineTurnBriefs, EngineTurnLaunch, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineFinalize, EngineReturns, EngineClosure)
+installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineRunTurn, EngineTurnPrompt, EngineTurnBriefs, EngineTurnLaunch, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineDriveGuards, EngineDriveTurn, EngineDriveRelease, EngineFinalize, EngineReturns, EngineClosure)

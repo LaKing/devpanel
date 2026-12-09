@@ -4,16 +4,16 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { resolveCommand } from '../gui/server/runtime/command.mjs'
-import { runProcess, ProcessError } from '../gui/server/runtime/process.mjs'
-import { NL, installationProbe, probeModels, createLedger, cancelledError, runtimeError, withReap } from './shared.mjs'
+import { ProcessError } from '../gui/server/runtime/process.mjs'
+import { NL, installationProbe, probeModels, createLedger, withReap } from './shared.mjs'
 import { hostPlatform } from '../gui/server/runtime/platform.mjs'
 import { applyFence, assertFenced } from './fence.mjs'
-import { guardLabel, runGuarded, configViolation, configDiagnostics, recoverPending as recoverGuard, resolveConfig as resolveGuard } from './config-guard.mjs'
+import { configDiagnostics, recoverPending as recoverGuard, resolveConfig as resolveGuard } from './config-guard.mjs'
 import { harnessRefusal } from '../gui/server/runtime/confinement-policy.mjs'
-import { LEDGER_FILE, configGuardFor, systemPoliciesDir, resolveConnection } from './gemini/connection.mjs'
-import { acknowledgementPattern, buildPolicy, readOnlyRootsFor } from './gemini/policy.mjs'
-import { BWRAP, mountReadOnly, systemPolicyFiles, applySettings } from './gemini/settings.mjs'
-import { finalResult, streamObserver } from './gemini/events.mjs'
+import { LEDGER_FILE, configGuardFor, resolveConnection } from './gemini/connection.mjs'
+import { BWRAP } from './gemini/settings.mjs'
+import { refuseSystemPolicies, workspaceFence, writePolicy, turnArguments, turnEnvironment, policyObserver } from './gemini/turn.mjs'
+import { runTurn, checkTurn, turnUsage } from './gemini/outcome.mjs'
 export { CONFIGURATION_DIRS, EMPTY_SAFE_FILES, CHECKED_FILES, configGuardFor, systemConfigDir, resolveConnection, accountDir } from './gemini/connection.mjs'
 export { POLICY_CANARY_TOOL, acknowledgementPattern, buildPolicy } from './gemini/policy.mjs'
 export { systemPolicyFiles, applySettings } from './gemini/settings.mjs'
@@ -46,7 +46,7 @@ export { describeEvent } from './gemini/events.mjs'
  * 1.999, so the fence holds no matter what the model or a user config asks for.
  *
  * The runtime fails OPEN around that file in three ways, and each has its own
- * guard (all three are in `invoke`):
+ * guard (all three are in `invoke`'s steps, gemini/turn.mjs and gemini/outcome.mjs):
  *
  *   1. `--admin-policy` is silently dropped when the host's system policy
  *      directory holds any `.toml` (policy/config.ts, v0.60.0: "Security
@@ -212,163 +212,22 @@ async function invokeOnce ({
   // Named by invocation, so the runtime's acknowledgement names THIS turn's file.
   const policyName = `devpanel-${String(invocationId).replace(/[^A-Za-z0-9._-]/g, '-')}.toml`
   const policyFile = path.join(policyDir, policyName)
-  let runtimeTemp = null
+  // What the steps of this turn share (gemini/turn.mjs, gemini/outcome.mjs).
+  const turn = { invocationId, marker, ledgerDir, record, policyDir, policyName, policyFile, runtimeTemp: null, policyFailure: null }
   let fenced = null
   let config = null
 
   try {
-    /*
-     * Guard 1: the runtime drops `--admin-policy` when the host's system policy
-     * directory holds any `.toml`, and says so only in a warning. Checked here,
-     * before anything is spent: a host configured that way cannot run a fenced
-     * turn at all, and the remedy belongs to the operator.
-     */
-    const systemPolicies = await systemPolicyFiles()
-    if (systemPolicies.length) {
-      throw new ProcessError(`gemini would ignore devpanel's permission policy: system policies exist in ${systemPoliciesDir()} (${systemPolicies.join(', ')}) and the runtime drops --admin-policy when they do; remove them or run this seat on another harness`, {
-        kind: 'environment-error', started: false, invocationId
-      })
-    }
-
-    // The workspace is what file tools may touch at all: the runtime refuses any
-    // path outside it (WorkspaceContext.isPathWithinWorkspace). The project's live
-    // checkout is therefore fenced by being absent, not by a rule.
-    const workspaceDirs = []
-    let readOnlyRoots = []
-    let carveOuts = []
-    let sandboxArgv = null
-    const enforcement = {
-      reads: 'workspace-scoped',
-      writes: supervisorOnly ? 'denied' : writesCode ? 'workspace-scoped' : 'denied',
-      shell: writesCode ? 'not-fenceable' : 'denied',
-      mcp: 'denied',
-      modeTransitions: 'denied',
-      subagents: 'denied',
-      workspace: workspaceDirs,
-      readOnlyRoots,
-      liveCheckout: 'outside the workspace',
-      policy: { file: policyName, acknowledged: false }
-    }
-
-    if (tooling && !supervisorOnly) {
-      for (const root of tooling.allowedRoots ?? []) {
-        // `--include-directories` takes directories only: given a file the CLI exits ("Path is not a directory").
-        // A single-file root (a consult's project configuration) is reached through its parent directory, and only
-        // for a read seat that asked for a fence: inside it the parent holds nothing the fence did not bind, and
-        // that turn never runs unfenced (refused below). Anywhere else the file stays outside the workspace, named.
-        const isFile = await fs.stat(root).then((s) => !s.isDirectory(), () => false)
-        if (!isFile) { workspaceDirs.push(root); continue }
-        const parent = path.dirname(root)
-        if (readOnlyTools && fenceSpec) { if (!workspaceDirs.includes(parent)) workspaceDirs.push(parent) } else (enforcement.unreachableRoots ??= []).push(root)
-      }
-      if (tooling.allowLiveCheckout && tooling.liveCheckout) {
-        /*
-         * Gemini has no read-only workspace root: `--include-directories` grants
-         * a directory to the file tools for reading AND writing. For a role that
-         * may write, "you may read the live checkout" cannot be expressed without
-         * also granting writes to it — so it is refused rather than approximated.
-         * Nothing in the normal catalogue asks for this (allowLiveCheckout
-         * defaults to false); a playbook that does needs claude or codex.
-         */
-        if (writesCode) {
-          throw new ProcessError('gemini cannot grant read-only access to the live checkout for a role that writes source: its workspace roots are readable and writable together', {
-            kind: 'configuration-error', started: false, invocationId
-          })
-        }
-        workspaceDirs.push(tooling.liveCheckout)
-        enforcement.liveCheckout = 'in the workspace, read-only by policy'
-      }
-      if (writesCode) {
-        /*
-         * Every root but scratch is read-only for the writer too — the engine's
-         * evidence directory, a project's configured roots — and the same grant
-         * that lets the file tools read them lets them write. The policy denies
-         * the writes by argument pattern and takes the shell away for the turn,
-         * because no rule can keep a shell out of a directory.
-         */
-        const fence = await readOnlyRootsFor(tooling.allowedRoots ?? [], [cwd, scratchDir], cwd)
-        readOnlyRoots = fence.readOnlyRoots
-        carveOuts = fence.carveOuts
-        enforcement.readOnlyRoots = readOnlyRoots
-        if (readOnlyRoots.length) {
-          /*
-           * The policy names the roots so the model is told why a write was
-           * refused; the MOUNT is what keeps them unchanged, whatever the path
-           * was spelled as or resolved through. Proved before anything is spent.
-           */
-          sandboxArgv = await mountReadOnly(fence.resolvedRoots, { invocationId, signal })
-          enforcement.sandbox = { tool: 'bwrap', argv: sandboxArgv, readOnlyMounts: fence.resolvedRoots, proved: true }
-          enforcement.writes = 'workspace-scoped; read-only roots mounted read-only (proved), and denied by argument pattern'
-          enforcement.shell = 'denied for this turn'
-          if (carveOuts.length) enforcement.carveOuts = carveOuts
-        }
-      }
-    }
-
-    /*
-     * Guard 2 and 3 are set up here. The file is verified after writing (a fence
-     * the runtime cannot read is not a fence), and the runtime's own complaint
-     * about it, or its silence, aborts the turn below.
-     */
-    const policy = buildPolicy({ supervisorOnly, writesCode, networkAccess: Boolean(tooling?.networkAccess), readOnlyRoots, carveOuts })
-    enforcement.policy.sha256 = crypto.createHash('sha256').update(policy).digest('hex')
-    await fs.writeFile(policyFile, policy, 'utf8')
-    if (await fs.readFile(policyFile, 'utf8').catch(() => null) !== policy) {
-      throw new ProcessError('gemini permission policy could not be written; refusing to launch a turn without its fence', {
-        kind: 'configuration-error', started: false, invocationId
-      })
-    }
+    await refuseSystemPolicies(invocationId)
+    const { workspaceDirs, readOnlyRoots, carveOuts, sandboxArgv, enforcement } = await workspaceFence({ tooling, supervisorOnly, writesCode, readOnlyTools, fenceSpec, cwd, scratchDir, signal }, turn)
+    await writePolicy({ supervisorOnly, writesCode, tooling, readOnlyRoots, carveOuts, enforcement }, turn)
 
     // Pre-assign on the first turn; resume exactly that id afterwards.
     const sessionId = session?.id ?? crypto.randomUUID()
-
-    /*
-     * `-p ''` with the body on stdin: the CLI appends the -p value to stdin, so
-     * an empty one delivers the prompt verbatim, the way the other adapters do,
-     * without a megabyte of prompt passing through argv.
-     */
-    const args = [
-      '-p', '',
-      '--output-format', 'stream-json',
-      // Every worktree is a directory the runtime has never seen. Headless runs
-      // refuse to start in an untrusted one, so trust is stated explicitly.
-      '--skip-trust',
-      // Approval modes are UI, not permission: the admin policy above is what
-      // decides. yolo keeps allowed tools from stalling on a confirmation that
-      // nothing can answer in a headless run.
-      '--approval-mode', 'yolo',
-      '--admin-policy', policyFile
-    ]
-    if (session?.id) args.push('--resume', session.id)
-    else args.push('--session-id', sessionId)
-    if (model) args.push('--model', model)
-    for (const dir of workspaceDirs) args.push('--include-directories', dir)
+    const args = turnArguments({ policyFile, session, sessionId, model, workspaceDirs })
 
     const readSeat = readOnlyTools && Boolean(fenceSpec)
-    const connection = resolveConnection({ profile, endpointRef, credentialRef, account, hygiene, readSeat })
-    if (connection.error) {
-      throw new ProcessError(connection.error, { kind: 'configuration-error', profile, account, invocationId })
-    }
-    const env = connection.env
-    // Extensions and their policies are configuration this panel did not write.
-    env.GEMINI_CLI_TRUST_WORKSPACE = 'true'
-    if (supervisorOnly) { delete env.DEVPANEL_TOKEN; delete env.DEVPANEL_TOKEN_FILE }
-    enforcement.authentication = await applySettings(env, connection.applied, { cwd, readSeat, invocationId }) ?? { selectedType: null, enforcedType: null, tier: null, file: null, hostSettings: null, workspaceSettings: null, fileFiltering: null }
-    /*
-     * Durable artifacts belong in scratch, but the runtime's own temporary files
-     * belong nowhere near the candidate: TMPDIR is what `os.tmpdir()` resolves to
-     * inside the CLI, and a stray temp file written under the worktree would
-     * become part of the revision the fingerprint measures. A throwaway directory
-     * keeps that impossible even if scratch were ever handed to us inside the
-     * workspace. It is reported on the turn so the suite can hold the adapter to
-     * it without depending on what the child process happens to see.
-     */
-    if (scratchDir) env.DEVPANEL_SCRATCH_DIR = scratchDir
-    let runtimeTempReport = null
-    if (scratchDir) {
-      env.TMPDIR = runtimeTemp = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-gemini-tmp-'))
-      runtimeTempReport = { path: runtimeTemp, mode: (await fs.stat(runtimeTemp)).mode & 0o777 }
-    }
+    const { env, runtimeTempReport } = await turnEnvironment({ profile, endpointRef, credentialRef, account, hygiene, readSeat, supervisorOnly, cwd, scratchDir, enforcement }, turn)
 
     const body = [
       instructions ? `${instructions}${NL}${NL}` : '',
@@ -378,29 +237,12 @@ async function invokeOnce ({
 
     await record(ledgerDir, { invocationId, marker, phase: 'started', sessionId, at: new Date().toISOString() })
 
-    /*
-     * The runtime reporting that it could not load our policy — or dropped it —
-     * is the one thing that must stop a turn mid-flight: everything it does after
-     * that point is unfenced, so its answer is not something to accept. So is a
-     * tool running before the policy was acknowledged.
-     */
-    const environmentAbort = new AbortController()
-    let policyFailure = null
-    const events = streamObserver(observe, {
-      acknowledgement: acknowledgementPattern(policyName),
-      policyName,
-      onPolicyFailure (failure) {
-        if (policyFailure || signal?.aborted) return
-        policyFailure = failure
-        environmentAbort.abort()
-      }
-    })
-    const invocationSignal = signal ? AbortSignal.any([signal, environmentAbort.signal]) : environmentAbort.signal
+    const { events, invocationSignal } = policyObserver({ observe, signal }, turn)
     // The outer seat fence wraps everything, the adapter's own read-only
     // sandbox included (it then binds within the fenced view).
     // afterFence (chat's replay) runs inside applyFence, after the first proof and before preparation.
     fenced = fenceSpec ? await applyFence({ spec: { ...fenceSpec, cwd }, command: COMMAND(), signal, guard: configGuardFor(env), replay: afterFence,
-      manifest: await turnFenceManifest({ binary: COMMAND(), env, policyDir, runtimeTemp }) }) : null
+      manifest: await turnFenceManifest({ binary: COMMAND(), env, policyDir, runtimeTemp: turn.runtimeTemp }) }) : null
     assertFenced(fenced, { turn: 'a fenced Gemini turn', mounts: fenceSpec?.mounts ?? [] })
     // A read seat's policy was written before the fence was tried, so here it already holds read tools. Where
     // DEVPANEL_FENCE_UNPROVED=run lets other turns go on unfenced, this one would read its roots with nothing masked
@@ -415,117 +257,12 @@ async function invokeOnce ({
     // The operator's configuration (config-guard.mjs): checked after the turn
     // whatever its ending; a violation fails it before anything else.
     config = fenced?.applied ? fenced.config ?? null : null
-    let guarded
-    try {
-      guarded = await runGuarded({ config, label: guardLabel(meta, invocationId), ledgerFile: ledgerDir ? path.join(ledgerDir, LEDGER_FILE) : null, invocationId, context: meta.questionId ? { questionId: meta.questionId } : null },
-        () => runProcess({
-          command: launch.command,
-          args: launch.args,
-          cwd, env, stdin: body, signal: invocationSignal, graceMs, maxBuffer, observe: events.hooks, reap: true, reapTag: meta.reapTag ?? null
-        }))
-    } catch (error) {
-      // Only a guard refusal before the launch is "not started"; the check
-      // after the launch is returned with the run, never thrown.
-      if (error.started === false) await record(ledgerDir, { invocationId, marker, phase: 'not-started', error: error.message, at: new Date().toISOString() })
-      throw error
-    }
-    const run = guarded.run
-    if (run) ran.run = run
-    if (guarded.integrity?.violations.length) {
-      await record(ledgerDir, { invocationId, marker, phase: 'failed', sessionId, error: 'cli-config-integrity', at: new Date().toISOString() })
-      throw configViolation(guarded.integrity, { cli: 'gemini', run, thrown: guarded.thrown ?? (policyFailure ? new Error(`the permission policy was not loaded: ${policyFailure}`) : null), invocationId })
-    }
-    if (guarded.thrown) {
-      const error = guarded.thrown
-      if (error.kind === 'spawn-error' && error.started === false) {
-        await record(ledgerDir, { invocationId, marker, phase: 'not-started', error: error.message, code: error.code, at: new Date().toISOString() })
-      }
-      throw error
-    }
+    const run = await runTurn({ config, launch, cwd, env, body, invocationSignal, graceMs, maxBuffer, events, meta, sessionId }, turn, ran)
 
-    // Checked BEFORE cancellation: the abort above is how the turn was stopped,
-    // and reporting it as a cancellation would hide why.
-    if (policyFailure) {
-      await record(ledgerDir, { invocationId, marker, phase: 'failed', sessionId, classification: 'environment', error: policyFailure, at: new Date().toISOString() })
-      throw new ProcessError(`gemini could not load its permission policy: ${policyFailure}`, {
-        kind: 'environment-error', invocationId, termination: run.termination
-      })
-    }
+    const { payload, reported } = await checkTurn({ run, events, sessionId, enforcement }, turn)
 
-    if (run.cancelled) {
-      await record(ledgerDir, { invocationId, marker, phase: 'cancelled', sessionId, at: new Date().toISOString() })
-      throw cancelledError(run.termination)
-    }
-
-    const seen = events.seen
-    const payload = seen.result ?? finalResult(run.stdout)
-
-    if (run.code !== 0) {
-      await record(ledgerDir, { invocationId, marker, phase: 'failed', sessionId, at: new Date().toISOString() })
-      throw runtimeError(`gemini exited ${run.code}`, {
-        code: run.code,
-        // The runtime's own message is what classification reads; the exit code
-        // alone says nothing about whether this was a quota, an auth fault or a bug.
-        stderr: [payload?.error?.message, run.stderr.trim()].filter(Boolean).join(NL).slice(0, 2000),
-        stdout: run.stdout.slice(-2000),
-        payload,
-        invocationId
-      })
-    }
-
-    /*
-     * Guard 3: silence is not consent. A runtime that never parsed the file says
-     * nothing about it, and would have run every tool the model asked for. The
-     * answer is refused as an environment failure, whatever it says.
-     */
-    if (!events.acknowledged) {
-      const failure = `no "[ADMIN] Policy file warning in ${policyName}" appeared on stderr, so there is no evidence the runtime loaded the fence at the admin tier`
-      await record(ledgerDir, { invocationId, marker, phase: 'failed', sessionId, classification: 'environment', error: failure, at: new Date().toISOString() })
-      throw new ProcessError(`gemini never acknowledged its permission policy: ${failure}; the answer is not accepted`, {
-        kind: 'environment-error', invocationId, stderr: run.stderr.trim().slice(-2000)
-      })
-    }
-    enforcement.policy.acknowledged = true
-
-    if (!payload) {
-      throw runtimeError('gemini produced no result record', { stdout: run.stdout.slice(0, 500), invocationId })
-    }
-    if (payload.status === 'error') {
-      throw runtimeError(`gemini reported an error: ${payload.error?.type ?? 'unknown'}`, {
-        stderr: payload.error?.message ?? null, payload, invocationId
-      })
-    }
-
-    /*
-     * Continuity is the point of a session. The runtime echoes the id it opened
-     * in its `init` event; anything else means this turn ran somewhere other than
-     * where the last one left off, which must fail rather than quietly become a
-     * fresh conversation carrying none of the run's history.
-     */
-    const reported = seen.sessionId ?? sessionId
-    if (reported !== sessionId) {
-      await record(ledgerDir, { invocationId, marker, phase: 'failed', sessionId, reported, at: new Date().toISOString() })
-      throw runtimeError(`gemini reported session ${reported} for a turn launched as ${sessionId}`, { invocationId })
-    }
-
-    const response = seen.text ?? ''
-
-    // Google semantics: the prompt total already includes the cached share, which
-    // is reported separately and must not be added again. `total_tokens` is the
-    // runtime's own total across every model it used for this turn.
-    const stats = payload.stats ?? {}
-    const usage = {
-      provider: 'google',
-      inputTokens: stats.input_tokens ?? null,
-      outputTokens: stats.output_tokens ?? null,
-      cacheCreationTokens: null,
-      cacheReadTokens: stats.cached ?? null,
-      // Read by call-cost.mjs: the cached share is inside inputTokens.
-      inputIncludesCached: true,
-      tokens: stats.total_tokens ?? ((stats.input_tokens ?? 0) + (stats.output_tokens ?? 0)),
-      // The CLI reports no money at all, for any auth method.
-      costUsd: null
-    }
+    const response = events.seen.text ?? ''
+    const usage = turnUsage(payload)
 
     await record(ledgerDir, {
       invocationId, marker, phase: 'completed',
@@ -556,6 +293,6 @@ async function invokeOnce ({
     }
   } finally {
     await fs.rm(policyDir, { recursive: true, force: true }).catch(() => {})
-    if (runtimeTemp) await fs.rm(runtimeTemp, { recursive: true, force: true }).catch(() => {})
+    if (turn.runtimeTemp) await fs.rm(turn.runtimeTemp, { recursive: true, force: true }).catch(() => {})
   }
 }

@@ -705,7 +705,7 @@ parts are in the directory of the same name (`runtime/engine.mjs` and `runtime/e
   `runtime/full-verification-snapshot.mjs`, `config/load.mjs`, `staging-coverage.mjs`, `issue-bundle.mjs`,
   `supervisor-summary.mjs`, `runs-api.mjs`, `infrastructure.mjs`, `project-actions.mjs`, `harness/claude.mjs`, `harness/codex.mjs`,
   `harness/gemini.mjs`, and the helpers of every module below). An adapter's `invokeOnce` stays in the entry; the steps
-  of a turn that stand on their own are in `harness/<id>/turn.mjs`.
+  of a turn that stand on their own are in `harness/<id>/turn.mjs` (Gemini: what follows the launch in `harness/gemini/outcome.mjs`).
 - **Class parts**: the methods of a class in `export class <Part>` files, installed on the class with `installParts`
   (`class-parts.mjs`, which refuses a method defined twice). The `Engine` is kept this way (`runtime/engine/`).
 - **Factory parts**: a factory function (`createSupervisor`, `createTopSupervisor`, `createFullVerification`,

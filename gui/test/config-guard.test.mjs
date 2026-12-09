@@ -417,8 +417,9 @@ export default async function (t) {
       await fs.chmod(uv.quarantinedTo, 0o600).catch(() => {})
 
       // postcheck-reported-not-started: the adapters record not-started only for a refusal before launch.
+      // Gemini's guarded launch is in the adapter's outcome part.
       for (const name of ['codex', 'gemini']) {
-        const src = await fs.readFile(path.resolve(import.meta.dirname, `../../harness/${name}.mjs`), 'utf8')
+        const src = await fs.readFile(path.resolve(import.meta.dirname, `../../harness/${name === 'gemini' ? 'gemini/outcome' : name}.mjs`), 'utf8')
         t.ok(`${name}: a guard error is recorded as not-started only when nothing started`, /if \(error\.started === false\) await record\(ledgerDir, \{ invocationId, marker, phase: 'not-started', error: error\.message/.test(src))
       }
 
