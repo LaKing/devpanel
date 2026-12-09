@@ -80,7 +80,8 @@ export default async function (t) {
       t.ok('ownership error appears inside the dialog', browser.all('.v-dialog .v-alert').some(el => el.textContent.includes('Abandonment refused.')))
     } finally { await held.release() }
     await browser.clickWhen(confirm)
-    await browser.until(() => browser.window.location.pathname === `/projects/${stage.project}`)
+    // On a timeout the page's own words say why the close did not go through.
+    await browser.until(() => browser.window.location.pathname === `/projects/${stage.project}`, { label: 'the project page after the close' }).catch(async (error) => { throw new Error(error.message + ': ' + browser.all('.v-alert').map((el) => el.textContent).join(' | ') + ' run=' + JSON.stringify((await stage.run(issue.id, started.runId))?.status)) })
     t.eq('Close abandons and archives without a reason', (await stage.request(root)).body.archived, true)
     t.eq('the run is explicitly cancelled', (await packedRun(issue.id, started.runId))?.status, 'cancelled')
 

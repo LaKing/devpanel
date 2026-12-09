@@ -93,7 +93,8 @@ export default async function (t) {
     if (answerBox) setValue(browser, answerBox, 'Agreed here.')
     const before = sent.length
     await browser.clickWhen(() => browser.find('button', 'Send answer and continue'))
-    await browser.until(() => browser.has('is no longer offered'), { timeout: 15000, label: 'the refusal notice' })
+    // On a timeout the notices on the page say what it answered instead.
+    await browser.until(() => browser.has('is no longer offered'), { timeout: 15000, label: 'the refusal notice' }).catch((error) => { throw new Error(`${error.message}: ${browser.all('.v-alert').map((el) => el.textContent.trim()).join(' | ')}`) })
     browser.clearStalls()
     t.eq('no answer was sent from the stale form', sent.slice(before).filter((r) => r.method === 'POST' && /\/answer$/.test(r.url)), [])
     t.ok('the page says what happened instead', browser.has('Nothing was sent.'))

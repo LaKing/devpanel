@@ -4,9 +4,13 @@ import crypto from 'node:crypto'
 
 import { acquire, LockHeld } from './runtime/lock.mjs'
 import { runProcess } from './runtime/process.mjs'
-import { ISSUES_DIR as DEFAULT_ISSUES_DIR } from './issues.js'
-import { projectPath as projectDir, projectsRoot } from './project-path.mjs'
-import { hostSettings } from './config/host-settings.mjs'
+import { projectsRoot } from './project-path.mjs'
+import { ISSUES_DIR, OUTPUT_MAX_BYTES, TAIL_CHARS, ID_RE, fail, actionsDir, operationDir, writeJson, assertProject, readOperation } from './project-actions/store.mjs'
+import { listProjectActions } from './project-actions/catalogue.mjs'
+import { actionEnvironment } from './project-actions/environment.mjs'
+export { listOperations, readOperation, operationReport } from './project-actions/store.mjs'
+export { ACTION_EFFECTS, parseScriptHeader, listProjectActions } from './project-actions/catalogue.mjs'
+export { actionEnvironment } from './project-actions/environment.mjs'
 
 /*
  * Project actions: operator scripts that act on the LIVE project checkout, run
@@ -32,203 +36,8 @@ import { hostSettings } from './config/host-settings.mjs'
  * output.
  */
 
-const ISSUES_DIR = () => process.env.DEVPANEL_ISSUES_DIR ?? DEFAULT_ISSUES_DIR
-
-const DEFAULT_TIMEOUT_SECONDS = 600
-const OUTPUT_MAX_BYTES = Number(process.env.DEVPANEL_ACTION_OUTPUT_MAX_BYTES ?? 8 * 1024 * 1024)
-const TAIL_CHARS = 16 * 1024
-const ID_RE = /^[a-z0-9-]+$/
-const OPERATION_ID_RE = /^[0-9TZ-]+-[0-9a-f]{8}$/
 // Arguments an engine caller may append (the full verification's `--minor`): flags only, never text.
 const ARG_RE = /^--?[a-z][a-z0-9-]*$/
-
-const fail = (message, status = 400) => Object.assign(new Error(message), { status })
-
-/*
- * What an action does to the checkout, declared and never inferred.
- *
- * `commit-checkout` says: this action commits the checkout, and does nothing
- * else that someone asking for an uncommitted checkout to be committed would
- * not expect. Nothing else is declared, and a script's name declares nothing at
- * all — a checkpoint.sh may version, push to a remote, restart a service or deploy,
- * and the registry only ever proved that the file exists. An action without a
- * declared effect is one an operator runs deliberately, never one an agent may
- * decide to run on its own reasoning.
- */
-export const ACTION_EFFECTS = ['commit-checkout']
-const declaredEffect = (value) => ACTION_EFFECTS.includes(value) ? value : null
-
-/**
- * `# DEVPANEL key: value` header lines. An installation whose scripts already
- * carry another marker word (an editor's own convention) names it in the host
- * settings' projectActions.headerMarkers; DEVPANEL is always read.
- */
-const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-export function parseScriptHeader (text, markers = hostSettings().projectActions.headerMarkers) {
-  const header = {}
-  const pattern = new RegExp(`^#\\s*(?:${markers.map(escapeRegex).join('|')})\\s+([a-z]+):\\s*(.*?)\\s*$`, 'i')
-  for (const line of text.split('\n').slice(0, 30)) {
-    const m = pattern.exec(line)
-    if (m) header[m[1].toLowerCase()] = m[2]
-  }
-  return header
-}
-
-function actionsDir (issuesDir, project) { return path.join(issuesDir, project, '.actions') }
-function operationDir (issuesDir, project, operationId) { return path.join(actionsDir(issuesDir, project), operationId) }
-
-async function writeJson (file, value) {
-  const tmp = `${file}.${crypto.randomUUID()}.tmp`
-  await fs.writeFile(tmp, JSON.stringify(value, null, 2))
-  await fs.rename(tmp, file)
-}
-
-async function readJson (file) {
-  try { return JSON.parse(await fs.readFile(file, 'utf8')) } catch (error) { if (error.code === 'ENOENT') return null; throw error }
-}
-
-function assertProject (project) {
-  if (typeof project !== 'string' || !project || project.includes('/') || project.includes('..') || project.startsWith('.')) throw fail('no such project', 404)
-}
-
-/**
- * Every action a project offers: the built-in `checkpoint` (when checkpoint.sh exists) and
- * whatever `projects/<id>.yaml` declares. A declared action with the built-in's
- * id replaces it, so a project can say exactly how it is checkpointed.
- */
-export async function listProjectActions (project, { root, projectsDir = projectsRoot(), issuesDir = ISSUES_DIR() } = {}) {
-  assertProject(project)
-  const projectPath = projectDir(project, projectsDir)
-  let stat
-  try { stat = await fs.stat(projectPath) } catch { throw fail('no such project', 404) }
-  if (!stat.isDirectory()) throw fail('no such project', 404)
-
-  const boilerplate = await fs.stat(path.join(projectPath, '@boilerplate')).then((s) => s.isDirectory()).catch(() => false)
-  const actions = new Map()
-
-  const checkpointScript = path.join(projectPath, 'checkpoint.sh')
-  const checkpointText = await fs.readFile(checkpointScript, 'utf8').catch(() => null)
-  if (checkpointText !== null) {
-    const header = parseScriptHeader(checkpointText, hostSettings(root ? { root } : {}).projectActions.headerMarkers)
-    actions.set('checkpoint', {
-      id: 'checkpoint',
-      label: header.cmd || 'Checkpoint',
-      hint: header.hint || 'Increment the version, commit and publish the checkout with checkpoint.sh',
-      icon: header.icon || null,
-      effect: declaredEffect(header.effect),
-      run: 'bash ./checkpoint.sh',
-      cwd: projectPath,
-      timeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
-      source: 'checkpoint.sh',
-      builtin: true
-    })
-  }
-
-  const { loadConfig } = await import('./config/load.mjs')
-  const config = await loadConfig(root ? { root } : {})
-  const errors = config.errors.filter((e) => e.file?.endsWith(`/projects/${project}.yaml`))
-  if (errors.length) throw fail(errors.map((e) => e.message).join('; '), 422)
-  const environment = config.projects.get(project)?.actionEnvironment ?? []
-  if (actions.has('checkpoint')) actions.get('checkpoint').environment = environment
-  for (const declared of config.projects.get(project)?.actions ?? []) {
-    actions.set(declared.id, {
-      id: declared.id,
-      label: declared.label || declared.id,
-      hint: declared.hint || '',
-      icon: null,
-      effect: declaredEffect(declared.effect),
-      run: declared.run,
-      cwd: projectPath,
-      timeoutSeconds: declared.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS,
-      source: `projects/${project}.yaml`,
-      environment,
-      builtin: false
-    })
-  }
-
-  const recent = await listOperations(project, { issuesDir, limit: 20 })
-  const running = recent.find((o) => o.status === 'running') ?? null
-  return {
-    project,
-    boilerplate,
-    checkpointRequired: boilerplate,
-    actions: [...actions.values()].map((a) => ({ ...a, last: recent.find((o) => o.action === a.id) ?? null })),
-    running
-  }
-}
-
-/** Operation records, newest first. Each is the persisted operation.json (no output). */
-export async function listOperations (project, { issuesDir = ISSUES_DIR(), limit = 20 } = {}) {
-  assertProject(project)
-  let names = []
-  try { names = (await fs.readdir(actionsDir(issuesDir, project))).filter((n) => OPERATION_ID_RE.test(n)) } catch { return [] }
-  names.sort().reverse()
-  const out = []
-  for (const name of names.slice(0, limit)) {
-    const record = await readJson(path.join(operationDir(issuesDir, project, name), 'operation.json'))
-    if (record) out.push(record)
-  }
-  return out
-}
-
-/** One operation with its output after `after` (exclusive), for catch-up and for the model. */
-export async function readOperation (project, operationId, { issuesDir = ISSUES_DIR(), after = 0 } = {}) {
-  assertProject(project)
-  if (typeof operationId !== 'string' || !OPERATION_ID_RE.test(operationId)) throw fail('no such operation', 404)
-  const dir = operationDir(issuesDir, project, operationId)
-  const operation = await readJson(path.join(dir, 'operation.json'))
-  if (!operation) throw fail('no such operation', 404)
-  const entries = []
-  let text = ''
-  try { text = await fs.readFile(path.join(dir, 'output.jsonl'), 'utf8') } catch { /* nothing written yet */ }
-  for (const line of text.split('\n')) {
-    if (!line) continue
-    try { const entry = JSON.parse(line); if (entry.seq > after) entries.push(entry) } catch { /* torn last line still being written */ }
-  }
-  return { operation, entries, next: entries.at(-1)?.seq ?? after }
-}
-
-/*
- * What an action inherits from the panel: an allow-list, never a copy of
- * process.env. The panel's environment can hold its API token, database
- * references and providers' keys under any name, and a denylist only catches
- * the names someone thought of. Exact names only, plus the locale family; a
- * project that needs more names them in projects/<id>.yaml `actionEnvironment`
- * (an exact name, or `PREFIX*`, whose matches still pass SECRET_ENV_RE). No
- * DEVPANEL_* name is ever inherited, whatever a project lists; the action's own
- * DEVPANEL_PROJECT_ACTION / DEVPANEL_OPERATION_ID are set after the filter.
- */
-const ACTION_ENV_NAMES = new Set([
-  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'TZ', 'TMPDIR',
-  'SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
-  'NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NODE_PATH', 'NVM_DIR', 'NVM_BIN', 'NVM_INC',
-  'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL',
-  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM',
-  'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR'
-])
-const ACTION_ENV_PREFIXES = ['LC_']
-const SECRET_ENV_RE = /(?:^DEVPANEL_TOKEN(?:_FILE)?$|(?:_TOKEN|_KEY|_SECRET|_PASSWORD|_PASS|_CREDENTIALS|_AUTH)$|^MONGODB_URI$|^DATABASE_URL$)/i
-
-export function actionEnvironment (extra = {}, allow = [], source = process.env) {
-  const names = new Set(ACTION_ENV_NAMES)
-  const prefixes = [...ACTION_ENV_PREFIXES]
-  const projectPrefixes = []
-  for (const item of allow ?? []) {
-    if (typeof item !== 'string' || !item) continue
-    if (item.endsWith('*')) projectPrefixes.push(item.slice(0, -1))
-    else names.add(item)
-  }
-  // A null-prototype object, so every listed name (even `__proto__`) is an own property.
-  const out = Object.create(null)
-  for (const [key, value] of Object.entries(source)) {
-    if (value === undefined || key.startsWith('DEVPANEL_')) continue
-    // A wildcard match, the panel's LC_* or a project's prefix, must still not look like a secret.
-    const byPrefix = [...prefixes, ...projectPrefixes].some((p) => key.startsWith(p)) && !SECRET_ENV_RE.test(key)
-    if (names.has(key) || byPrefix) out[key] = value
-  }
-  return Object.assign(out, extra)
-}
 // Operations this process started, so a stop request reaches the right child.
 const inflight = new Map()
 
@@ -402,13 +211,4 @@ export async function stopAllProjectActions (graceMs = 10_000) {
   for (const controller of inflight.values()) controller.abort()
   const deadline = Date.now() + graceMs
   while (inflight.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25))
-}
-
-/**
- * What a model gets back: the record plus bounded output, so it can judge
- * whether the checkpoint did what it was meant to instead of trusting the exit code.
- */
-export function operationReport (operation) {
-  const { stdoutTail, stderrTail, ...rest } = operation
-  return { ...rest, stdout: stdoutTail ?? '', stderr: stderrTail ?? '', outputBounded: `last ${TAIL_CHARS} characters of each stream` }
 }

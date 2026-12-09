@@ -323,7 +323,11 @@ gui/
     ├── api.js            fetch helper for the REST endpoints
     ├── projects.js       the shared project list feeding the drawer
     ├── components/       StatTile, ConnectionBadge, ActiveAgents, RunTimeline,
-    │                     TurnDetail, StartRunDialog
+    │   │                 TurnDetail, StartRunDialog
+    │   ├── issue/        the parts of the issue page (IssueView)
+    │   ├── project/      the parts of the project page (ProjectIssuesView)
+    │   └── start-run/    the parts of the start dialog (StartRunDialog)
+    ├── composables/      state and functions of a page or dialog, without markup
     └── views/            DashboardView, ProjectIssuesView, IssueView,
                           SignInView, NotFoundView
 ```

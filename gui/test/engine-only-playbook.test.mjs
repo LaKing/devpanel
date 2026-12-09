@@ -116,10 +116,12 @@ export default async function (t) {
     {
       const listed = (await listPlaybooks({ root })).find((p) => p.id === 'engine-check')
       t.eq('listed, engine-only, no participants', [listed?.ok, listed?.kind, listed?.strategy, listed?.participants], [true, 'engine-only', null, {}])
-      const dialog = await fs.readFile(path.join(CONFIG_ROOT, 'gui/src/components/StartRunDialog.vue'), 'utf8')
-      t.ok('the dialog replaces the seat and limit settings for it', dialog.includes('<div v-if="engineOnly" class="run-settings stage__settings" data-test="engine-only-settings">') &&
-        dialog.includes('<div v-else-if="parameterData?.parameterDefinitions" class="run-settings stage__settings">') && dialog.includes('<div v-if="parameterData?.parameterDefinitions && !engineOnly" class="run-settings stage__limits">'))
-      t.ok('and shows its engine phases instead of participants', dialog.includes('data-test="engine-phase"') && dialog.indexOf('<template v-if="engineOnly">') < dialog.indexOf('<h3 class="section">Participants</h3>'))
+      // The dialog's parts (StartRunDialog.vue and gui/src/components/start-run/).
+      const part = (name) => fs.readFile(path.join(CONFIG_ROOT, 'gui/src/components/start-run', name), 'utf8')
+      const [seats, options, preview, phases] = await Promise.all(['SeatSettings.vue', 'RunOptions.vue', 'RunPreview.vue', 'EnginePhases.vue'].map(part))
+      t.ok('the dialog replaces the seat and limit settings for it', seats.includes('<div v-if="engineOnly" class="run-settings stage__settings" data-test="engine-only-settings">') &&
+        seats.includes('<div v-else-if="parameterData?.parameterDefinitions" class="run-settings stage__settings">') && options.includes('<div v-if="parameterData?.parameterDefinitions && !engineOnly" class="run-settings stage__limits">'))
+      t.ok('and shows its engine phases instead of participants', phases.includes('data-test="engine-phase"') && preview.includes('<EnginePhases />') && preview.indexOf('<template v-if="engineOnly">') < preview.indexOf('<h3 class="section">Participants</h3>'))
     }
 
     t.section('AC6: /playbooks lists it with no seats, and the seat-edit API refuses an edit')

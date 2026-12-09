@@ -4,7 +4,7 @@ import { offers } from '@/action-offers'
 import { stopsForClose } from '@/freshness'
 
 export function useIssueClose (page) {
-  const { router, issue, runs, actionError, project, issueId, LIVE, liveRun, interruptedRuns, stillOnIssue, load, guard, offerOn, goneIn } = page
+  const { router, issue, runs, actionError, LIVE, liveRun, interruptedRuns, stillOnIssue, load, guard, offerOn, goneIn } = page
   const archiving = ref(false)
 
   /* Closing an issue without a disposition is always allowed: the dialog offers
@@ -44,10 +44,17 @@ export function useIssueClose (page) {
       // and each is sent to the captured location. A refusal stops the close and says what changed.
       const termsHold = () => !issue.value?.archived && Boolean(issue.value?.disposition) === op.hasDisposition
       // Each step names the issue (and run) it writes to: if the page now shows another issue, it refuses.
-      const step = (label, runId, offered, send) => guard({
-        label, issue: { project: op.project, issueId: op.id }, runId, retires: runId != null, offered,
-        verify: () => termsHold() || 'The issue changed while it was being closed (an outcome was recorded, or it was archived). Nothing more was sent; review it and close again.'
-      }, () => send())
+      // After a write of this close the page is read again before the next step is judged: the reply to a stop or an
+      // abandonment can arrive before the event that marks the page stale, and the runs on screen would refuse the step.
+      let wrote = false
+      const step = async (label, runId, offered, send) => {
+        const result = await guard({
+          label, issue: { project: op.project, issueId: op.id }, runId, retires: runId != null, offered, refresh: wrote ? 'always' : 'if-stale',
+          verify: () => termsHold() || 'The issue changed while it was being closed (an outcome was recorded, or it was archived). Nothing more was sent; review it and close again.'
+        }, () => send())
+        wrote ||= result.sent
+        return result
+      }
       for (const id of stop) {
         if (!(await step('Stop run', id, offerOn(offers.closeStop), () => api.stopRun(op.project, op.id, id, { wait: true }))).sent) return
       }

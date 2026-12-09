@@ -18,7 +18,7 @@ function fakeTimers () {
   }
 }
 
-/** The dialog's use of the tracker (StartRunDialog.vue loadPreview / optionsKey watcher), with the shown preview. */
+/** The dialog's use of the tracker (composables/start-run.js loadPreview / optionsKey watcher), with the shown preview. */
 function dialog () {
   const clock = fakeTimers()
   const tracker = createPreviewTracker({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, delayMs: 500 })

@@ -1,23 +1,19 @@
-import crypto from 'node:crypto'
-import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-
-import Ajv2020 from 'ajv/dist/2020.js'
 
 import { DEFAULT_CONFIG_ROOT } from '../config/host-config.mjs'
 import { hostSettings } from '../config/host-settings.mjs'
 import { canonical } from '../decisions/index.mjs'
-import { estimateCallCost } from '../runtime/call-cost.mjs'
 import { fencePolicy } from '../runtime/confinement-policy.mjs'
-import { classifyFailure } from '../runtime/failure.mjs'
-import { writeAtomic, writeJson } from '../runtime/persistence.mjs'
-import { bareObjects, fencedObjects } from '../runtime/structured-output.mjs'
+import { writeJson } from '../runtime/persistence.mjs'
 import { loadPanel, resolveSeats, seatsFor } from './panel.mjs'
-import { briefPrompt, decidePrompt, reconcilePrompt, repairPrompt } from './prompt.mjs'
+import { briefPrompt, decidePrompt, reconcilePrompt } from './prompt.mjs'
 import { consultRoots } from './roots.mjs'
 import { answerText, briefFor, judge, nextOptions, optionsFor } from './rule.mjs'
+import { sha, readJson } from './consult/basics.mjs'
+import { opinionsPart } from './consult/opinions.mjs'
+import { turnsPart } from './consult/turns.mjs'
+import { settlePart } from './consult/settle.mjs'
 
 /*
  * The consult panel (docs/consult.md): a question is put to the panel's senior
@@ -36,14 +32,8 @@ import { answerText, briefFor, judge, nextOptions, optionsFor } from './rule.mjs
  * is one consult however often it is put.
  */
 
-const NL = String.fromCharCode(10)
 const HARNESS_DIR = () => process.env.DEVPANEL_HARNESS_DIR ?? path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..', 'harness')
 const PANEL_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..')
-
-const SEAT_INSTRUCTIONS = 'You are a read-only consultant. You may read files and run commands that only read; you change nothing outside your scratch directory, start no service and reach no remote host. Your whole reply is the JSON object the task asks for, preceded by at most a few sentences.'
-
-const sha = (text) => crypto.createHash('sha256').update(text).digest('hex')
-const readJson = (file) => fs.readFile(file, 'utf8').then(JSON.parse, (error) => { if (error.code === 'ENOENT') return null; throw error })
 
 // The asker's own seats are part of the identity only when it named some: the same question put to other models is
 // another consult, and a consult asked of the panel's own seats keeps the id it always had.
@@ -77,276 +67,18 @@ export function createConsult ({
   language = () => hostSettings().operatorLanguage,
   clock = { now: () => Date.now(), iso: () => new Date().toISOString() }
 } = {}) {
-  let validateOpinion = null
-  async function opinionProblem (value) {
-    if (!validateOpinion) {
-      const ajv = new Ajv2020({ allErrors: true, strict: false })
-      validateOpinion = ajv.compile(JSON.parse(await fs.readFile(path.join(root, 'schemas', 'consult-opinion.schema.json'), 'utf8')))
-    }
-    return validateOpinion(value) ? null : validateOpinion.errors.map((e) => `${e.instancePath || '/'} ${e.message}`).join('; ')
-  }
-
-  /** The opinion in a reply, or what is wrong with it. */
-  async function readOpinion (text, { options, brief }) {
-    const found = [...fencedObjects(text), ...bareObjects(text)].map((c) => c.value).filter((v) => v && typeof v.verdict === 'string')
-    if (!found.length) return { problem: 'it held no JSON object with a "verdict"' }
-    const opinion = found.at(-1)
-    const problem = await opinionProblem(opinion)
-    if (problem) return { problem }
-    if (brief && opinion.verdict !== 'owner') return { problem: 'this question is reserved to a person: the verdict must be "owner"' }
-    if (opinion.verdict === 'answer' && opinion.choice !== 'other' && !options.some((o) => o.key === opinion.choice)) {
-      return { problem: `"${opinion.choice}" is not one of the option keys (${[...options.map((o) => o.key), 'other'].join(', ')})` }
-    }
-    return { opinion }
-  }
+  // What this function shares with its parts (./consult/): parameters first, then its own state and functions,
+  // then each part's (installed below, before the set-up code that calls them). A part reads all of it as `cs.name`.
+  const cs = { root, loadAdapter, buildFence, spending, availability, clock }
+  cs.validateOpinion = null
 
   // Admission reads the ledger's usage and the reservation changes it: the
   // seats of a round start together, so each must see the others' reservations
   // or all pass on the last dollars. One at a time through this chain.
-  let admitting = Promise.resolve()
-  function reserveTurn ({ gate, panel, seat, tag }) {
-    const turn = admitting.then(async () => {
-      const verdict = gate?.admit ? gate.admit({ subject: 'decision', maxCostUsd: panel.maxTurnCostUsd }) : { ok: true }
-      if (!verdict.ok) return { refused: verdict.detail ?? verdict.limit ?? 'the spending policy refused the call' }
-      if (!gate?.ledger) return { reservation: null }
-      const reservation = `consult-${tag}-${crypto.randomUUID()}`
-      await gate.ledger.reserve({ id: reservation, subject: 'decision', maxCostUsd: panel.maxTurnCostUsd, meta: { purpose: 'consult', seat: seat.seat, model: seat.model.id } })
-      return { reservation }
-    })
-    admitting = turn.catch(() => {})
-    return turn
-  }
+  cs.admitting = Promise.resolve()
 
-  /** One adapter call of one seat, on the ledger, never throwing: `{ response, session, usage, costUsd }` or `{ error }`. */
-  async function invoke ({ seat, prompt, session, dir, roots, scratchDir, panel, signal, tag, invocationId = `consult-${tag}-${crypto.randomUUID()}` }) {
-    const fence = buildFence({ roots, scratchDir })
-    if (!fence) return { error: { class: 'environment', message: 'this host runs no seat fence, so read-only access cannot be proved' } }
-    const gate = spending()
-    const { refused, reservation } = await reserveTurn({ gate, panel, seat, tag })
-    if (refused) return { error: { class: 'spending-refused', message: refused } }
-    const deadline = AbortSignal.timeout(panel.turnTimeoutMinutes * 60_000)
-    const live = path.join(dir, 'live', `${tag}.jsonl`)
-    await fs.mkdir(path.dirname(live), { recursive: true })
-    let seq = 0
-    try {
-      const adapter = await loadAdapter(seat.model.harness)
-      const result = await adapter.invoke({
-        model: seat.model.model, effort: seat.effort, profile: seat.model.profile ?? 'default',
-        endpointRef: seat.model.endpointRef ?? null, credentialRef: seat.model.credentialRef ?? null, account: seat.model.account ?? null,
-        cwd: roots.cwd, scratchDir, session,
-        // The adapters' read seat (a coordinator turn with `access: read`): read
-        // tools and a read-only shell inside a proved fence, tool-free otherwise.
-        supervisorOnly: true, readOnlyTools: true, hygiene: true, fence,
-        tooling: { writesCode: false, allowedRoots: [scratchDir, ...roots.roots.map((r) => r.path).filter((p) => p !== roots.cwd)], allowLiveCheckout: true, networkAccess: false },
-        cliHome: path.join(dir, 'cli-homes', seat.seat), ledgerDir: path.join(dir, 'ledger'),
-        instructions: SEAT_INSTRUCTIONS, prompt, marker: `consult-${tag}`,
-        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-        // The adapters call onOutput(stream, chunk) (harness/shared.mjs); the record has the shape of a run's live file.
-        observe: { onOutput: (stream, chunk) => { fs.appendFile(live, JSON.stringify({ seq: seq++, at: clock.iso(), kind: stream, text: String(chunk) }) + NL).catch(() => {}) } },
-        meta: { invocationId, role: seat.seat, stepId: 'consult' }
-      })
-      const usage = result.usage ?? null
-      const costUsd = typeof usage?.costUsd === 'number' ? usage.costUsd
-        : estimateCallCost(usage, seat.model.pricing ?? null, { resumed: Boolean(session), ownUsage: Boolean(session) })?.usd ?? null
-      if (reservation) await gate.ledger.settle({ id: reservation, costUsd: costUsd ?? panel.maxTurnCostUsd, meta: { costKnown: costUsd != null } })
-      // A seat that ran without its read tools read nothing: not a second opinion.
-      if (result.diagnostics?.access !== 'read') return { error: { class: 'environment', message: `the seat had no read access (${result.diagnostics?.fence?.reason ?? result.diagnostics?.access ?? 'fence not proved'})` }, costUsd, usage }
-      return { response: String(result.response ?? ''), session: result.session ?? null, usage, costUsd }
-    } catch (error) {
-      // A seat that touched the operator's CLI configuration fails as that, cancelled or not.
-      const cancelled = signal?.aborted && !error?.integrity
-      const failure = cancelled ? { class: 'cancelled' } : deadline.aborted && !error?.integrity ? { class: 'timeout' } : classifyFailure(error)
-      // A failed turn that reports its cost is settled at it; one that provably never started is released;
-      // anything else stays reserved, the ledger's rule for a charge nobody can state.
-      const failedCost = typeof error?.usage?.costUsd === 'number' ? error.usage.costUsd : null
-      if (reservation && failedCost != null) await gate.ledger.settle({ id: reservation, costUsd: failedCost, meta: { costKnown: true, failure: failure.class ?? 'runtime' } })
-      else if (reservation && error?.started === false) await gate.ledger.release({ id: reservation, reason: `consult ${failure.class ?? 'failure'}: the turn never started` })
-      if (failure.class === 'quota' && availability) {
-        await availability.recordExhausted({ modelId: seat.model.id, harness: seat.model.harness, reason: `consult: ${error.message}`, retryAfterMs: failure.retryAfterMs ?? null, role: seat.seat }).catch(() => {})
-      }
-      return { error: { class: failure.class ?? 'runtime', message: cancelled ? 'the consult was cancelled' : failure.class === 'timeout' ? `no answer within ${panel.turnTimeoutMinutes} minutes` : String(error.message ?? error).slice(0, 600), ...(error?.integrity ? { integrity: error.integrity } : {}) }, ...(failedCost != null ? { costUsd: failedCost } : {}) }
-    }
-  }
-
-  /**
-   * One seat's turn of one round, with one repair turn, recorded; a recorded turn is returned as it is.
-   * @returns { seat, model, effort, opinion | null, error?, session, costUsd, durationMs }
-   */
-  async function seatTurn ({ seat, round, prompt, session, options, brief, dir, roots, panel, signal }) {
-    const base = path.join(dir, `round-${round}`, seat.seat)
-    const recorded = await readJson(`${base}.turn.json`)
-    // The copy settlement persisted (it may hold a replayed verdict), so turn.json,
-    // the result and its cache say the same.
-    if (recorded) { await settleRecorded(base); return (await readJson(`${base}.turn.json`)) ?? recorded }
-    const turn = { seat: seat.seat, model: seat.model.id, effort: seat.effort, round, opinion: null, session: session ?? null, costUsd: null, costUnknown: false, startedAt: clock.iso() }
-    const ledgerDir = path.join(dir, 'ledger')
-    const adapter = await loadAdapter(seat.model.harness).catch(() => null)
-    // An earlier attempt of this seat turn was interrupted (the panel stopped):
-    // its own guarded invocations, by id, are checked before anything is asked
-    // again. A violation is this turn's answer.
-    const interrupted = await readJson(`${base}.pending.json`)
-    // Through the adapter that took those snapshots (recorded with the ids),
-    // never the one the seat resolves to now. Until that recovery has run, the
-    // pending file is not overwritten: the turn is refused instead.
-    const recovering = interrupted ? (interrupted.harness ? await loadAdapter(interrupted.harness).catch(() => null) : adapter) : null
-    if (interrupted && !recovering) {
-      turn.error = { class: 'environment', message: `an interrupted turn of this seat ran on ${interrupted.harness ?? 'an unrecorded harness'}, which cannot be loaded to check it; the seat is not asked again until it can` }
-      // Not an answer: nothing is recorded, and the consult's result is not
-      // either, so a later consult() checks this seat again (consultOnce finish).
-      turn.pendingRecovery = true
-      return turn
-    }
-    // An adapter without the guard (claude) took no snapshot: nothing to check.
-    if (interrupted && typeof recovering.recoverPending === 'function') {
-      const found = []
-      for (const id of [interrupted.initial, interrupted.repair].filter(Boolean)) {
-        let r
-        try { r = await recovering.recoverPending({ ledgerDir, invocationId: id }) } catch (error) {
-          // The check itself failed (a verdict that could not be persisted): not an
-          // answer, nothing recorded, the seat stays pending for the next consult().
-          turn.error = { class: 'environment', message: `the check of interrupted invocation ${id} of this seat failed: ${error.message}` }
-          turn.pendingRecovery = true
-          return turn
-        }
-        if (r?.active) { turn.error = { class: 'environment', message: `invocation ${id} of this seat is still running` }; turn.pendingRecovery = true; return turn }
-        if (r?.integrity?.violations?.length) found.push(r.integrity)
-      }
-      if (found.length) {
-        turn.error = { class: 'environment', message: `an interrupted turn of this seat touched the operator's CLI configuration: ${found.flatMap((i) => i.violations.map((v) => `${v.change} ${v.path}`)).join('; ')}`, integrity: found.length === 1 ? found[0] : { kind: 'cli-config', violations: found.flatMap((i) => i.violations), invocations: found } }
-        turn.durationMs = 0
-        await writeJson(`${base}.turn.json`, turn)
-        await acknowledgeSeat(base, recovering, found.map((i) => i.invocationId), ledgerDir)
-        return turn
-      }
-    }
-    await writeAtomic(`${base}.prompt.md`, prompt)
-    const scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), `devpanel-consult-${seat.seat}-`))
-    const started = clock.now()
-    const ids = { harness: seat.model.harness, initial: `consult-r${round}-${seat.seat}-${crypto.randomUUID()}` }
-    const add = (r) => { if (typeof r.costUsd === 'number') turn.costUsd = (turn.costUsd ?? 0) + r.costUsd; else turn.costUnknown = true }
-    try {
-      await writeJson(`${base}.pending.json`, ids)
-      let reply = await invoke({ seat, prompt, session, dir, roots, scratchDir, panel, signal, tag: `r${round}-${seat.seat}`, invocationId: ids.initial })
-      add(reply)
-      if (!reply.error) {
-        await fs.writeFile(`${base}.response.md`, reply.response)
-        turn.session = reply.session
-        let read = await readOpinion(reply.response, { options, brief })
-        if (read.problem && !signal?.aborted) {
-          ids.repair = `consult-r${round}-${seat.seat}-repair-${crypto.randomUUID()}`
-          await writeJson(`${base}.pending.json`, ids)
-          reply = await invoke({ seat, prompt: repairPrompt(read.problem), session: reply.session, dir, roots, scratchDir, panel, signal, tag: `r${round}-${seat.seat}-repair`, invocationId: ids.repair })
-          add(reply)
-          if (!reply.error) {
-            await fs.writeFile(`${base}.repair.response.md`, reply.response)
-            turn.session = reply.session
-            read = await readOpinion(reply.response, { options, brief })
-          }
-        }
-        if (reply.error) turn.error = reply.error
-        else if (read.problem) turn.error = { class: 'contract-violation', message: read.problem }
-        else turn.opinion = read.opinion
-      } else turn.error = reply.error
-    } finally {
-      await fs.rm(scratchDir, { recursive: true, force: true })
-    }
-    turn.durationMs = clock.now() - started
-    // A cancelled turn is not an answer about the question: it is asked again when the caller resumes.
-    if (turn.error?.class !== 'cancelled') await writeJson(`${base}.turn.json`, turn)
-    // Recorded durably above: the adapter stops replaying the violation.
-    if (turn.error?.integrity) await acknowledgeSeat(base, adapter, [ids.initial, ids.repair].filter(Boolean), ledgerDir)
-    return turn
-  }
-
-  /**
-   * A seat turn whose violation is recorded counts as settled only once its
-   * adapter acknowledged every invocation (resolveConfig returned true): then
-   * `<seat>.settled.json` says so. A false, rejected or missing acknowledgement
-   * leaves it unsettled (unsettledSeats), so the consult stays open.
-   */
-  async function acknowledgeSeat (base, adapter, invocationIds, ledgerDir) {
-    if (typeof adapter?.resolveConfig !== 'function') return false
-    for (const id of invocationIds) {
-      // Exactly true: undefined, null, false or a rejection acknowledges nothing.
-      if (!await adapter.resolveConfig(id, { ledgerDir }).then((v) => v === true, () => false)) return false
-    }
-    await writeJson(`${base}.settled.json`, { invocations: invocationIds, at: clock.iso() })
-    return true
-  }
-
-  /**
-   * A recorded seat turn whose violation the adapter has not yet acknowledged
-   * (a move still unsynced): replay it from the adapter's ledger and
-   * acknowledge it once that verdict is recorded. The turn record already
-   * names the violation; this only keeps the route to the replay open.
-   */
-  async function settleRecorded (base) {
-    const turn = await readJson(`${base}.turn.json`)
-    const ids = await readJson(`${base}.pending.json`)
-    if (!turn?.error?.integrity || !ids?.harness || await readJson(`${base}.settled.json`)) return
-    const adapter = await loadAdapter(ids.harness).catch(() => null)
-    if (typeof adapter?.resolveConfig !== 'function') return
-    const ledgerDir = path.join(path.dirname(path.dirname(base)), 'ledger')
-    const invocationIds = [ids.initial, ids.repair].filter(Boolean)
-    for (const id of invocationIds) {
-      let r = null
-      // A replay that throws settles nothing: the seat stays unsettled.
-      try { r = await adapter.recoverPending?.({ ledgerDir, invocationId: id }) } catch { return }
-      // The replayed verdict (it may have found or moved more) is recorded on
-      // the turn before the adapter is told to stop replaying it.
-      if (r?.integrity?.violations?.length) {
-        turn.error.integrity = turn.error.integrity?.invocationId === id || !turn.error.integrity?.invocations ? r.integrity
-          : { ...turn.error.integrity, invocations: turn.error.integrity.invocations.map((i) => (i.invocationId === id ? r.integrity : i)) }
-        await writeJson(`${base}.turn.json`, turn)
-      }
-    }
-    await acknowledgeSeat(base, adapter, invocationIds, ledgerDir)
-  }
-
-  /**
-   * Seat turns not settled: started (pending ids written) and never recorded,
-   * an interrupted guarded turn whose check has not run yet; or recorded with a
-   * violation its adapter has not acknowledged (no settled marker, acknowledgeSeat).
-   * While any exists the consult is not finished, whatever path ends this
-   * attempt (consultOnce finish).
-   */
-  async function unsettledSeats (dir) {
-    const open = []
-    // Fail closed: what cannot be read counts as unsettled, never as settled.
-    let rounds = []
-    try { rounds = (await fs.readdir(dir)).filter((n) => /^round-\d+$/.test(n)) } catch (error) { return error.code === 'ENOENT' ? open : [`(consult record unreadable: ${error.code ?? error.message})`] }
-    for (const r of rounds) {
-      let names
-      try { names = await fs.readdir(path.join(dir, r)) } catch (error) { open.push(`${r} (unreadable: ${error.code ?? error.message})`); continue }
-      for (const f of names) {
-        if (!f.endsWith('.pending.json')) continue
-        const seat = f.slice(0, -'.pending.json'.length)
-        if (!names.includes(`${seat}.turn.json`)) { open.push(`${r}/${seat}`); continue }
-        if (names.includes(`${seat}.settled.json`)) continue
-        const turn = await readJson(path.join(dir, r, `${seat}.turn.json`)).catch(() => undefined)
-        if (turn === undefined || turn === null || turn.error?.integrity) open.push(`${r}/${seat}`)
-      }
-    }
-    return open
-  }
-
-  /** Every recorded seat turn of a consult, for settleRecorded. */
-  async function settleConsult (dir) {
-    let rounds = []
-    try { rounds = (await fs.readdir(dir)).filter((n) => /^round-\d+$/.test(n)) } catch { return }
-    for (const r of rounds) {
-      for (const f of await fs.readdir(path.join(dir, r)).catch(() => [])) {
-        if (f.endsWith('.pending.json')) await settleRecorded(path.join(dir, r, f.slice(0, -'.pending.json'.length)))
-      }
-    }
-  }
-
-  /**
-   * The round's directory, created and made durable along its whole chain
-   * once, before any seat of the round starts: no seat writes or acknowledges
-   * inside a directory whose entry is not yet synced (persistence.mjs prepare).
-   */
-  const ensureRound = (dir, round) => writeAtomic(path.join(dir, `round-${round}`, 'round.json'), JSON.stringify({ round }) + NL)
+  Object.assign(cs, opinionsPart(cs), turnsPart(cs), settlePart(cs))
+  const { seatTurn, unsettledSeats, settleConsult, ensureRound } = cs
 
   /** Consults in flight in this process, by their record directory. */
   const running = new Map()

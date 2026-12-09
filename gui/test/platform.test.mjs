@@ -145,12 +145,13 @@ export default async function (t) {
     const source = await fs.readFile(path.join(SERVER, 'runtime', 'platform.mjs'), 'utf8')
     const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1])
     t.ok('platform.mjs imports only node builtins, so runProcess cannot be in a cycle with it', imports.length > 0 && imports.every((s) => s.startsWith('node:')), imports.join(', '))
-    // P1-1: no '/proc/' read outside platform.mjs, except scripts run over SSH (remote-check-process.mjs).
+    // P1-1: no '/proc/' read outside platform.mjs, except scripts run over SSH (remote-check-process.mjs and its parts).
     const offenders = []
+    const REMOTE_PARTS = path.join(SERVER, 'runtime', 'remote-check-process')
     const walk = async (dir) => {
       for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name)
-        if (entry.isDirectory()) { await walk(full); continue }
+        if (entry.isDirectory()) { if (full !== REMOTE_PARTS) await walk(full); continue }
         if (!/\.(m?js)$/.test(entry.name) || ['platform.mjs', 'remote-check-process.mjs'].includes(entry.name)) continue
         const text = await fs.readFile(full, 'utf8')
         text.split('\n').forEach((line, i) => { if (/\/proc\//.test(line)) offenders.push(`${path.relative(SERVER, full)}:${i + 1}`) })

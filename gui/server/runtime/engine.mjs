@@ -29,6 +29,9 @@ import { EngineCheckCandidate } from './engine/check-candidate.mjs'
 import { EngineStageInstance } from './engine/stage-instance.mjs'
 import { EngineRevisionModules } from './engine/revision-modules.mjs'
 import { EngineRunTurn } from './engine/run-turn.mjs'
+import { EngineTurnPrompt } from './engine/turn-prompt.mjs'
+import { EngineTurnBriefs } from './engine/turn-briefs.mjs'
+import { EngineTurnLaunch } from './engine/turn-launch.mjs'
 import { EngineControl } from './engine/control.mjs'
 import { EngineOperatorActions } from './engine/operator-actions.mjs'
 import { EngineConsult } from './engine/consult.mjs'
@@ -187,4 +190,4 @@ export class Engine {
   }
 }
 
-installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineRunTurn, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineFinalize, EngineReturns, EngineClosure)
+installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineRunTurn, EngineTurnPrompt, EngineTurnBriefs, EngineTurnLaunch, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineFinalize, EngineReturns, EngineClosure)

@@ -122,6 +122,7 @@ export function useIssueRefresh (page) {
     const before = 'before' in spec ? spec.before : (spec.identity ? spec.identity() : null)
     actionNotice.value = ''
     const result = await runGuard(() => guardPass({
+      refresh: spec.refresh ?? 'if-stale',
       alive: () => !disposed,
       current: () => pageCurrent(freshState, connection),
       load: () => load(),

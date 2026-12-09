@@ -701,19 +701,31 @@ parts are in the directory of the same name (`runtime/engine.mjs` and `runtime/e
 
 - **Plain parts**: top-level functions and constants in part modules, which the entry re-exports (`runtime/launch.mjs`,
   `runtime/checks.mjs`, `runtime/store.mjs`, `runtime/run-explanation.mjs`, `runtime/baseline-failures.mjs`,
-  `config/load.mjs`, `staging-coverage.mjs`, `harness/gemini.mjs`, and the helpers of every module below).
+  `runtime/ref-retention.mjs`, `runtime/run-metrics.mjs`, `runtime/remote-check-process.mjs`,
+  `runtime/full-verification-snapshot.mjs`, `config/load.mjs`, `staging-coverage.mjs`, `issue-bundle.mjs`,
+  `supervisor-summary.mjs`, `runs-api.mjs`, `infrastructure.mjs`, `project-actions.mjs`, `harness/claude.mjs`, `harness/codex.mjs`,
+  `harness/gemini.mjs`, and the helpers of every module below). An adapter's `invokeOnce` stays in the entry; the steps
+  of a turn that stand on their own are in `harness/<id>/turn.mjs`.
 - **Class parts**: the methods of a class in `export class <Part>` files, installed on the class with `installParts`
   (`class-parts.mjs`, which refuses a method defined twice). The `Engine` is kept this way (`runtime/engine/`).
-- **Factory parts**: a factory function (`createSupervisor`, `createTopSupervisor`, `createFullVerification`) or a module
-  with state it reads when it loads (`issues.js`, `index.js`) creates one shared object (`sup`, `ts`, `fv`, `store`,
-  `ctx`). A part is `export function <name>Part (shared) { ... return { ... } }` and reads every name of another file as
-  `shared.name`. A variable that more than one file assigns lives on the shared object only. A part holds no
-  module-level state, so each copy of the entry has parts of its own (tests import fresh copies, `issues.js?x=...`).
+- **Factory parts**: a factory function (`createSupervisor`, `createTopSupervisor`, `createFullVerification`,
+  `createCycleRuns`, `createConsult`, `createNotifier`) or a module with state it reads when it loads (`issues.js`,
+  `index.js`) creates one shared object (`sup`, `ts`, `fv`, `cr`, `cs`, `nt`, `store`, `ctx`). A part is
+  `export function <name>Part (shared) { ... return { ... } }` and reads every name of another file as `shared.name`.
+  A variable that more than one file assigns lives on the shared object only. A part holds no module-level state, so
+  each copy of the entry has parts of its own (tests import fresh copies, `issues.js?x=...`).
   The route files of `index.js` (`index/`) register their routes when they are installed: the order of the install
   lines is the order in which Express matches.
 
 Rules: a part never imports its entry. Code that depends on its file location (`import.meta.url`, a relative dynamic
 `import()`) must count the part's directory. Put a new function in the part that owns its subject.
+The service loads a changed adapter entry again at the next start of a run (by the entry's modification time), but a
+changed adapter part only at a restart of the panel, like `harness/shared.mjs`.
+
+The front end follows the same goal: a page or dialog is a short entry (`views/IssueView.vue`, `views/ProjectIssuesView.vue`,
+`components/StartRunDialog.vue`), its parts are components in a directory of its own (`components/issue/`,
+`components/project/`, `components/start-run/`), and state and functions without markup are composables
+(`src/composables/`).
 
 ## Harness adapters (`harness/`)
 

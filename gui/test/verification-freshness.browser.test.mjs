@@ -70,7 +70,8 @@ export default async function (t) {
     let releaseOld
     const oldHeld = new Promise((resolve) => { releaseOld = resolve })
     // The reply is read now (the state before any cycle) and handed over only later.
-    net.once(LATEST, async (go) => { const response = await go(); await oldHeld; return response })
+    let heldTaken = false
+    net.once(LATEST, async (go) => { heldTaken = true; const response = await go(); await oldHeld; return response })
     browser.window.document.dispatchEvent(new browser.window.Event('visibilitychange'))
     await sleep(200)
     // The answer names the Full verification run; its cycle is the one whose record names that run.
@@ -78,11 +79,13 @@ export default async function (t) {
     let startedCycle = null
     for (const end = Date.now() + 30000; !startedCycle;) {
       const cycle = (await stage.request('/api/verification/latest')).body?.cycle
-      if (cycle?.run?.runId === startedRun.run?.runId) startedCycle = { cycleId: cycle.id }
+      // A cycle names its run before it has an id (the id comes with its first written record).
+      if (cycle?.run?.runId === startedRun.run?.runId && cycle.id) startedCycle = { cycleId: cycle.id }
       else if (Date.now() > end) throw new Error('timed out waiting for the run to start its cycle')
       else await sleep(100)
     }
     await browser.until(() => cycleShown(browser) === startedCycle.cycleId && freshState(browser) === 'current', { label: 'the newer cycle shown' })
+      .catch((error) => { throw new Error(`${error.message}: shown ${cycleShown(browser)}, wanted ${startedCycle.cycleId}, state ${freshState(browser)}, reads ${net.sent.filter((r) => LATEST.test(r.url)).length}, held ${heldTaken}`) })
     releaseOld()
     await sleep(500)
     t.eq('the newer cycle stays after the older reply landed', cycleShown(browser), startedCycle.cycleId)

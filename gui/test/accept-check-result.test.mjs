@@ -381,7 +381,8 @@ export default async function (t) {
     await done()
   }
 
-  t.section('committed at the action: on the closure at once, through a budget stop')
+  // A confirmed candidate closes without a turn, so a spent budget does not stop it (drive.mjs, `confirmedLatest`).
+  t.section('committed at the action: on the closure at once, and a spent budget does not stop the delivery')
   {
     const { engine, f, asking, count, done } = await confirmedAtClosure()
     t.eq('the record is listed as acceptable', supportedActions(engine.run).includes('accept-check-result'), true)
@@ -389,15 +390,11 @@ export default async function (t) {
     const decision = await engine.acceptCheckResult(asking)
     t.eq('accepted', [decision.kind, decision.accepted], ['check-accepted', true])
     t.eq('on the closure from that moment', engine.run.closure.acceptedCheckRisk?.by, 'alice')
+    t.ok('the explanation reads it there', explainRun(engine.run).detail.includes(REASON), explainRun(engine.run).detail)
     const spent = engine.run.steps.filter((s) => s.role !== 'operator').length
     engine.run.budgets.limits = { ...engine.run.budgets.limits, maxSteps: spent }
     await engine.drive()
-    t.eq('a budget stop', `${engine.run.status} ${engine.run.blockedReason}`, 'blocked budget-exhausted')
-    t.eq('the record is still on the closure', engine.run.closure.acceptedCheckRisk?.failures.map((x) => x.key), ['flaky'])
-    t.ok('the explanation reads it there', explainRun(engine.run).detail.includes(REASON), explainRun(engine.run).detail)
-    await engine.resumeExecution({ budgets: { maxSteps: spent + 20 }, actor: 'alice', origin: 'test' })
-    await engine.drive()
-    t.eq('resume delivers', engine.run.status, 'completed', engine.run.blockedReason)
+    t.eq('the closure needs no turn: it delivers with the budget spent', engine.run.status, 'completed', engine.run.blockedReason)
     t.eq('with no second confirmation', count('confirm'), turns)
     t.eq('delivered', f.delivery.calls.length, 1)
     t.eq('the record survives', engine.run.closure.acceptedCheckRisk?.reason, REASON)

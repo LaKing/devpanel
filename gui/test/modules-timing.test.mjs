@@ -694,10 +694,15 @@ echo "PASS $1  passed"
       const resolve = async () => ({ ok: true, resolved: { configHash: 'h', workspace: {}, completion: { delivery: { action: 'worktree-diff' } }, checks: { target: { tier: 'modules', timing: 'approved', modules: {} } } } })
       const ready = await launchReadiness({ project: 'p', projectPath: f.projectPath, playbook: 'implementation', resolve, inspectLaunch: async () => ({}), inspect: async () => null })
       t.eq('readiness, under the configuration', ready.configuration?.modulesTiming, 'approved')
-      const dialog = await fs.readFile(path.join(CONFIG_ROOT, 'gui/src/components/StartRunDialog.vue'), 'utf8')
+      // The start dialog's preview column (gui/src/components/start-run/RunPreview.vue); the whole dialog for what must be absent.
+      const startRun = path.join(CONFIG_ROOT, 'gui/src/components/start-run')
+      const dialog = await fs.readFile(path.join(startRun, 'RunPreview.vue'), 'utf8')
+      const wholeDialog = (await Promise.all([path.join(CONFIG_ROOT, 'gui/src/components/StartRunDialog.vue'),
+        ...(await fs.readdir(startRun)).sort().map((f) => path.join(startRun, f)),
+        ...['start-run.js', 'start-run-options.js', 'start-run-launch.js'].map((f) => path.join(CONFIG_ROOT, 'gui/src/composables', f))].map((f) => fs.readFile(f, 'utf8')))).join('\n')
       t.ok('the start dialog shows it from the preview', dialog.includes('previewData.modulesTiming'))
       // The chip shows the configured value; timing is said only from the derived outlook, only when checks will run.
-      t.ok('the raw after-approval/every-revision mapping is gone', !dialog.includes("'after approval' : 'every revision'"))
+      t.ok('the raw after-approval/every-revision mapping is gone', !wholeDialog.includes("'after approval' : 'every revision'"))
       t.ok('timing comes from checksOutlook, inside its configured branch', dialog.includes("previewData.checksOutlook.state === 'configured'") && dialog.includes('previewData.checksOutlook.schedule'))
       const chip = dialog.split('\n').find((l) => l.includes('data-test="modules-timing"')) ?? ''
       t.ok('the configured-timing chip shows only when checks will run', chip.includes("previewData.checksOutlook?.state === 'configured'"), chip)

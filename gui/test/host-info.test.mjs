@@ -57,9 +57,10 @@ console.log(JSON.stringify(hostInfo({ issuesDir: issues.ISSUES_DIR }).directorie
       }
       t.eq('no /srv literal in gui/src', hits, [])
       const app = await fs.readFile(path.join(GUI, 'src/App.vue'), 'utf8')
-      const view = await fs.readFile(path.join(GUI, 'src/views/ProjectIssuesView.vue'), 'utf8')
+      const list = await fs.readFile(path.join(GUI, 'src/components/project/ProjectIssueList.vue'), 'utf8')
+      const dialog = await fs.readFile(path.join(GUI, 'src/components/project/NewIssueDialog.vue'), 'utf8')
       const add = await fs.readFile(path.join(GUI, 'src/components/AddToIssue.vue'), 'utf8')
-      t.ok('the re-scan label, the footer and both placeholders read host.directories', [app, view, add].every((s) => s.includes('connection.host?.directories')))
+      t.ok('the re-scan label, the footer and both placeholders read host.directories', [app, list, dialog, add].every((s) => s.includes('connection.host?.directories')))
     }
   } finally {
     await Promise.all(temps.map((d) => fs.rm(d, { recursive: true, force: true })))

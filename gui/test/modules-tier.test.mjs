@@ -173,7 +173,7 @@ export default async function (t) {
       const view = await fs.readFile(new URL('../src/components/issue/RunTechDetails.vue', import.meta.url), 'utf8')
       t.ok('the Candidate block lists run.revisions.at(-1).modules.changed', /Changed modules<\/span>[^\n]*run\.revisions\.at\(-1\)\.modules\.changed/.test(view))
       t.ok('and the modules the triage did not list', /Not in the triage list<\/span>[^\n]*affectedModules\.unlisted/.test(view))
-      const api = await fs.readFile(new URL('../server/runs-api.mjs', import.meta.url), 'utf8')
+      const api = await fs.readFile(new URL('../server/runs-api/run-view.mjs', import.meta.url), 'utf8')
       t.ok('the run detail serves the revision records whole, modules included', /revisions: run\.revisions,/.test(api))
     }
 

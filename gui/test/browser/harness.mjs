@@ -3,6 +3,9 @@ import { JSDOM, VirtualConsole } from 'jsdom'
 
 import { buildApp } from './build.mjs'
 
+/** How long `until` and `clickWhen` wait unless a caller names a bound. */
+const DEFAULT_WAIT_MS = 30000
+
 /*
  * A browser, scripted.
  *
@@ -159,7 +162,9 @@ export async function openBrowser (origin, { token = null, storage = null, local
 
   const text = () => window.document.body.textContent ?? ''
 
-  const until = (predicate, { timeout = 8000, label = 'condition' } = {}) =>
+  // The bound is for a condition that never comes, so it costs nothing when the page answers. It is long because the
+  // suites run several at a time beside other work on the host: a reconnect or a server read took more than 8 s there.
+  const until = (predicate, { timeout = DEFAULT_WAIT_MS, label = 'condition' } = {}) =>
     new Promise((resolve, reject) => {
       const deadline = Date.now() + timeout
       const attempt = () => {
@@ -193,7 +198,7 @@ export async function openBrowser (origin, { token = null, storage = null, local
    * rather than a race. `finder` is re-run until it returns an element, so the
    * node clicked is the one on screen now, never a stale reference.
    */
-  const clickWhen = async (finder, { timeout = 8000, label = 'something to click' } = {}) => {
+  const clickWhen = async (finder, { timeout = DEFAULT_WAIT_MS, label = 'something to click' } = {}) => {
     let target = null
     await until(() => (target = finder()) != null, { timeout, label })
     return click(target)

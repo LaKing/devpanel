@@ -173,7 +173,8 @@ export default async (t) => {
   t.section('4. the adapters fork rather than resume')
   {
     const claude = await fs.readFile(path.resolve(import.meta.dirname, '../../harness/claude.mjs'), 'utf8')
-    const codex = await fs.readFile(path.resolve(import.meta.dirname, '../../harness/codex.mjs'), 'utf8')
+    // The arguments of a Codex turn are built in the adapter's turn part.
+    const codex = await fs.readFile(path.resolve(import.meta.dirname, '../../harness/codex/turn.mjs'), 'utf8')
     t.ok('claude: --fork-session under a new id', claude.includes("'--fork-session', '--session-id', sessionId"))
     t.ok('claude: thinking summaries requested', claude.includes('showThinkingSummaries: true'))
     t.ok('codex: exec fork', claude && codex.includes("fork ? 'fork' : 'resume'"))

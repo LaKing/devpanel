@@ -689,12 +689,12 @@ export default async function (t) {
       const drive = async (args) => { releaseA(); await aSet; return s.options.drive(args) }
       const clock = manualClock(Date.parse('2026-11-14T09:00:00.000Z'))
       const fv = createFullVerification({ resolveHost: fakeResolve, ...s.options, drive, clock, verificationDir, maxWaitMs: 5_000, graceMs: 0 })
-      const a = await fv.startForRun({ by: 'tester', trigger: 'hand', run: { project: 'site-project', issueId: 'verification-cycle', runId: 'r-a' } })
+      const a = (await fv.startForRun({ by: 'tester', trigger: 'hand', run: { project: 'site-project', issueId: 'verification-cycle', runId: 'r-a' } })).cycle
       aId = a.id
       await aReached
       clock.advance(5_001)
       await fv.settle()
-      const b = await fv.startForRun({ by: 'tester', trigger: 'hand', run: { project: 'site-project', issueId: 'verification-cycle', runId: 'r-b' } })
+      const b = (await fv.startForRun({ by: 'tester', trigger: 'hand', run: { project: 'site-project', issueId: 'verification-cycle', runId: 'r-b' } })).cycle
       await fv.settle()
       const record = await readJson(path.join(verificationDir, b.date, 'cycle.json'))
       const site = record.projects.find((p) => p.project === 'site-project')

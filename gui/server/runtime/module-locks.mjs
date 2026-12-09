@@ -53,6 +53,8 @@ async function runEnded (held) {
 
 // Non-blocking, regular files only: a FIFO in a lock record's place reads as no record, never waited on (the start preview reads these).
 const readJson = (file) => readRegularFile(file, 'utf8').then((t) => JSON.parse(t), () => null)
+// How often one module is asked for again when its lock went away while the refusal was being read.
+const RELEASED_MEANWHILE_ATTEMPTS = 2
 
 /**
  * Take every module of `modules` for the run, or none: `{ held: [{module, token}], conflicts }`.
@@ -64,17 +66,23 @@ export async function takeModules ({ pool, modules, runId, project, issueId, iss
   const wanted = normalize(modules).filter((m) => !mine.has(m))
   const held = []
   for (const module of wanted) {
-    try {
-      const lock = await acquire(lockFile(pool, module, dir), {
-        purpose: 'module-lock', runId, clock, platform, stale: runEnded,
-        detail: { pool, module, project, issueId, issuePath, startedAt, ...(continuation ? { continuation } : {}) }
-      })
-      held.push({ module, token: lock.token })
-    } catch (error) {
-      await releaseModules({ pool, held, dir })
-      if (!(error instanceof LockHeld)) throw error
-      const record = await readJson(error.file)
-      return { held: [], conflicts: [{ module, runId: record?.owner?.runId ?? error.owner?.runId ?? null, project: record?.project ?? null, issueId: record?.issueId ?? null, liveness: error.liveness }] }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const lock = await acquire(lockFile(pool, module, dir), {
+          purpose: 'module-lock', runId, clock, platform, stale: runEnded,
+          detail: { pool, module, project, issueId, issuePath, startedAt, ...(continuation ? { continuation } : {}) }
+        })
+        held.push({ module, token: lock.token })
+        break
+      } catch (error) {
+        const record = error instanceof LockHeld ? await readJson(error.file) : null
+        // The holder released between the refusal and this reading: nobody holds the module, so it is
+        // asked for again. Naming that holder would make the waiter record a wait for a run that left.
+        if (error instanceof LockHeld && !record && attempt < RELEASED_MEANWHILE_ATTEMPTS) continue
+        await releaseModules({ pool, held, dir })
+        if (!(error instanceof LockHeld)) throw error
+        return { held: [], conflicts: [{ module, runId: record?.owner?.runId ?? error.owner?.runId ?? null, project: record?.project ?? null, issueId: record?.issueId ?? null, liveness: error.liveness }] }
+      }
     }
   }
   return { held, conflicts: [] }

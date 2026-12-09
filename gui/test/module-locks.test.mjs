@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { currentOwner } from '../server/runtime/lock.mjs'
+import { hostPlatform } from '../server/runtime/platform.mjs'
 import { conflictsWith, dropReservation, endContinuation, lockedMessage, oweEnded, poolDirectory, readPoolLocks, readReservations, readWaits, reclaimRunLocks, releaseModules, releaseRunLocks, reservedAgainst, reserveModules, takeModules, writeWait, yieldsIn } from '../server/runtime/module-locks.mjs'
 import { buildReadyQueue, freedSince, queueObservation } from '../server/ready-queue.mjs'
 import { launchReadiness } from '../server/supervisor-readiness.mjs'
@@ -49,6 +50,21 @@ export default async function (t) {
       const run = { runId: 'run-f', moduleLocks: { pool: POOL, held: now.held } }
       t.eq('a run end releases its locks', [await releaseRunLocks(run, { dir }), run.moduleLocks.held, run.moduleLocks.released.modules], [true, [], ['@c/x']])
       await releaseModules({ pool: POOL, held: disjoint.held, dir })
+    }
+
+    t.section('a holder that releases while the refusal is read is no holder: the module is taken, no conflict names it')
+    {
+      const holder = await take('run-leaving', 'instance-a-project', 'leaving', ['@c/leaving'])
+      // The second liveness probe of the take is the one of the holder's lock (the first is the taker's own identity):
+      // the holder releases just then, after the lock was read as held.
+      const real = hostPlatform()
+      let probes = 0
+      const platform = { ...real, processStart: async (pid) => { if (++probes === 2) await releaseModules({ pool: POOL, held: holder.held, dir }); return real.processStart(pid) } }
+      const got = await take('run-arriving', 'instance-b-project', 'arriving', ['@c/leaving'], { platform })
+      t.eq('the lock went away during the take', probes >= 2, true)
+      t.eq('the module is the arriving run\'s, with no conflict', [got.held.map((h) => h.module), got.conflicts], [['@c/leaving'], []])
+      t.eq('and the pool says so', (await readPoolLocks(POOL, { dir })).filter((l) => l.module === '@c/leaving').map((l) => l.runId), ['run-arriving'])
+      await releaseModules({ pool: POOL, held: got.held, dir })
     }
 
     t.section('recovery like drive slots: a dead owner is taken over, an unknown owner never, a lock whose run ended is stale')
