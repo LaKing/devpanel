@@ -302,7 +302,7 @@ export default async function (t) {
     t.eq('a paused run reads to its pause', wallClockUsedMinutes({ ...base, status: 'paused', pause: { at: at(15) } }, now(90)), 15)
     t.eq('an ended run to its end, less its stops', wallClockUsedMinutes({ ...base, status: 'blocked', endedAt: at(25), suspendedMs: 5 * MIN }, now(90)), 20)
     t.eq('no start, nothing used', wallClockUsedMinutes({ status: 'pending' }, now(90)), 0)
-    const view = await fs.readFile(new URL('../src/views/IssueView.vue', import.meta.url), 'utf8')
+    const view = await fs.readFile(new URL('../src/composables/issue-run-view.js', import.meta.url), 'utf8')
     t.ok('and the page reads it from here', view.includes('wallClockUsedMinutes(run.value, now.value)'))
   }
 

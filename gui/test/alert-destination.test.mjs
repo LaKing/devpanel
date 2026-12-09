@@ -58,7 +58,11 @@ export default async function (t) {
   t.ok('every run control sits in the run picker bar', ['recover', 'resolve-integrity', 'abandon', 'stop'].every((a) => alertSections(a).join() === 'run,runbar'))
   t.eq("an archived run's entry sits in the run card", alertSections('packed').join(), 'run')
   t.eq('a handled item (no action): the run card and its Status, which show the note and the run as it is now', alertSections(null).join(), 'run,status')
-  const page = await fs.readFile(new URL('../src/views/IssueView.vue', import.meta.url), 'utf8')
+  // The issue page: IssueView.vue, its components (components/issue/) and its composables (composables/).
+  const pageFiles = [new URL('../src/views/IssueView.vue', import.meta.url),
+    ...(await fs.readdir(new URL('../src/components/issue/', import.meta.url))).map((f) => new URL(`../src/components/issue/${f}`, import.meta.url)),
+    ...(await fs.readdir(new URL('../src/composables/', import.meta.url))).map((f) => new URL(`../src/composables/${f}`, import.meta.url))]
+  const page = (await Promise.all(pageFiles.map((f) => fs.readFile(f, 'utf8')))).join('\n')
   const ids = new Set([...page.matchAll(/\{ id: '([a-z]+)'/g)].map((m) => m[1]))
   t.ok('each of those is a section the Sections bar can hide', ['run', 'status', 'runbar'].every((id) => ids.has(id)))
   for (const target of ['answer', 'owner-input', 'recover', 'resolve-integrity', 'abandon', 'stop']) {
@@ -68,9 +72,9 @@ export default async function (t) {
   t.section("the issue page's alert watchers read nothing before it exists")
   {
     // Vue reads a watch source when the watch is registered: every ref and computed the alert watchers read must be
-    // declared above them in <script setup>, or setup throws (temporal dead zone) and the packed run never scrolls.
-    const script = page.slice(page.indexOf('<script setup>'), page.indexOf('</script>'))
-    const at = (needle) => { const i = script.indexOf(needle); if (i < 0) throw new Error(`IssueView.vue lacks ${needle}`); return i }
+    // declared above them in useIssuePage (composables/issue-page.js), or setup throws (temporal dead zone) and the packed run never scrolls.
+    const script = await fs.readFile(new URL('../src/composables/issue-page.js', import.meta.url), 'utf8')
+    const at = (needle) => { const i = script.indexOf(needle); if (i < 0) throw new Error(`issue-page.js lacks ${needle}`); return i }
     const target = at('const alertTarget = computed(')
     const packedWatch = at('watch(() => (issue.value?.packed && route.query.run')
     const actionWatch = at('watch(() => alertTarget.value ?')
@@ -89,7 +93,7 @@ export default async function (t) {
 
   t.section('a section an alert showed is never saved as the default')
   {
-    // The page's own state functions (IssueView.vue toggleSection / revealSections), with a fake localStorage.
+    // The page's own state functions (composables/issue-page.js toggleSection / revealSections), with a fake localStorage.
     const items = new Map()
     const storage = { getItem: (k) => items.get(k) ?? null, setItem: (k, v) => items.set(k, String(v)) }
     writeHidden(['run', 'runbar', 'status'], storage)

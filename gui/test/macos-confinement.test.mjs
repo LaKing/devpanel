@@ -162,8 +162,8 @@ export default async function (t) {
       t.eq('Linux: fence', hostInfo({ platform: linux(), env: {} }).fence.mode, 'fence')
       const app = await fs.readFile(path.join(PANEL, 'gui', 'src', 'App.vue'), 'utf8')
       t.ok('App.vue shows a banner, outside any route, while unfenced or refused', app.includes("['unfenced', 'refused'].includes(connection.host?.fence?.mode)") && /<v-alert\s+v-if="unfenced"/.test(app) && app.indexOf('v-if="unfenced"') < app.indexOf('<router-view'))
-      const view = await fs.readFile(path.join(PANEL, 'gui', 'src', 'views', 'IssueView.vue'), 'utf8')
-      t.ok('IssueView.vue flags a run that ran unfenced', view.includes('v-if="run.unfenced"'))
+      const view = await fs.readFile(path.join(PANEL, 'gui', 'src', 'components', 'issue', 'RunCard.vue'), 'utf8')
+      t.ok('the issue page (RunCard.vue) flags a run that ran unfenced', view.includes('v-if="run.unfenced"'))
       const api = await fs.readFile(path.join(PANEL, 'gui', 'server', 'runs-api.mjs'), 'utf8')
       t.ok('and the run API carries it', api.includes('unfenced: run.unfenced ?? null'))
     }
