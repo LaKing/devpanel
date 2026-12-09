@@ -696,7 +696,7 @@ export default async function (t) {
       const found = await issues.getIssue(P, id, { settle: false })
       return previewRun({ playbookId: 'implementation', configRoot, issue: { name: found.name, openedOn: found.openedOn, path: found.path, project: found.project }, project: { id: P, path: found.path } })
     }
-    const indexSource = await fs.readFile(new URL('../server/index.js', import.meta.url), 'utf8')
+    const indexSource = await fs.readFile(new URL('../server/index/panel-routes.mjs', import.meta.url), 'utf8')
     t.ok('the preview route reads the issue with settle: false', indexSource.includes('await getIssue(project, issueId, { settle: false })'))
 
     // auditor-1-issue-step-reader-stalls-preview: a FIFO run.json beside a readable finding.

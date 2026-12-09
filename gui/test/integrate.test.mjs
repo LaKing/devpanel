@@ -535,10 +535,10 @@ export default async function (t) {
     const refusal = runLocked('busy', { liveness: 'alive' })
     t.eq('runLocked is the retryable refusal', [refusal.status, refusal.code, refusal.retryable], [409, 'RUN_LOCKED', true])
     // The route's own guard: still first, before the issue is read and outside the serialiser, and classified.
-    const index = await fs.readFile(path.join(path.dirname(new URL(import.meta.url).pathname), '../server/index.js'), 'utf8')
+    const index = await fs.readFile(path.join(path.dirname(new URL(import.meta.url).pathname), '../server/index/issue-routes.mjs'), 'utf8')
     const start = index.indexOf("app.post('/api/projects/:project/issues/:id/runs/:runId/integrate'")
     const route = index.slice(start, index.indexOf('app.', start + 10))
-    const guard = route.indexOf('if (supervisor.isActive(project, id)) throw runLocked(')
+    const guard = route.indexOf('if (ctx.supervisor.isActive(project, id)) throw runLocked(')
     t.ok('the integrate route refuses an active run with runLocked', guard > 0)
     t.ok('before it reads the issue or queues the integration', guard < route.indexOf('unpackedIssue(') && guard < route.indexOf('integrateRun('))
   }

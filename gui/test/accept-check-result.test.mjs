@@ -311,7 +311,7 @@ export default async function (t) {
       try { parse(bad) } catch { threw = true }
       t.ok(`the vocabulary refuses ${label}`, threw)
     }
-    const source = await fs.readFile(new URL('../server/top-supervisor.mjs', import.meta.url), 'utf8')
+    const source = await fs.readFile(new URL('../server/top-supervisor/instructions.mjs', import.meta.url), 'utf8')
     const described = source.slice(source.indexOf('accept_check_result_run {'), source.indexOf('reconcile_delivery_run {project'))
     t.ok('its description states what it may accept', /only named test failures/.test(described) && /at most 3/.test(described) && /review-only/.test(described))
     t.ok('and what it may not', /never accept a whole command/.test(described) && /ask_operator/.test(described))

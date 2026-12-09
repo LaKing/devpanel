@@ -64,6 +64,8 @@ export default async function (t) {
     t.eq('a second start while one runs is 409', busy.status, 409)
     const stopped = await stage.request(`/api/projects/${stage.project}/actions/operations/${slow.body.operation.id}/stop`, { method: 'POST' })
     t.eq('stop interrupts the operation', [stopped.status, stopped.body.operation.status], [200, 'interrupted'])
+    // The event comes over the socket and the answer over HTTP: either may arrive first.
+    await until(() => events.some((e) => e.type === 'ended' && e.operationId === slow.body.operation.id)).catch(() => {})
     t.eq('the ended event says so too', events.find((e) => e.type === 'ended' && e.operationId === slow.body.operation.id)?.operation.status, 'interrupted')
   } finally {
     socket.close()

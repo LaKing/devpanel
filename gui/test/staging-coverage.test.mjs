@@ -862,9 +862,9 @@ export default async function (t) {
     t.section('the wiring: the route, the prompt and the docs')
     {
       const read = (rel) => fs.readFile(path.join(CONFIG_ROOT, rel), 'utf8')
-      t.ok('startup recovery reaches archived release issues', (await read('gui/server/supervisor.mjs')).includes('resumeArchivedCoverageNotes({ project: projectId, issue, issues })'))
-      t.ok('the route exists', (await read('gui/server/index.js')).includes("app.get('/api/projects/:project/staging-pending'"))
-      const prompt = await read('gui/server/top-supervisor.mjs')
+      t.ok('startup recovery reaches archived release issues', (await read('gui/server/supervisor/reconcile.mjs')).includes('resumeArchivedCoverageNotes({ project: projectId, issue, issues: sup.issues })'))
+      t.ok('the route exists', (await read('gui/server/index/issue-routes.mjs')).includes("app.get('/api/projects/:project/staging-pending'"))
+      const prompt = await read('gui/server/top-supervisor/instructions.mjs')
       t.eq('the prompt no longer asks for a hand-written list', prompt.includes('names the delivered runs'), false)
       t.ok('it says only a staging release clears', prompt.includes('only a staging release (a Deployment run in the staging environment) does'))
       t.ok('and cuts a batch with a Deployment run to staging (operator-request:016)', prompt.includes('cutting a batch is your decision: preview and start_run the deployment playbook with runOptions.environment staging'))

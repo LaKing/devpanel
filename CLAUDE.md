@@ -152,7 +152,8 @@ documents the HTTP/socket API, issue storage rules, the front-end conventions, a
 
 - `index.js` — Express + socket.io over TLS, bearer-token or verified reverse-proxy basic-auth login (`auth.mjs`, `proxy-user.mjs`), or on a local single-user install
   (`DEVPANEL_AUTH=local`, loopback only) same-origin loopback requests (`local-login.mjs`), staleness banner
-  (`staleness.mjs`), mounts issues, runs, supervisor and top-supervisor routes.
+  (`staleness.mjs`), mounts issues, runs, supervisor and top-supervisor routes (the route files are `index/*.mjs`,
+  "Module parts" below).
 - `issues.js` — directory-backed issue/step storage. Identity is the directory name, not `issue.json`.
   `openedBy` (`opened-by.mjs`) records who opened an issue as `{user, host, from}`. `user@host` is the proxy login or the name given
   in the panel at the machine it connected from, or `supervisor`/`engine` at the panel host. `from` names the source
@@ -691,6 +692,28 @@ documents the HTTP/socket API, issue storage rules, the front-end conventions, a
   drives wait for a slot per resolved staging host (`testDrive.maxConcurrentDrives`, default 2, `runtime/drive-slots.mjs`; pinned to that
   host, the wait recorded on `result.driveSlot` and, with no seat turn running, excused from the wall clock), and only a live in-place run, or two release-tactic runs,
   stay apart (`run-exclusivity.mjs`).
+
+## Module parts
+
+A large module is kept in several files. The module file stays the entry: importers and tests name it, never a part. Its
+parts are in the directory of the same name (`runtime/engine.mjs` and `runtime/engine/`). The goal is a file shorter than
+250 lines; one long function is the usual reason for a longer one. Three forms exist:
+
+- **Plain parts**: top-level functions and constants in part modules, which the entry re-exports (`runtime/launch.mjs`,
+  `runtime/checks.mjs`, `runtime/store.mjs`, `runtime/run-explanation.mjs`, `runtime/baseline-failures.mjs`,
+  `config/load.mjs`, `staging-coverage.mjs`, `harness/gemini.mjs`, and the helpers of every module below).
+- **Class parts**: the methods of a class in `export class <Part>` files, installed on the class with `installParts`
+  (`class-parts.mjs`, which refuses a method defined twice). The `Engine` is kept this way (`runtime/engine/`).
+- **Factory parts**: a factory function (`createSupervisor`, `createTopSupervisor`, `createFullVerification`) or a module
+  with state it reads when it loads (`issues.js`, `index.js`) creates one shared object (`sup`, `ts`, `fv`, `store`,
+  `ctx`). A part is `export function <name>Part (shared) { ... return { ... } }` and reads every name of another file as
+  `shared.name`. A variable that more than one file assigns lives on the shared object only. A part holds no
+  module-level state, so each copy of the entry has parts of its own (tests import fresh copies, `issues.js?x=...`).
+  The route files of `index.js` (`index/`) register their routes when they are installed: the order of the install
+  lines is the order in which Express matches.
+
+Rules: a part never imports its entry. Code that depends on its file location (`import.meta.url`, a relative dynamic
+`import()`) must count the part's directory. Put a new function in the part that owns its subject.
 
 ## Harness adapters (`harness/`)
 

@@ -359,7 +359,7 @@ export default async function (t) {
     // Neither wiring runs in this suite (no server, no real service): it is read from the source.
     const source = async (file) => fs.readFile(new URL(`../server/${file}`, import.meta.url), 'utf8')
     t.ok('the supervisor service passes the field, as supervisor', /setIssueDisposition\([^)]*acceptRisks:a\.acceptRisks\?\?null,by:'supervisor'/.test(await source('top-supervisor-service.mjs')))
-    t.ok('the route passes the field, as operator', /setIssueDisposition\(project, id, \{[^}]*by: 'operator'[^}]*acceptRisks \}\)/.test(await source('index.js')))
+    t.ok('the route passes the field, as operator', /setIssueDisposition\(project, id, \{[^}]*by: 'operator'[^}]*acceptRisks \}\)/.test(await source('index/issue-routes.mjs')))
   }
 
   await cleanupFixtures()

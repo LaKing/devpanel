@@ -285,7 +285,7 @@ export default async function (t) {
     t.eq('with a seat working it ticks on', beside.waitingOnCheckAlone, false)
     t.ok('and the seat\'s five minutes count', Math.abs(beside.excludedChecksMs - idle.excludedChecksMs - 5 * MIN) < MIN, JSON.stringify({ idle, beside }))
     const source = (file) => fs.readFile(new URL(`../server/${file}`, import.meta.url), 'utf8')
-    t.ok('the API route passes it', (await source('index.js')).includes('liveCheckSince: supervisor.liveCheckSince(req.params.project, req.params.id, req.params.runId)'))
+    t.ok('the API route passes it', (await source('index/panel-routes.mjs')).includes('liveCheckSince: ctx.supervisor.liveCheckSince(req.params.project, req.params.id, req.params.runId)'))
     t.ok('and the top-level supervisor\'s read', (await source('top-supervisor-service.mjs')).includes('liveCheckSince:supervisor.liveCheckSince(project,issueId,runId)'))
     Object.values(stored.participants)[0].pendingInvocation = null
     await store.writeRun(f.issuePath, engine.runId, stored)
