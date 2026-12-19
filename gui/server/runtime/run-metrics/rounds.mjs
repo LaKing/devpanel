@@ -44,6 +44,7 @@ export function roundsAndRestarts (run) {
   const steps = run.steps ?? []
   const bounds = cycleBoundaries(run)
   const byPhase = {}
+  const later = new Map()
   for (const s of steps) {
     if (!s.phase) continue
     const p = (byPhase[s.phase] ??= { turns: 0, agentMs: 0, repairs: 0, executions: new Set(), cycles: new Set(), maxDepth: 0, byRole: {} })
@@ -57,6 +58,15 @@ export function roundsAndRestarts (run) {
     if (typeof s.round === 'number' && worker && s.role !== 'coordinator') {
       const c = cycleOf(bounds, s.number)
       p.executions.add(`${c}:${s.round}`); p.cycles.add(c); p.maxDepth = Math.max(p.maxDepth, s.round + 1)
+      // The author works alone. A restatement or a diagnostic continuation
+      // costs time but does not open a new round. A restart resets the round.
+      if (s.round > 0 && ((s.phase === 'plan-review' && s.stepId === 'plan') || (s.phase === 'implement-review' && s.stepId === 'implement'))) {
+        if (!later.has(s.phase)) later.set(s.phase, { phase: s.phase, rounds: new Set(), authorMs: 0, untimed: 0 })
+        const row = later.get(s.phase)
+        row.rounds.add(`${c}:${s.round}`)
+        if (!s.durationUnknown && Number.isFinite(s.durationMs) && s.durationMs >= 0) row.authorMs += s.durationMs
+        else row.untimed++
+      }
     }
   }
   for (const p of Object.values(byPhase)) {
@@ -66,6 +76,7 @@ export function roundsAndRestarts (run) {
   const ignoredRestartRequests = Object.values(run.coordinatorEffects ?? {}).filter((e) => (e?.ignored ?? []).includes('restartPlan')).length
   return {
     byPhase,
+    followUp: [...later.values()].map(row => ({ ...row, rounds: row.rounds.size })),
     cycleRestarts: bounds.after.length,
     restartsBasis: bounds.basis,
     restartsInferred: bounds.inferred,

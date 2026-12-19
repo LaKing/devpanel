@@ -7,7 +7,7 @@
  *
  * Kept in parts under load/; every name exported from here still is.
  */
-export { CONFIG_ROOT, FENCE_POLICY, ConfigError, getValidator, schemaId } from './load/basics.mjs'
+export { readYaml, CONFIG_ROOT, FENCE_POLICY, ConfigError, getValidator, schemaId } from './load/basics.mjs'
 export { ENGINE_ONLY, engineOnlyRefusal } from './load/engine-only.mjs'
 export { loadConfig, projectConfig } from './load/read.mjs'
 export { resolvePlaybook, allowedRootErrors } from './load/resolve.mjs'

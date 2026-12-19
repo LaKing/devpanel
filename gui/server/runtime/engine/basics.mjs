@@ -18,7 +18,8 @@ export function harnessUnavailable (harnesses, id) {
 export const attemptRecord = (c) => ({ dir: c.dir, result: c.result, at: c.at, durationMs: c.durationMs, error: c.error ?? null,
   ...(c.driveSlot ? { driveSlot: c.driveSlot } : {}), ...(c.stageInstance ? { stageInstance: c.stageInstance } : {}), ...(c.environmental ? { environmental: c.environmental } : {}),
   failed: (c.commands ?? []).filter((x) => x.passed === false && x.required !== false).map((x) => x.id),
-  commands: (c.commands ?? []).map((x) => ({ id: x.id, required: x.required, passed: x.passed, exitCode: x.exitCode, log: x.log, ...(x.fromSmoke ? { fromSmoke: x.fromSmoke } : {}) })),
+  commands: (c.commands ?? []).map((x) => ({ id: x.id, required: x.required, passed: x.passed, exitCode: x.exitCode, log: x.log,
+    durationMs: x.durationMs ?? null, ...(x.timedOut ? { timedOut: true } : {}), ...(x.fromSmoke ? { fromSmoke: x.fromSmoke } : {}) })),
   ...(c.continuedFrom ? { continuedFrom: c.continuedFrom } : {}), ...(c.continuation ? { continuation: c.continuation } : {}) })
 
 /** What a step keeps of which drive it was asked about, and which one its prompt quoted (plan()). */

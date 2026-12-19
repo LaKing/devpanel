@@ -4,7 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { systemClock } from '../clock.mjs'
 import { escapingLinks, FENCE_STUBS } from '../fingerprint.mjs'
-import { walkSelection, authorizer, knownProjectRoots, forbiddenRootsReport, homeExemption, copySelected, SELECTION_RULE } from '../selection.mjs'
+import { walkSelection, authorizer, knownProjectRoots, forbiddenRootsReport, homeExemption, SELECTION_RULE } from '../selection.mjs'
+import { copySelection } from '../selection-io.mjs'
+import { orderedReads } from '../ordered-reads.mjs'
 import { engineGitEnv, HARDENED, LOCAL_TRANSPORT } from '../engine-git.mjs'
 import { ensureGitStore } from '../git-store.mjs'
 import * as store from '../store.mjs'
@@ -211,30 +213,35 @@ export const gitWorktreeProvider = {
         const authorize = authorizer({ known: await knownProjectRoots(), grants: policy.materializeGrants ?? [], forbidden, exempt: await homeExemption() })
         // How the container mounts were found (read, unreadable, not applicable on darwin).
         const record = { rule: SELECTION_RULE, consumerExcludes: [...excludes, ...toolingMounts], owners: [], skipped: [], mounts }
-        const plans = []
+        let plans
         try {
-          for (const l of escaping) {
+          const ownerRules = new Map()
+          plans = await orderedReads(escaping, 3, async l => {
+            stop()
             const files = []
+            const skipped = []
             const resolved = await fs.realpath(path.join(projectPath, l.path))
-            const owners = await walkSelection({ linkPath: l.path, resolved, consumerExcludes: [...excludes, ...toolingMounts], authorize,
-              onFile: (rel, full) => { files.push([rel, full]) }, onSkip: (rel, why) => { record.skipped.push({ path: rel, reason: why }) },
+            const owners = await walkSelection({ linkPath: l.path, resolved, consumerExcludes: [...excludes, ...toolingMounts], authorize, ownerRules,
+              onFile: (rel, full) => { files.push([rel, full]) }, onSkip: (rel, why) => { skipped.push({ path: rel, reason: why }) },
               onRepository: (dir) => guard?.confirm(dir) })
             for (const { owner } of owners) if (owner) await guard?.confirm(owner)
-            plans.push({ link: l, files, directory: (await fs.stat(resolved)).isDirectory() })
-            record.owners.push(...owners)
-          }
+            return { link: l, files, owners, skipped, directory: (await fs.stat(resolved)).isDirectory() }
+          })
         } catch (error) {
           await repo(['worktree', 'remove', '--force', dir]).catch(() => {})
           if (snapshotRef && kind !== 'working-tree') await repo(['update-ref', '-d', snapshotRef]).catch(() => {})
           throw error
         }
-        for (const { link, files, directory } of plans) {
+        for (const { link, files, directory, owners, skipped } of plans) {
+          stop()
+          record.owners.push(...owners)
+          record.skipped.push(...skipped)
           await fs.rm(path.join(dir, link.path), { force: true })
           // A link to a directory becomes a directory (even if nothing in it is
           // selected); a link to a file becomes that file, or nothing when the
           // owner would not carry it.
           if (directory) await fs.mkdir(path.join(dir, link.path), { recursive: true })
-          for (const [rel, full] of files) await copySelected(dir, rel, full)
+          await copySelection(dir, files, stop)
           symlinks.materialized.push(link.path)
         }
         record.files = plans.reduce((n, p) => n + p.files.length, 0)
@@ -351,7 +358,11 @@ async function privateRepositories ({ projectPath, dir, runDir, runId, baseCommi
   const worker = path.join(root, 'worker')
   await fs.mkdir(root, { recursive: true })
   await g(['-c', 'init.defaultBranch=devpanel', 'init', '-q', '--bare', engine])
-  await g([...LOCAL_TRANSPORT, '--git-dir', engine, 'fetch', '-q', '--no-tags', '--depth=1', `file://${source}`, `+${ref}:refs/devpanel/base`])
+  // This local, one-commit transfer need not search for new deltas among
+  // unrelated files. Keep compression, depth, object checks and the pinned
+  // ref. The sending Git subprocess needs its own fixed option.
+  await g([...LOCAL_TRANSPORT, '--git-dir', engine, 'fetch', '-q', '--no-tags', '--depth=1',
+    '--upload-pack=git -c pack.window=0 upload-pack', `file://${source}`, `+${ref}:refs/devpanel/base`])
   const fetched = (await g(['--git-dir', engine, 'rev-parse', '--verify', 'refs/devpanel/base^{commit}'])).stdout.trim()
   if (fetched !== baseCommit) throw new Error(`the fetched snapshot is ${fetched}, not the base ${baseCommit}`)
   await g(['--git-dir', engine, 'update-ref', '--no-deref', 'HEAD', baseCommit])
@@ -375,10 +386,12 @@ async function privateRepositories ({ projectPath, dir, runDir, runId, baseCommi
   await fs.writeFile(path.join(dir, '.git'), gitEntry)
   stop()
   await fs.rm(linkedGitDir, { recursive: true, force: true })
-  // Both indexes describe the base, so status and diff start clean.
-  for (const gitDir of [engine, worker]) {
-    await g(['--git-dir', gitDir, '--work-tree', dir, 'read-tree', baseCommit])
-    await g(['--git-dir', gitDir, '--work-tree', dir, 'update-index', '-q', '--refresh']).catch(() => {})
-  }
+  // Both indexes describe the same base over the same files. Refresh once,
+  // then give the worker an independent copy before any seat starts. Never
+  // hard-link the trusted engine index to anything writable by the worker.
+  await g(['--git-dir', engine, '--work-tree', dir, 'read-tree', baseCommit])
+  await g(['--git-dir', engine, '--work-tree', dir, 'update-index', '-q', '--refresh']).catch(() => {})
+  stop()
+  await fs.copyFile(path.join(engine, 'index'), path.join(worker, 'index'))
   return { gitDir: engine, gitEntry, repository: { kind: 'private', root, engine, worker, source, snapshotRef: ref } }
 }

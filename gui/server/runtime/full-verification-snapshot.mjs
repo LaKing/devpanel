@@ -1,3 +1,4 @@
+import { orderedReads } from './ordered-reads.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { snapshotRepositories } from './source-lock.mjs'
@@ -78,21 +79,20 @@ export async function snapshotCheckouts (projectDir, policy = {}) {
  * deleted, untracked) with its modification time and size, or `deleted`.
  */
 export async function readCheckouts (checkouts, { git = readGit, now = Date.now } = {}) {
-  const out = { at: now(), checkouts: [] }
-  for (const checkout of [...new Set(checkouts)]) {
+  const at = now()
+  const readings = await orderedReads([...new Set(checkouts)], 3, async checkout => {
     try {
       const listed = (await git(['-C', checkout, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])).split(NUL).filter(Boolean).map((l) => l.slice(3))
-      const paths = {}
-      for (const rel of listed) {
+      const pairs = await orderedReads(listed, 8, async rel => {
         const st = await fs.lstat(path.join(checkout, rel)).catch(() => null)
-        paths[rel] = st ? { mtimeMs: st.mtimeMs, size: st.size } : { deleted: true }
-      }
-      out.checkouts.push({ checkout, paths })
+        return [rel, st ? { mtimeMs: st.mtimeMs, size: st.size } : { deleted: true }]
+      })
+      return { checkout, paths: Object.fromEntries(pairs) }
     } catch (error) {
-      out.checkouts.push({ checkout, error: error.message })
+      return { checkout, error: error.message }
     }
-  }
-  return out
+  })
+  return { at, checkouts: readings }
 }
 
 /**

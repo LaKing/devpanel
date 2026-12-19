@@ -6,7 +6,10 @@ import { issuesRoot, listProjectDirs, projectsRoot } from '../project-path.mjs'
 import { hostSettings } from '../config/host-settings.mjs'
 import { hostPlatform } from './platform.mjs'
 import { privateHomeHit } from './private-paths.mjs'
+import { exclusionTest, exportFiles, ownerEntries } from './selection-io.mjs'
+import { orderedReads } from './ordered-reads.mjs'
 import { GIT_OUTPUT_LIMIT, gitRead } from './working-tree.mjs'
+export { copySelected } from './selection-io.mjs'
 
 /*
  * Snapshot selection, v1 (fence.selection: 1; the seat-access fence's
@@ -152,15 +155,35 @@ async function ownerRoot (resolved, directory) {
  * removed or moved rule file is a change like an edited one.
  */
 export async function ruleSources (owner, relTarget) {
+  return readRuleSources(owner, relTarget, null)
+}
+
+async function readRuleSources (owner, relTarget, directoryFiles, ownerRules = new Map()) {
   const files = new Set()
   const parts = relTarget === '.' ? [] : relTarget.split('/')
   for (let i = 0; i <= parts.length; i++) files.add(posix(path.join(...parts.slice(0, i), '.gitignore')))
   const below = relTarget === '.' ? ':(glob)**/.gitignore' : `:(glob)${relTarget}/**/.gitignore`
-  for (const p of (await git(owner, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', below])).split('\0').filter(Boolean)) files.add(p)
+  // A directory's full listing uses exactly the same Git visibility options.
+  // With a plain path its .gitignore files are already there. A file link
+  // needs the wider query for its parent, as do non-literal pathspecs.
+  if (directoryFiles && /^[a-zA-Z0-9._@/-]+$/.test(relTarget) && !process.env.GIT_ICASE_PATHSPECS && !process.env.GIT_LITERAL_PATHSPECS) {
+    for (const p of directoryFiles) if (p === '.gitignore' || p.endsWith('/.gitignore')) files.add(p)
+  } else {
+    for (const p of (await git(owner, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', below])).split('\0').filter(Boolean)) files.add(p)
+  }
   const out = {}
   for (const rel of [...files].sort()) {
     out[rel] = await fs.readFile(path.join(owner, rel)).then(sha, () => 'absent')
   }
+  // Only these two inputs are common to every link into the same worktree.
+  // Keep the promise inside this one pass, including concurrent walks. A new
+  // observation (even of the same workspace) reads both paths and bytes again.
+  if (!ownerRules.has(owner)) ownerRules.set(owner, readOwnerRules(owner))
+  return Object.assign(out, await ownerRules.get(owner))
+}
+
+async function readOwnerRules (owner) {
+  const out = {}
   const exclude = path.resolve(owner, (await git(owner, ['rev-parse', '--git-path', 'info/exclude'])).trim())
   out[':info/exclude'] = await fs.readFile(exclude).then(sha, () => 'absent')
   const configured = (await git(owner, ['config', '--path', '--get', 'core.excludesFile']).catch(() => '')).trim()
@@ -178,9 +201,12 @@ export async function ruleSources (owner, relTarget) {
  * `onRepository(dir)` hears of a repository whose files a granted tree with no
  * owner carries; the owners returned do not name it.
  */
-export async function walkSelection ({ linkPath, resolved, consumerExcludes = [], authorize = null, onFile, onSkip = () => {}, onRepository = null }) {
+export async function walkSelection ({ linkPath, resolved, consumerExcludes = [], authorize = null, onFile, onSkip = () => {}, onRepository = null, recordRules = true, ownerRules = new Map() }) {
   const owners = []
-  const excluded = (rel) => consumerExcludes.some((pattern) => path.matchesGlob(rel, pattern) || path.matchesGlob(rel, `${pattern}/**`))
+  const excluded = exclusionTest(consumerExcludes)
+  // Discovery needs the owner set, including nested links. The actual
+  // selection hashes the rules under lock and delivery reads them afresh.
+  const rules = recordRules ? (owner, rel, files) => readRuleSources(owner, rel, files, ownerRules) : () => ({})
 
   // `chain` holds the directories being walked above this one: a link back into
   // one of them is a cycle. Two links to the same file, or to sibling
@@ -201,7 +227,7 @@ export async function walkSelection ({ linkPath, resolved, consumerExcludes = []
         // A file target carries the file only if its owner would: an ignored
         // `.env` or `secrets/token` behind a link is not source (audit I1).
         const relFile = posix(path.relative(owner, real))
-        owners.push({ path: consumerRel, owner, target: relFile, rules: await ruleSources(owner, posix(path.dirname(relFile)) || '.') })
+        owners.push({ path: consumerRel, owner, target: relFile, rules: await rules(owner, posix(path.dirname(relFile)) || '.') })
         const listed = (await git(owner, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', relFile])).split('\0').filter(Boolean)
         if (!listed.includes(relFile)) { onSkip(consumerRel, 'owner-ignored file'); return }
       } else owners.push({ path: consumerRel, owner: null, target: real, rules: {} })
@@ -229,16 +255,18 @@ export async function walkSelection ({ linkPath, resolved, consumerExcludes = []
       return
     }
     const relTarget = posix(path.relative(owner, real)) || '.'
-    owners.push({ path: consumerRel, owner, target: relTarget, rules: await ruleSources(owner, relTarget) })
     const listed = (await git(owner, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', relTarget])).split('\0').filter(Boolean)
+    owners.push({ path: consumerRel, owner, target: relTarget, rules: await rules(owner, relTarget, listed) })
+    const entries = []
     for (const ownerRel of [...new Set(listed)].sort()) {
       const full = path.join(owner, ownerRel)
       const within = posix(path.relative(real, full))
       if (within.startsWith('..')) continue
       const dest = `${consumerRel}/${within}`
       if (excluded(dest)) continue
-      const lstat = await fs.lstat(full).catch(() => null)
-      if (!lstat) continue // tracked but deleted in the owner's working tree
+      entries.push({ dest, full })
+    }
+    for await (const { dest, full, stat: lstat } of ownerEntries(owner, entries)) {
       if (lstat.isSymbolicLink()) {
         const next = await fs.realpath(full).catch(() => null)
         if (!next) { onSkip(dest, 'dangling link'); continue }
@@ -282,15 +310,6 @@ export function authorizer ({ known, grants = [], forbidden = new Set(), exempt 
   }
 }
 
-/** Copy one selected file into the worktree, keeping only the executable bit. */
-export async function copySelected (worktree, consumerRel, sourceFull) {
-  const dest = path.join(worktree, consumerRel)
-  await fs.mkdir(path.dirname(dest), { recursive: true })
-  await fs.copyFile(sourceFull, dest)
-  const mode = (await fs.stat(sourceFull)).mode
-  await fs.chmod(dest, (mode & 0o100) ? 0o755 : 0o644)
-}
-
 /**
  * At delivery: the consumer paths the live checkout's materialized links carry
  * under the recorded rule, and which owner rule files changed since launch.
@@ -300,10 +319,16 @@ export async function selectionState ({ sourcePath, symlinks }) {
   if (!selection) return null
   const paths = new Set()
   const changed = []
-  for (const root of symlinks.materialized ?? []) {
+  const ownerRules = new Map()
+  const selections = await orderedReads(symlinks.materialized ?? [], 3, async root => {
+    const files = []
     const real = await fs.realpath(path.join(sourcePath, root))
-    const owners = await walkSelection({ linkPath: root, resolved: real, consumerExcludes: selection.consumerExcludes ?? [],
-      onFile: (rel) => { paths.add(rel) } })
+    const owners = await walkSelection({ linkPath: root, resolved: real, consumerExcludes: selection.consumerExcludes ?? [], ownerRules,
+      onFile: rel => { files.push(rel) } })
+    return { owners, files }
+  })
+  for (const { owners, files } of selections) {
+    for (const rel of files) paths.add(rel)
     for (const now of owners) {
       const then = (selection.owners ?? []).find((o) => o.path === now.path && o.owner === now.owner && o.target === now.target)
       if (!then) { changed.push(`${now.path}: owner or target differs from launch`); continue }
@@ -325,37 +350,9 @@ export async function selectionState ({ sourcePath, symlinks }) {
 export async function exportProject ({ projectPath, target, excludes = [] }) {
   const root = await fs.realpath(projectPath)
   const head = (await git(root, ['rev-parse', 'HEAD']).catch(() => '')).trim() || null
-  const excluded = (rel) => excludes.some((pattern) => path.matchesGlob(rel, pattern) || path.matchesGlob(rel, `${pattern}/**`))
+  const excluded = exclusionTest(excludes)
   const listed = (await git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])).split('\0').filter(Boolean)
   await fs.mkdir(target, { recursive: true })
-  let files = 0, links = 0, bytes = 0
-  const skipped = []
-  let beyondLinks = 0
-  // The index can name paths beyond a link: a repository that tracks copies of a
-  // directory the working tree replaces with a symlink. Exporting the link first
-  // and then its tracked children wrote through the new link into the live link
-  // target, and the chmod below made that target read-only. Only paths whose
-  // parent is a real directory inside the project are exported.
-  const realParents = new Map()
-  const realParent = (rel) => {
-    const dir = path.dirname(rel)
-    if (!realParents.has(dir)) realParents.set(dir, fs.realpath(path.join(root, dir)).then((real) => real === path.join(root, dir), () => false))
-    return realParents.get(dir)
-  }
-  for (const rel of [...new Set(listed)].sort()) {
-    if (excluded(rel)) continue
-    if (!(await realParent(rel))) { beyondLinks++; continue }
-    const source = path.join(root, rel)
-    const stat = await fs.lstat(source).catch(() => null)
-    if (!stat) continue
-    const dest = path.join(target, rel)
-    await fs.mkdir(path.dirname(dest), { recursive: true })
-    if (stat.isSymbolicLink()) { await fs.symlink(await fs.readlink(source), dest); links++ }
-    else if (stat.isFile()) {
-      await fs.copyFile(source, dest, (await import('node:fs')).constants.COPYFILE_FICLONE)
-      await fs.chmod(dest, (stat.mode & 0o100) ? 0o555 : 0o444)
-      files++; bytes += stat.size
-    } else skipped.push({ path: rel, reason: stat.isDirectory() ? 'nested repository' : 'special file' })
-  }
-  return { path: root, head, snapshot: target, files, links, bytes, skipped, beyondLinks, rule: SELECTION_RULE }
+  const paths = [...new Set(listed)].sort().filter(rel => !excluded(rel))
+  return { path: root, head, snapshot: target, ...await exportFiles(root, target, paths), rule: SELECTION_RULE }
 }

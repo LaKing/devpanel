@@ -1,3 +1,4 @@
+import { orderedReads } from './ordered-reads.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -60,15 +61,14 @@ async function checkoutLinks (projectPath, excluded) {
   const root = await fs.realpath(projectPath)
   const tracked = (await readGit(['-C', projectPath, 'ls-files', '--stage', '-z'])).split(NUL).filter((l) => l.startsWith('120000 ')).map((l) => l.slice(l.indexOf('\t') + 1))
   const others = (await readGit(['-C', projectPath, 'ls-files', '--others', '--exclude-standard', '-z'])).split(NUL).filter(Boolean)
-  const out = []
-  for (const rel of [...tracked, ...others]) {
-    if (excluded(rel)) continue
+  const links = await orderedReads([...tracked, ...others], 8, async rel => {
+    if (excluded(rel)) return null
     const full = path.join(root, rel)
-    if (!(await fs.lstat(full).then((s) => s.isSymbolicLink(), () => false))) continue
-    const resolved = await fs.realpath(full).catch(() => null)   // dangling: nothing to read through it
-    if (resolved && !inside(root, resolved)) out.push({ path: rel, resolved })
-  }
-  return out
+    if (!(await fs.lstat(full).then(s => s.isSymbolicLink(), () => false))) return null
+    const resolved = await fs.realpath(full).catch(() => null)
+    return resolved && !inside(root, resolved) ? { path: rel, resolved } : null
+  })
+  return links.filter(Boolean)
 }
 
 /**
@@ -127,11 +127,15 @@ export async function snapshotRepositories (projectPath, policy = {}) {
     if (policy.selection === 1) {
       const { roots: forbidden } = await forbiddenRootsReport()
       const authorize = authorizer({ known: await knownProjectRoots(), grants: policy.materializeGrants ?? [], forbidden, exempt: await homeExemption() })
-      for (const link of links) {
-        const owners = await walkSelection({ linkPath: link.path, resolved: link.resolved, consumerExcludes: leftOut, authorize, onFile: () => {}, onRepository: add })
+      const byLink = await orderedReads(links, 3, link => walkSelection({
+        linkPath: link.path, resolved: link.resolved, consumerExcludes: leftOut, authorize,
+        onFile: () => {}, onRepository: add, recordRules: false
+      }))
+      const seen = new Set()
+      for (const owners of byLink) {
         for (const { owner, path: rel } of owners) {
-          if (owner) await add(owner)
-          else noRepository.push(rel)
+          if (!owner) noRepository.push(rel)
+          else if (!seen.has(owner)) { await add(owner); seen.add(owner) }
         }
       }
     } else {

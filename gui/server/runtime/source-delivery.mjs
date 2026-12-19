@@ -10,7 +10,8 @@ import { systemClock } from './clock.mjs'
 import { compositionPaths, nestedFiles, streamGit } from './working-tree.mjs'
 import { applyToOwners } from './owner-delivery.mjs'
 import { selectionState } from './selection.mjs'
-import { repositoryGitArgs, engineGitEnv } from './engine-git.mjs'
+import { orderedReads } from './ordered-reads.mjs'
+import { repositoryGitArgs, engineGitEnv, readGitIdentity } from './engine-git.mjs'
 import { MERGE_CHECK, conflictMessage, excludeArg, mergeDrifted, mergeRecord, writeMerged } from './source-merge.mjs'
 export { bindSourceOwners } from './owner-delivery.mjs'
 
@@ -30,13 +31,13 @@ const streamedIndexDigest = async (dir) => {
 // Bind only an engine-supplied checkout. No model or delivery response chooses it.
 export async function sourceTarget (projectPath) {
   const dir = await fs.realpath(projectPath)
-  return {
-    path: dir,
-    repository: await fs.realpath((await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim()),
-    head: (await git(dir, ['rev-parse', 'HEAD'])).trim(),
-    branch: (await git(dir, ['symbolic-ref', '-q', 'HEAD']).catch(() => '')).trim(),
-    index: await streamedIndexDigest(dir)
-  }
+  const { commonDir, head } = await readGitIdentity(args => git(dir, args))
+  const [repository, branch, index] = await orderedReads([
+    () => fs.realpath(commonDir),
+    async () => (await git(dir, ['symbolic-ref', '-q', 'HEAD']).catch(() => '')).trim(),
+    () => streamedIndexDigest(dir)
+  ], 3, read => read())
+  return { path: dir, repository, head, branch, index }
 }
 
 export async function destinationFingerprint (workspace, baseline, clock = systemClock, candidatePaths = [], { excludes: walkExcludes = undefined } = {}) {
@@ -87,7 +88,7 @@ export async function destinationFingerprint (workspace, baseline, clock = syste
 }
 
 /** Apply the verified patch; destination/base fingerprints are the recovery oracle. */
-export async function applyToSource ({ workspace, baseline, revision, fingerprint: candidate, receipt, runDir, clock = systemClock, hooks = {} }) {
+export async function applyToSource ({ workspace, baseline, revision, fingerprint: candidate, receipt, runDir, clock = systemClock, hooks = {}, timer = null }) {
   let application = { path: workspace?.source?.path ?? null, revision, verified: false, fingerprint: null, state: 'not-applied', error: null }
   const result = () => ({ ...receipt, application })
   const refuse = (state, error) => { application = { ...application, state, error }; return result() }
@@ -97,13 +98,17 @@ export async function applyToSource ({ workspace, baseline, revision, fingerprin
   const changed = candidate.entries.filter(e => e.status !== 'unchanged').map(e => e.path)
   // The owner rules the snapshot was selected under must still hold; otherwise
   // the destination cannot be compared with what was reviewed (selection v1).
-  const rules = await selectionState({ sourcePath: workspace.source.path, symlinks: workspace.symlinks }).catch(error => ({ error }))
+  const timed = (key, fn) => timer ? timer.measure(key, fn) : fn()
+  const rules = await timed('selectionMs', () => selectionState({ sourcePath: workspace.source.path, symlinks: workspace.symlinks })).catch(error => ({ error }))
   if (rules?.error) return refuse('selection-rules-changed', `The materialized source cannot be read as it was at launch: ${rules.error.message}. ${remedy}`)
   if (rules?.changed.length) return refuse('selection-rules-changed', `The owner ignore rules changed since the snapshot (${rules.changed.slice(0, 3).join('; ')}${rules.changed.length > 3 ? '; …' : ''}). Restore them and retry, or rerun. ${remedy}`)
-  const readDestination = () => destinationFingerprint(workspace, baseline, clock, changed)
+  const readDestination = () => timed('destinationMs', () => destinationFingerprint(workspace, baseline, clock, changed))
+  const lock = repositories => timed('lockMs', () => acquireSourceLocks(repositories, {
+    purpose: 'source-delivery', runId: path.basename(runDir), clock, waitMs: hooks.sourceLockWaitMs
+  }))
   const materialized = workspace.symlinks?.materialized ?? []
   const unsupported = changed.find(p => materialized.some(root => p === root || p.startsWith(root + '/') || root.startsWith(p + '/')))
-  if (unsupported) return applyToOwners({ workspace, baseline, revision, candidate, receipt, runDir, clock, hooks, sourceTarget, readDestination })
+  if (unsupported) return applyToOwners({ workspace, baseline, revision, candidate, receipt, runDir, clock, hooks, sourceTarget, readDestination, lock })
 
   let locks = []
   let cycleTicket = null
@@ -113,7 +118,7 @@ export async function applyToSource ({ workspace, baseline, revision, fingerprin
     if (target.path !== workspace.source.path || target.repository !== workspace.source.repository) return refuse('source-drift', `The destination repository changed. ${remedy}`)
     // The full verification's write gate (cycle-gates.mjs): a write into a repository the cycle snapshots waits for its thaw.
     cycleTicket = hooks.cycleGate ? await hooks.cycleGate([target.repository]) : null
-    locks = await acquireSourceLocks([target.repository], { purpose: 'source-delivery', runId: path.basename(runDir), clock, waitMs: hooks.sourceLockWaitMs })
+    locks = await lock([target.repository])
     if (JSON.stringify(await sourceTarget(target.path)) !== JSON.stringify(target)) return refuse('source-drift', `The source changed while acquiring its lock. ${remedy}`)
     for (const link of workspace.symlinks?.escaping ?? []) {
       if (!materialized.includes(link.path)) continue

@@ -107,17 +107,30 @@ const patchMemo = new Map()
 export const execTar = (args, maxBuffer = 256 * 1024 * 1024) => new Promise((resolve, reject) =>
   execFile('tar', args, { maxBuffer }, (error, stdout) => (error ? reject(error) : resolve(stdout))))
 
+// A cold preview and the end of a cycle may ask for the same packed patch.
+// Share only the same file version while reading it. A failure is never cached.
+const reading = new Map()
+const patchVersion = (file, member, stat) => [file, member, stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join('\0')
+
 /** The patch a run delivered, parsed once per version of the file holding it: its own, or its packed issue's bundle. */
 async function patchEntries (issue, run, ref) {
   const file = issue.packed ? issue.location : path.join(issue.path, 'runs', run.runId, ref)
-  const stat = await fs.stat(file)
-  const key = `${file}\0${run.runId}\0${ref}\0${stat.mtimeMs}\0${stat.size}`
+  const member = issue.packed ? `${issue.id}/runs/${run.runId}/${ref}` : ''
+  const version = async () => patchVersion(file, member, await fs.stat(file, { bigint: true }))
+  const key = await version()
   if (patchMemo.has(key)) return patchMemo.get(key)
-  const text = issue.packed ? await execTar(['-xzOf', file, `${issue.id}/runs/${run.runId}/${ref}`]) : await fs.readFile(file, 'utf8')
-  const entries = parsePatchContent(text)
-  if (patchMemo.size >= 5000) patchMemo.delete(patchMemo.keys().next().value)
-  patchMemo.set(key, entries)
-  return entries
+  if (reading.has(key)) return reading.get(key)
+  const read = async () => {
+    const text = issue.packed ? await execTar(['-xzOf', file, member]) : await fs.readFile(file, 'utf8')
+    if (await version() !== key) throw new Error('delivery changed during read')
+    const entries = parsePatchContent(text)
+    if (patchMemo.size >= 5000) patchMemo.delete(patchMemo.keys().next().value)
+    patchMemo.set(key, entries)
+    return entries
+  }
+  const task = read()
+  reading.set(key, task)
+  try { return await task } finally { reading.delete(key) }
 }
 
 /** A landing's patch: the delivered one when it is the revision landed, else that revision's check artifact. */
@@ -153,14 +166,14 @@ export const contentOf = async (d) => (d.content ??= await deliveredContent(d.is
 export const recordedPaths = (run) => (run.landed && run.delivery?.revision !== run.landed.revision ? null : run.delivery?.changedPaths ?? null)
 
 /** What later deliveries built on this path's state left there, in order: this delivery's own first. */
-export async function chainPosts (d, entry, deliveries, upTo) {
+export async function chainPosts (d, entry, deliveries, upTo, readContent = contentOf) {
   const posts = [entry.post]
   let tip = entry.post
   for (const later of deliveries.slice(deliveries.indexOf(d) + 1)) {
     if (upTo && !before(later, upTo)) break
     // A later delivery whose record shows it left this path alone keeps its patch and bundle closed.
     if (recordedPaths(later.run)?.includes(entry.path) === false) continue
-    const next = (await contentOf(later)).entries?.find((e) => e.path === entry.path)
+    const next = (await readContent(later)).entries?.find((e) => e.path === entry.path)
     if (!next) continue
     if (!sameState(next.pre, tip)) break
     tip = next.post
@@ -170,14 +183,14 @@ export async function chainPosts (d, entry, deliveries, upTo) {
 }
 
 /** A run against one reading of the tree: covered, with what superseded it, or the paths the reading does not explain. */
-export async function compare (d, deliveries, read, upTo) {
+export async function compare (d, deliveries, read, upTo, posts = chainPosts) {
   const superseded = []
   const paths = []
   for (const entry of d.content.entries) {
     const found = await read(entry.path)
     // Its own bytes answer it: only a path that differs asks what later deliveries left.
     if (holds(entry.post, found)) continue
-    if ((await chainPosts(d, entry, deliveries, upTo)).some((post) => holds(post, found))) superseded.push(entry.path)
+    if ((await posts(d, entry, deliveries, upTo)).some((post) => holds(post, found))) superseded.push(entry.path)
     else paths.push(entry.path)
   }
   return { paths, superseded }

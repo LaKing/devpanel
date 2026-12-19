@@ -18,16 +18,30 @@ const hasSetsid = () => new Promise((resolve) => execFile('sh', ['-c', 'command 
 const node = `'${process.execPath}'`
 const detached = (stdio) => `${node} -e "require('child_process').spawn('sleep',['30'],{detached:true,stdio:'${stdio}'}).unref()"`
 
+// Under load the launch itself can outlast an arbitrary cancel delay. Wait for
+// the detached session, with a watchdog so a broken fixture still fails promptly.
+async function cancelOnceDetached (script) {
+  const controller = new AbortController()
+  let output = ''
+  const watchdog = setTimeout(() => controller.abort(), 4000)
+  try {
+    return await runProcess({
+      command: 'sh', args: ['-c', script], signal: controller.signal, reap: true, graceMs: 500,
+      observe: { onOutput (stream, chunk) {
+        if (stream === 'stdout' && (output += chunk).includes('started\n')) controller.abort()
+      } }
+    })
+  } finally { clearTimeout(watchdog) }
+}
+
 export default async function (t) {
   const setsid = await hasSetsid()
 
   t.section('cancelling a reaped command does not wait on a descendant that left the process group')
   if (!setsid) t.skip('a setsid(1) descendant', 'no setsid binary on this host; the portable section below covers it')
   else {
-    const controller = new AbortController()
-    setTimeout(() => controller.abort(), 300)
     const started = Date.now()
-    const result = await runProcess({ command: 'sh', args: ['-c', 'setsid sleep 30 & echo started; sleep 30'], signal: controller.signal, reap: true, graceMs: 500 })
+    const result = await cancelOnceDetached("setsid sh -c 'echo started; exec sleep 30' & sleep 30")
     t.ok('returns promptly instead of waiting for the pipe to close', Date.now() - started < 5000, `${Date.now() - started} ms`)
     t.ok('reports the cancellation', result.cancelled)
     t.eq('finds the escaped descendant', result.leftovers.escaped.length, 1)
@@ -37,10 +51,9 @@ export default async function (t) {
 
   t.section('the same with a child that changes session through node (any POSIX host)')
   {
-    const controller = new AbortController()
-    setTimeout(() => controller.abort(), 1500)
     const started = Date.now()
-    const result = await runProcess({ command: 'sh', args: ['-c', `${detached('ignore')}; echo started; sleep 30`], signal: controller.signal, reap: true, graceMs: 500 })
+    const result = await cancelOnceDetached(`${detached('ignore')} && echo started; sleep 30`)
+    t.eq('the detached spawn completed before cancellation', result.stdout, 'started\n')
     t.ok('returns promptly', Date.now() - started < 8000, `${Date.now() - started} ms`)
     t.ok('reports the cancellation', result.cancelled)
     t.eq('finds the escaped descendant', result.leftovers.escaped.length, 1)

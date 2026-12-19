@@ -2,6 +2,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { hashFiles } from './hash-files.mjs'
+import { orderedReads } from './ordered-reads.mjs'
 import { systemClock } from './clock.mjs'
 
 /*
@@ -61,12 +63,29 @@ const sha256 = (buf) => 'sha256:' + crypto.createHash('sha256').update(buf).dige
 
 async function walk (root, excludes, prefix = '', strict = false, projection = {}, seen = null) {
   const out = []
+  // Read a bounded number of directories at each depth. Leave each subtree
+  // in its parent's sorted position so the original depth-first order survives.
+  let level = [{ prefix, out }]
+  while (level.length) {
+    const below = await orderedReads(level, 8, dir => readDirectory(root, excludes, dir, strict, projection, seen))
+    level = below.flat()
+  }
+  return out.flat(Infinity)
+}
+
+async function readDirectory (root, excludes, { prefix, out }, strict, projection, seen) {
+  const children = []
+  const descend = rel => {
+    const files = []
+    out.push(files)
+    children.push({ prefix: rel, out: files })
+  }
   let entries
   try {
     entries = await fs.readdir(path.join(root, prefix), { withFileTypes: true })
   } catch (error) {
     if (strict) throw error
-    return out
+    return children
   }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     // A `.git` entry below the root is a repository the host would resolve
@@ -81,35 +100,17 @@ async function walk (root, excludes, prefix = '', strict = false, projection = {
     // This traversal is read-only; delivery routes changes to bound Git owners.
     if (entry.isSymbolicLink() && projection.materialize?.some(p => rel === p || rel.startsWith(p + '/'))) {
       const stat = await fs.stat(path.join(root, rel))
-      if (stat.isDirectory()) out.push(...await walk(root, excludes, rel, strict, projection, seen))
+      if (stat.isDirectory()) descend(rel)
       else if (stat.isFile()) out.push({ rel, link: false })
       else throw new Error(`unsupported materialized source entry: ${rel}`)
       continue
     }
     if (entry.isSymbolicLink()) out.push({ rel, link: true })   // never followed: its identity is its target
-    else if (entry.isDirectory()) out.push(...await walk(root, excludes, rel, strict, projection, seen))
+    else if (entry.isDirectory()) descend(rel)
     else if (entry.isFile()) out.push({ rel, link: false })
     else if (strict) throw new Error(`unsupported source entry: ${rel}`)
   }
-  return out
-}
-
-/**
- * A symlink's identity is where it points, not what is there. Following it
- * would fingerprint content outside the candidate — and let a write through
- * the link change something outside while the fingerprint stayed the same.
- */
-async function hashEntry (full, link, rule = FINGERPRINT_RULE) {
-  if (link) return { contentHash: sha256(`link:${await fs.readlink(full)}`), mode: 'link' }
-  const [content, stat] = await Promise.all([fs.readFile(full), fs.stat(full)])
-  // Only the executable bit is recorded: it is all Git carries, and the
-  // delivered patch is Git's. Recording the other permission bits made a
-  // candidate unrebuildable whenever a file was not 0644/0755 (a materialized
-  // 0600 copy checks out as 0644), so delivery blocked as unverifiable.
-  const mode = rule === LEGACY_FINGERPRINT_RULE
-    ? (stat.mode & 0o777).toString(8).padStart(6, '0')
-    : (stat.mode & 0o100) ? '000755' : '000644'
-  return { contentHash: sha256(content), mode }
+  return children
 }
 
 /**
@@ -156,7 +157,7 @@ export async function fingerprint (dir, {
    */
   reuse = null,
   record = null,
-  concurrency = 1
+  concurrency = 8
 } = {}) {
   if (![FINGERPRINT_RULE, LEGACY_FINGERPRINT_RULE].includes(rule)) throw new Error(`unknown fingerprint rule: ${rule}`)
   // Recorded modes that cannot be read are not "no modes": a fingerprint taken
@@ -169,15 +170,9 @@ export async function fingerprint (dir, {
   // Tracked paths under exclusions (a committed node_modules can be tens of
   // thousands): stat them in parallel, keep their order.
   const extra = includePaths.filter((rel) => !found.has(rel))
-  const stats = new Array(extra.length)
-  let cursor = 0
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(32, extra.length)) }, async () => {
-    for (let i = cursor++; i < extra.length; i = cursor++) {
-      stats[i] = await fs.lstat(path.join(dir, extra[i])).catch((error) => {
-        if (error.code === 'ENOENT') return null
-        throw error
-      })
-    }
+  const stats = await orderedReads(extra, 32, rel => fs.lstat(path.join(dir, rel)).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
   }))
   for (const [i, rel] of extra.entries()) {
     const stat = stats[i]
@@ -187,24 +182,7 @@ export async function fingerprint (dir, {
   }
   const entries = []
 
-  const hashed = new Array(present.length)
-  let next = 0
-  const worker = async () => {
-    for (let i = next++; i < present.length; i = next++) {
-      const { rel, link } = present[i]
-      const full = path.join(dir, rel)
-      if (link || (!reuse && !record)) { hashed[i] = await hashEntry(full, link, rule); continue }
-      const stat = await fs.lstat(full)
-      const key = { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, perm: stat.mode & 0o7777 }
-      const seen = reuse?.entries?.get(rel)
-      const same = seen && seen.rule === rule && seen.ino === key.ino && seen.size === key.size && seen.mtimeMs === key.mtimeMs &&
-        seen.ctimeMs === key.ctimeMs && seen.perm === key.perm && Math.max(key.mtimeMs, key.ctimeMs) < reuse.cutoffMs
-      hashed[i] = same ? { contentHash: seen.contentHash, mode: seen.mode } : await hashEntry(full, false, rule)
-      record?.set(rel, { ...key, rule, contentHash: hashed[i].contentHash, mode: hashed[i].mode })
-    }
-  }
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, present.length)) }, worker))
-
+  const hashed = await hashFiles(dir, present, { rule, reuse, record, concurrency })
   for (const [i, { rel }] of present.entries()) {
     const { contentHash, mode } = hashed[i]
     const was = baseline.get(rel)
@@ -264,12 +242,14 @@ export function treeIdentity (entries) {
  * baseline. The map carries a `modes` map beside it (path -> mode under the
  * current rule), so a change to nothing but the executable bit still counts.
  */
-export async function baselineOf (dir, { excludes = DEFAULT_EXCLUDES, projection = {} } = {}) {
+export async function baselineOf (dir, { excludes = DEFAULT_EXCLUDES, projection = {}, concurrency = 8 } = {}) {
   const map = new Map()
   map.modes = new Map()
   // Nothing on disk before the first turn is a stub: it is what the turn received.
-  for (const { rel, link } of await walk(dir, excludes, '', false, { ...projection, stubs: undefined })) {
-    const { contentHash, mode } = await hashEntry(path.join(dir, rel), link)
+  const files = await walk(dir, excludes, '', false, { ...projection, stubs: undefined })
+  const hashes = await hashFiles(dir, files, { rule: FINGERPRINT_RULE, concurrency })
+  for (const [i, { rel }] of files.entries()) {
+    const { contentHash, mode } = hashes[i]
     map.set(rel, contentHash)
     map.modes.set(rel, mode)
   }

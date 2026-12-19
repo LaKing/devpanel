@@ -47,14 +47,19 @@ export async function readOperationFiles (issue) {
 }
 
 /** The project as this reading needs it: deliveries in order, staging releases, deployments, what is live. */
-export async function projectState ({ project, projectPath = null, lists = null, listIssues, listHomes = null, readRuns = runsOf, readPackedRuns = packedRunsOf, readOperations = readOperationFiles }) {
+export async function projectState ({ project, projectPath = null, lists = null, listIssues, listHomes = null, readRuns = runsOf, readPackedRuns = packedRunsOf, readOperations = readOperationFiles }, signal) {
+  signal?.throwIfAborted()
   const [open, archived] = lists ? [lists.open, lists.archived] : await Promise.all([listIssues(project), listIssues(project, { archived: true })])
+  signal?.throwIfAborted()
   // The full verification releases to staging from its run homes: what those carried is covered too.
   const homes = await (listHomes ?? (await import('../issues.js')).listRunHomes)(project).catch(() => [])
+  signal?.throwIfAborted()
   const checkouts = projectPath ? [projectPath, await fs.realpath(projectPath).catch(() => projectPath)] : []
   const state = { project, projectPath, deliveries: [], history: 0, stagings: [], deployments: [], liveRuns: [] }
   for (const issue of [...open, ...archived, ...homes]) {
+    signal?.throwIfAborted()
     const history = issue.packed ? await readPackedRuns(issue.project ?? project, issue.id) : await readRuns(issue.path)
+    signal?.throwIfAborted()
     for (const run of history) {
       if (LIVE.includes(run.status)) state.liveRuns.push({ issueId: issue.id, runId: run.runId, status: run.status })
       const delivered = deliveredRun(run, { checkouts })

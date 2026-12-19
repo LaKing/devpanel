@@ -20,6 +20,7 @@ export function deliveryRecord ({ action, current, after, receipt, reconstructio
     patchHash: receipt?.patchHash ?? null,
     reconstruction,
     ...(action === 'apply-to-source' ? { application: receipt?.application ?? null } : {}),
+    ...(action === 'apply-to-source' && receipt?.sourceTiming ? { sourceTiming: receipt.sourceTiming } : {}),
     // A three-way merge with edits in the source (source-merge.mjs): what merged, what conflicted, the merged tree.
     ...(receipt?.application?.merged ? { merged: receipt.application.merged.map(({ path: p, hunks, identical, applied }) => ({ path: p, hunks, ...(identical ? { identical } : {}), ...(applied === false ? { applied } : {}) })) } : {}),
     ...(receipt?.application?.conflicts ? { conflicts: receipt.application.conflicts } : {}),

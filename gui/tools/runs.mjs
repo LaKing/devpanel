@@ -16,9 +16,9 @@
  * all, else 0, whatever could not be read.
  */
 import { ISSUES_DIR } from '../server/issues.js'
-import { exportRuns, isProjectId, validTimestamp } from '../server/run-export.mjs'
+import { exportRuns, isProjectId, MAX_EXPORT_JOBS, validTimestamp } from '../server/run-export.mjs'
 
-const USAGE = 'usage: npm run --silent runs -- --project <id> [--from <utc>] [--to <utc>]'
+const USAGE = `usage: npm run --silent runs -- --project <id> [--from <utc>] [--to <utc>] [--jobs <1..${MAX_EXPORT_JOBS}>]`
 const DAY = 86_400_000
 const refuse = (message) => { console.error(message); console.error(USAGE); process.exit(2) }
 
@@ -26,7 +26,7 @@ const args = process.argv.slice(2)
 const given = {}
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--help') { console.error(USAGE); process.exit(0) }
-  if (!['--project', '--from', '--to'].includes(args[i])) refuse(`unknown argument: ${args[i]}`)
+  if (!['--project', '--from', '--to', '--jobs'].includes(args[i])) refuse(`unknown argument: ${args[i]}`)
   const name = args[i].slice(2)
   if (!args[i + 1] || args[i + 1].startsWith('--')) refuse(`${args[i]} needs a value`)
   if (name in given) refuse(`${args[i]} given twice`)
@@ -35,6 +35,8 @@ for (let i = 0; i < args.length; i++) {
 }
 if (!given.project) refuse('--project is required')
 if (!isProjectId(given.project)) refuse(`not a project id: ${given.project}`)
+const jobs = given.jobs === undefined ? undefined : Number(given.jobs)
+if (jobs !== undefined && (!/^\d+$/.test(given.jobs) || jobs < 1 || jobs > MAX_EXPORT_JOBS)) refuse(`--jobs needs 1..${MAX_EXPORT_JOBS}`)
 
 const instant = (name, endOfDay) => {
   const value = given[name]
@@ -56,7 +58,7 @@ if (from != null && to != null && from > to) refuse('--from is after --to')
 
 let result
 try {
-  result = await exportRuns({ issuesDir: ISSUES_DIR, project: given.project, from, to })
+  result = await exportRuns({ issuesDir: ISSUES_DIR, project: given.project, from, to, jobs })
 } catch (error) {
   // Never an abort: what went wrong is a line like any other input that did not read.
   console.log(JSON.stringify({ unreadable: ISSUES_DIR, error: String(error?.message ?? error) }))

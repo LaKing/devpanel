@@ -6,6 +6,7 @@ import YAML from 'yaml'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import { DEFAULT_CONFIG_ROOT } from '../host-config.mjs'
+import { orderedReads } from '../../runtime/ordered-reads.mjs'
 
 export const CONFIG_ROOT = DEFAULT_CONFIG_ROOT
 
@@ -75,16 +76,12 @@ export function deepFreeze (value) {
 
 // --- schema plumbing -------------------------------------------------------
 
-// Keyed by root AND by the contents of that root's schemas: two roots must never
-// share a compiled validator, and editing a schema in place must not be masked by
-// a stale cache entry.
+// Always read this root's schemas. Only byte-identical sets share a validator.
 const validators = new Map()
 
 export async function getValidator (root = CONFIG_ROOT) {
-  const sources = []
-  for (const name of SCHEMA_NAMES) {
-    sources.push(await fs.readFile(path.join(root, 'schemas', `${name}.schema.json`), 'utf8'))
-  }
+  const sources = await orderedReads(SCHEMA_NAMES, 8, name =>
+    fs.readFile(path.join(root, 'schemas', `${name}.schema.json`), 'utf8'))
   // The schemas' bytes decide, not where they were read: a compile costs far more than this read.
   const key = sha256(sources.join('\u0000'))
 
@@ -92,6 +89,7 @@ export async function getValidator (root = CONFIG_ROOT) {
     const ajv = new Ajv2020({ allErrors: true, strict: false })
     addFormats(ajv)
     for (const source of sources) ajv.addSchema(JSON.parse(source))
+    if (validators.size >= 8) validators.delete(validators.keys().next().value)
     validators.set(key, ajv)
   }
   return validators.get(key)
@@ -99,15 +97,28 @@ export async function getValidator (root = CONFIG_ROOT) {
 
 export const schemaId = (name) => `https://devpanel/schemas/${name}.schema.json`
 
-// Parsing is most of a load (seven tenths, measured) and the same bytes parse to the same data, so one parse is kept
-// per file and reused while the file's hash is the same. Every read gets its own copy: callers extend what they read.
+// Parse identical bytes only once, including fresh worktrees. Never cache the
+// file lookup. Return a deep copy so callers can safely extend what they read.
 const parsed = new Map()
+const maxBytes = 4 * 1024 * 1024
+let retainedBytes = 0
 
 export async function readYaml (file) {
   const text = await fs.readFile(file, 'utf8')
   const hash = sha256(text)
-  let known = parsed.get(file)
-  if (known?.hash !== hash) parsed.set(file, known = { hash, data: YAML.parse(text) })
+  let known = parsed.get(hash)
+  if (known) parsed.delete(hash)
+  else {
+    known = { bytes: Buffer.byteLength(text), data: YAML.parse(text) }
+    if (known.bytes > maxBytes) return { data: structuredClone(known.data), hash }
+    while (parsed.size >= 512 || retainedBytes + known.bytes > maxBytes) {
+      const oldest = parsed.keys().next().value
+      retainedBytes -= parsed.get(oldest).bytes
+      parsed.delete(oldest)
+    }
+    retainedBytes += known.bytes
+  }
+  parsed.set(hash, known)
   return { data: structuredClone(known.data), hash }
 }
 

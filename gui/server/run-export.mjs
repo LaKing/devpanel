@@ -1,10 +1,14 @@
 import fs from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 
 import { isIssueId } from './issues.js'
-import { runMetrics, checkIntervals } from './runtime/run-metrics.mjs'
+import { runMetrics, checkIntervals, emptyCheckBreakdown } from './runtime/run-metrics.mjs'
 import { runCost } from './runtime/run-cost.mjs'
+import { orderedReads } from './runtime/ordered-reads.mjs'
+import { commandTimingProblem, commandTotals } from './runtime/check-timings.mjs'
+import { sourceTimingOf } from './runtime/source-timing.mjs'
 
 /*
  * One row per run of a project, for cohort analysis (tools/runs.mjs).
@@ -24,6 +28,7 @@ import { runCost } from './runtime/run-cost.mjs'
  */
 
 const TERMINAL = ['completed', 'blocked', 'failed', 'cancelled']
+export const MAX_EXPORT_JOBS = 8
 
 /** A project id is one path component (project-actions.mjs's rule, plus backslash and NUL). */
 export const isProjectId = (p) => typeof p === 'string' && p.length > 0 && !p.includes('/') && !p.includes('\\') &&
@@ -66,7 +71,7 @@ function checkEvidenceProblem (record) {
   // checkIntervals drops a baseline whose `reused` is truthy: only a reuse record (an object) or false/null may say so.
   const baseline = (b) => timed(b) ?? (!(b.reused === undefined || b.reused === null || b.reused === false || plain(b.reused)) ? 'reused is neither false nor a reuse record' : null)
   const lists = [['checkResults', timed], ['priorCheckResults', timed], ['baselineChecks', baseline], ['diagnosticDrives', timed],
-    ['driveSlotWaits', waited], ['moduleLockWaits', waited], ['checkHistory', () => null]]
+    ['driveSlotWaits', waited], ['cycleWaits', waited], ['moduleLockWaits', waited], ['checkHistory', () => null]]
   for (const [key, check] of lists) {
     const list = record[key]
     if (!absentOr(list, Array.isArray)) return `${key} is not an array`
@@ -79,7 +84,8 @@ function checkEvidenceProblem (record) {
         if (!absentOr(nested[1], Array.isArray)) return `${key}[${i}].${nested[0]} is not an array`
         for (const [j, sub] of (nested[1] ?? []).entries()) {
           if (!plain(sub)) return `${key}[${i}].${nested[0]}[${j}] is not an object`
-          const subProblem = timed(sub)
+          if (key === 'checkHistory' && sub.commands !== undefined && !absentOr(item.tier, isString)) return `${key}[${i}].tier is not a string`
+          const subProblem = timed(sub) ?? (key === 'checkHistory' && commandTimingProblem(sub.commands))
           if (subProblem) return `${key}[${i}].${nested[0]}[${j}].${subProblem}`
         }
       }
@@ -134,8 +140,9 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  * @returns { missing: true } when the project has neither an issue directory nor an archive,
  *          else { missing: false, lines } (unreadable and skipped lines, rows by run id, totals last)
  */
-export async function exportRuns ({ issuesDir, project, from = null, to = null, now = Date.now() }) {
+export async function exportRuns ({ issuesDir, project, from = null, to = null, now = Date.now(), jobs = Math.min(4, availableParallelism()) }) {
   if (!isProjectId(project)) throw Object.assign(new Error(`not a project id: ${JSON.stringify(project)}`), { code: 'BAD_PROJECT' })
+  if (!Number.isInteger(jobs) || jobs < 1 || jobs > MAX_EXPORT_JOBS) throw new RangeError(`jobs must be 1..${MAX_EXPORT_JOBS}`)
   const projDir = path.join(issuesDir, project)
   const archDir = path.join(issuesDir, '.archive', project)
   const exists = (p) => fs.lstat(p).then(() => true, (e) => e.code !== 'ENOENT')
@@ -167,7 +174,7 @@ export async function exportRuns ({ issuesDir, project, from = null, to = null, 
 
   const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'))
 
-  async function configHashOf (record, runDir) {
+  async function configHashOf (record, runDir, report) {
     if (typeof record.playbook?.configHash === 'string') return record.playbook.configHash
     const file = path.join(runDir, 'resolved-playbook.json')
     let snapshot
@@ -178,7 +185,7 @@ export async function exportRuns ({ issuesDir, project, from = null, to = null, 
   }
 
   /** The runs of an issue folder, or null when there is no folder. Entries with record null are unreadable. */
-  async function readFolder (id) {
+  async function readFolder (id, report) {
     const issueDir = path.join(projDir, id)
     const runsDir = path.join(issueDir, 'runs')
     let names
@@ -197,12 +204,12 @@ export async function exportRuns ({ issuesDir, project, from = null, to = null, 
       try { record = await readJson(file) } catch (e) { report(file, e); entries.push({ runId: name, record: null, where: file }); continue }
       const problem = recordProblem(record, now)
       if (problem) { report(file, problem); entries.push({ runId: knownId(record) ?? name, record: null, where: file }); continue }
-      entries.push({ runId: knownId(record) ?? name, record, where: file, configHash: await configHashOf(record, path.join(runsDir, name)) })
+      entries.push({ runId: knownId(record) ?? name, record, where: file, configHash: await configHashOf(record, path.join(runsDir, name), report) })
     }
     return entries
   }
 
-  async function readSidecar (file) {
+  async function readSidecar (file, report) {
     let data
     try { data = await readJson(file) } catch (e) {
       if (e.code === 'ENOENT') return { state: 'absent' }
@@ -214,7 +221,7 @@ export async function exportRuns ({ issuesDir, project, from = null, to = null, 
   }
 
   /** The runs of a packed issue, or null when it has neither sidecar nor bundle. */
-  async function readPacked (id, sidecar) {
+  async function readPacked (id, sidecar, report) {
     const runsFile = path.join(archDir, `${id}.runs.json`)
     const bundle = path.join(archDir, `${id}.tar.gz`)
     const hasBundle = await exists(bundle)
@@ -252,13 +259,22 @@ export async function exportRuns ({ issuesDir, project, from = null, to = null, 
 
   const locations = []
   const skipped = []
-  for (const id of [...ids].sort(byCodeUnit)) {
+  // Listing compressed bundles dominates a large archive. Parallelize between
+  // issues only. Within each one keep the move-safe sidecar/folder order, and
+  // replay diagnostics in discovery order even if tar finishes out of order.
+  const readings = await orderedReads([...ids].sort(byCodeUnit), jobs, async id => {
+    const problems = []
+    const note = (where, error) => problems.push([where, errorText(error)])
     // A directory that did not list is already one line; nothing under it is read again.
     const sidecarFile = path.join(archDir, `${id}.runs.json`)
-    let sidecar = archiveReadable ? await readSidecar(sidecarFile) : { state: 'absent' }
-    const folder = foldersReadable ? await readFolder(id) : null
-    if (archiveReadable && sidecar.state === 'absent') sidecar = await readSidecar(sidecarFile)
-    let packed = archiveReadable ? await readPacked(id, sidecar) : null
+    let sidecar = archiveReadable ? await readSidecar(sidecarFile, note) : { state: 'absent' }
+    const folder = foldersReadable ? await readFolder(id, note) : null
+    if (archiveReadable && sidecar.state === 'absent') sidecar = await readSidecar(sidecarFile, note)
+    const packed = archiveReadable ? await readPacked(id, sidecar, note) : null
+    return { id, folder, packed, problems }
+  })
+  for (const { id, folder, packed, problems } of readings) {
+    for (const [where, error] of problems) report(where, error)
     if (folder) locations.push({ issue: id, packed: false, entries: folder })
     if (packed) {
       // The folder copy wins; a packed copy of the same run (an archive move in progress) is named, not counted.
@@ -323,6 +339,8 @@ function row (loc, { runId, record, configHash }, next, now) {
   const m = runMetrics(record, { now })
   const used = record.budgets?.used ?? {}
   const intervals = checkIntervals(record).length
+  const commands = commandTotals()
+  commands.history(record.checkHistory)
   return {
     issue: loc.issue,
     packed: loc.packed,
@@ -336,7 +354,10 @@ function row (loc, { runId, record, configHash }, next, now) {
     agentMs: m.time.agentMs,
     operatorWaitMs: m.time.operatorWaitMs,
     checksMs: m.time.checksMs,
-    checks: { coverage: intervals > 0 ? 'recorded' : 'none', intervals },
+    checksAloneMs: m.time.checksAloneMs,
+    checkBreakdown: m.time.checkBreakdown,
+    sourceTiming: sourceTimingOf(record),
+    checks: { coverage: intervals > 0 ? 'recorded' : 'none', intervals, commands: commands.report() },
     turns: m.turns,
     // usd is reported money only; estimatedUsd is roster-priced; pricing is runtime/run-cost.mjs's.
     cost: (({ reportedUsd, estimatedUsd, unknownSteps, estimatedSteps, pricing }) => ({ usd: reportedUsd, estimatedUsd, unpricedSteps: unknownSteps, estimatedSteps, pricing }))(runCost(used)),
@@ -349,6 +370,9 @@ function row (loc, { runId, record, configHash }, next, now) {
 /** Counted as the overview's absorb counts: every row by status, time and cost over terminal rows. */
 function totalsOf (rows, { unreadable, skipped, now, project, from, to, issuesDir }) {
   const t = { rows: rows.length, byStatus: {}, terminal: 0, agentMs: 0, operatorWaitMs: 0, checksMs: 0, cost: { usd: 0, estimatedUsd: 0, tokens: 0, priced: 0, partial: 0, unpriced: 0, unpricedSteps: 0, estimatedSteps: 0 } }
+  t.checksAloneMs = 0
+  t.checkBreakdown = emptyCheckBreakdown()
+  const commands = commandTotals()
   for (const r of rows) {
     if (r.status != null) t.byStatus[r.status] = (t.byStatus[r.status] ?? 0) + 1
     if (!TERMINAL.includes(r.status)) continue
@@ -356,6 +380,9 @@ function totalsOf (rows, { unreadable, skipped, now, project, from, to, issuesDi
     t.agentMs += r.agentMs
     t.operatorWaitMs += r.operatorWaitMs
     t.checksMs += r.checksMs
+    t.checksAloneMs += r.checksAloneMs
+    commands.absorb(r.checks.commands)
+    for (const key of Object.keys(t.checkBreakdown)) t.checkBreakdown[key] += r.checkBreakdown[key]
     t.cost.usd += r.cost.usd ?? 0
     t.cost.estimatedUsd += r.cost.estimatedUsd
     t.cost.unpricedSteps += r.cost.unpricedSteps
@@ -367,6 +394,7 @@ function totalsOf (rows, { unreadable, skipped, now, project, from, to, issuesDi
   t.cost.estimatedUsd = Math.round(t.cost.estimatedUsd * 10000) / 10000
   return {
     ...t,
+    checkCommands: commands.report(),
     unreadable,
     skipped,
     generatedAt: new Date(now).toISOString(),

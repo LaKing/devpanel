@@ -8,6 +8,7 @@ import { systemClock } from '../clock.mjs'
 import { fingerprint, workspaceProjection } from '../fingerprint.mjs'
 import { worktreeGitArgs, repositoryGitArgs, engineGitEnv } from '../engine-git.mjs'
 import { applyToSource } from '../source-delivery.mjs'
+import { sourceTimer } from '../source-timing.mjs'
 import { publishCandidate } from '../publication.mjs'
 import { run, BIG, runEpoch } from './basics.mjs'
 
@@ -38,13 +39,18 @@ export const worktreeDiffDelivery = {
   // a repository; it resolves a ticket, released once the write is done.
   async deliver ({ action, revision, fingerprint: fp = null, baseCommit, baseline = new Map(), workspacePath, workspace, runDir, clock = systemClock, label = null, gitDir = workspace?.gitDir ?? null, hooks = {} }) {
     if (action === 'apply-to-source') {
-      fp ??= await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: workspaceProjection(workspace) })
+      const timer = sourceTimer(clock)
+      const cycleGate = hooks.cycleGate && (repos => timer.measure('gateMs', () => hooks.cycleGate(repos)))
       // The applied change is also a verified commit on devpanel/<issue>/<run>
       // in the repository that owns the worktree: what lands in the checkout
       // is never only a working-tree state. The checkout's HEAD and index are
       // still untouched; the operator commits or merges as they see fit.
-      const receipt = await commitDelivery({ revision, fingerprint: fp, baseCommit, baseline, workspacePath, runDir, clock, label, gitDir, workspace, cycleGate: hooks.cycleGate })
-      return applyToSource({ workspace, baseline, revision, fingerprint: fp, receipt, runDir, clock, hooks: hooks.cycleGate ? { cycleGate: hooks.cycleGate } : {} })
+      const receipt = await timer.measure('artifactMs', async () => {
+        fp ??= await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: workspaceProjection(workspace) })
+        return commitDelivery({ revision, fingerprint: fp, baseCommit, baseline, workspacePath, runDir, clock, label, gitDir, workspace, cycleGate })
+      })
+      const result = await applyToSource({ workspace, baseline, revision, fingerprint: fp, receipt, runDir, clock, hooks: { cycleGate }, timer })
+      return { ...result, sourceTiming: timer.finish() }
     }
     if (action === 'commit') {
       const receipt = await commitDelivery({ revision, fingerprint: fp, baseCommit, baseline, workspacePath, runDir, clock, label, gitDir, workspace, cycleGate: hooks.cycleGate })

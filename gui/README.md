@@ -747,6 +747,42 @@ Two things it deliberately does:
 
 ## Timing
 
+For a read-only export, run
+`npm run --silent runs -- --project <id> --from <utc> --to <utc>`.
+The export lists every archive to detect missing records, even for a short
+time window. It reads up to four issues at once by default, limited by the
+available processors. Set `--jobs 1` for serial reads or use up to eight jobs.
+Within each issue it reads the sidecar and folder in the same order during a
+pack or restore. Diagnostics and rows keep their original order.
+
+The export and the run detail split `checksAloneMs` into `checkBreakdown`.
+This is the time recorded for checks outside agent turns, operator waits and
+stops. An instant under several waits counts once, in this order. A full
+verification can hold a write (`verificationWriteMs`) or a drive
+(`verificationDriveMs`). Other delays include module ownership (`moduleLockMs`)
+and host capacity (`otherSlotMs`). `remainingMs` covers the rest, including
+checks without separate wait records. Concurrent work can continue during a
+wait, so the numbers measure contention and do not predict the saving from
+lifting any one gate. Totals cover terminal runs only.
+
+For candidate checks with saved attempts, `checks.commands` groups measured
+work by tier and command id. It includes earlier revisions and retries.
+Reusing a smoke result in the full drive adds no new execution. The
+`recorded` and `unrecorded` counts distinguish attempts that saved commands
+from older attempts with only a drive duration. Each group has `count`,
+`measured`, `durationMs`, `failed` and `timedOut`. Only measured samples add
+to duration. `totals.checkCommands` adds these groups over terminal runs.
+
+The `sourceTiming` field measures the last recorded `apply-to-source` delivery
+from the start of artifact preparation through lock release. Its disjoint
+durations cover publication and reconstruction (`artifactMs`), initial selection,
+verification gates, source lock acquisition, destination checks and remaining
+application work. `destinationReads` counts those checks. Gate waits also appear
+in the run's check intervals, so do not add this breakdown to the run totals.
+Older records and deliveries without a complete measurement show `null`.
+Concurrent work can overlap, so use the time breakdown for elapsed time.
+Baseline and diagnostic drives do not enter these command groups.
+
 Every turn is measured automatically, from the moment it is asked to the moment
 the answer arrives. Each step records `startedAt`, `endedAt` and `durationMs`;
 the run carries `timing: { agentMs, abandonedMs, unknownSteps }`.

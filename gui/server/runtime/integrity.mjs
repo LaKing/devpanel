@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fingerprint, workspaceProjection } from './fingerprint.mjs'
-import { worktreeGitArgs, engineGitEnv } from './engine-git.mjs'
+import { worktreeGitArgs, engineGitEnv, readGitIdentity } from './engine-git.mjs'
 import { GIT_OUTPUT_LIMIT, gitRead } from './working-tree.mjs'
 
 const hash = (value) => 'sha256:' + crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -35,16 +35,20 @@ export async function captureIntegrity (workspace, { clock, trackedPaths = [] } 
     // entry in the worktree is seat-writable and is never followed here; what it
     // now says is recorded as `entry` and compared instead (engine-git.mjs).
     const recorded = workspace.gitDir ?? null
-    const gitDir = recorded ?? (await git(workspace.path, ['rev-parse', '--absolute-git-dir'])).trim()
+    const identity = await readGitIdentity(args => git(workspace.path, args, recorded))
+    const gitDir = recorded ?? identity.gitDir
     const entry = recorded ? (marker.isFile() ? await fs.readFile(path.join(workspace.path, '.git'), 'utf8') : `not a file (${marker.isDirectory() ? 'directory' : marker.isSymbolicLink() ? 'link' : 'other'})`) : undefined
-    // `<mode> <object> <stage>\t<path>` per entry. A gitlink (mode 160000, a
+    // Read paths, gitlinks and flags from the same NUL-delimited index view.
+    // `<tag> <mode> <object> <stage>\t<path>` per entry. A gitlink (mode 160000, a
     // submodule pointer) has no content in this repository: git materialises
     // it as an empty directory, or a nested checkout when initialised. Its
     // identity is the commit it points to, so it is recorded as such rather
     // than required to exist as a file.
-    const staged = (await git(workspace.path, ['ls-files', '--stage', '-z'], recorded)).split('\0').filter(Boolean).map((line) => {
+    const index = await git(workspace.path, ['ls-files', '--stage', '-v', '-z'], recorded)
+    const staged = index.split('\0').filter(Boolean).map((line) => {
       const tab = line.indexOf('\t')
-      const [mode, object] = line.slice(0, tab).split(' ')
+      const [tag, mode, object] = line.slice(0, tab).split(' ')
+      if (tab < 0 || tag.length !== 1 || !mode || !object) throw new Error('incomplete Git index entry')
       return { mode, object, path: line.slice(tab + 1) }
     })
     const gitlinkPaths = new Set(staged.filter((e) => e.mode === '160000').map((e) => e.path))
@@ -52,11 +56,11 @@ export async function captureIntegrity (workspace, { clock, trackedPaths = [] } 
     gitlinks.push(...staged.filter((e) => gitlinkPaths.has(e.path)).map((e) => ({ path: e.path, mode: 'gitlink', contentHash: hash(`gitlink:${e.object}`) })))
     repository = {
       gitDir,
-      commonDir: (await git(workspace.path, ['rev-parse', '--path-format=absolute', '--git-common-dir'], recorded)).trim(),
-      head: (await git(workspace.path, ['rev-parse', '--verify', 'HEAD'], recorded)).trim(),
+      commonDir: identity.commonDir,
+      head: identity.head,
       headRef: await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8'),
       // Logical entries/flags, not stat-cache bytes changed by a read-only git status.
-      index: await git(workspace.path, ['ls-files', '--stage', '-v', '-z'], recorded),
+      index,
       ...(entry !== undefined ? { entry } : {})
     }
   }

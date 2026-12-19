@@ -67,6 +67,33 @@ export function driveSlotWaitMs (run, { open = [], now = null } = {}) {
   return unionMs([...closed, ...open.map((w) => interval(w.from, now))])
 }
 
+export function emptyCheckBreakdown () {
+  return { verificationWriteMs: 0, verificationDriveMs: 0, moduleLockMs: 0, otherSlotMs: 0, remainingMs: 0 }
+}
+
+// Partition the time the run spent on checks alone. A drive waiting for a
+// cycle has two records (cycleWaits and driveSlotWaits) and may overlap a
+// second drive. Count each instant once, in the order below. This measures
+// observed contention, not the saving achievable by removing one lock.
+function checkBreakdown (run, total, excluded, until) {
+  const slots = run.driveSlotWaits ?? []
+  const charged = [...excluded]
+  const times = emptyCheckBreakdown()
+  times.remainingMs = total
+  function charge (key, rows) {
+    const spans = rows.map(w => interval(ms(w.from), ms(w.to))).filter(Boolean).map(until).filter(Boolean)
+    if (!spans.length) return
+    times[key] = unionMs(spans) - overlapMs(spans, charged)
+    times.remainingMs -= times[key]
+    charged.push(...spans)
+  }
+  charge('verificationWriteMs', (run.cycleWaits ?? []).filter(w => w.kind === 'write'))
+  charge('verificationDriveMs', slots.filter(w => w.reason === 'full-verification'))
+  charge('moduleLockMs', run.moduleLockWaits ?? [])
+  charge('otherSlotMs', slots.filter(w => w.reason !== 'full-verification'))
+  return times
+}
+
 /**
  * Time, five ways that add up to the elapsed time:
  *  - agentMs        turns of every non-operator seat, asked → answered, as a union: concurrent
@@ -92,7 +119,7 @@ export function driveSlotWaitMs (run, { open = [], now = null } = {}) {
  * only to the engine driving it) and a stop at `checksUntil`, past which a
  * check that was settling is the stop's time.
  */
-export function timeSplit (run, now, { liveCheckSince = null, checksUntil = null } = {}) {
+export function timeSplit (run, now, { liveCheckSince = null, checksUntil = null, breakdown = false } = {}) {
   const started = ms(run.startedAt)
   const ended = ms(run.endedAt) ?? now
   const elapsedMs = started != null && ended >= started ? ended - started : null
@@ -166,7 +193,8 @@ export function timeSplit (run, now, { liveCheckSince = null, checksUntil = null
   // Input-limit retries and check refreshes are recorded as totals, each with its span beside it.
   const retryStops = (run.failures ?? []).map((f) => interval(ms(f.retryStop?.from), ms(f.retryStop?.to)))
   const refreshStops = [run.checkRefresh, ...(run.checkRefreshHistory ?? [])].map((r) => interval(ms(r?.stop?.from), ms(r?.stop?.to)))
-  const checksAloneMs = checksMs - overlapMs(checks, [...seatTurns, ...waits, ...suspensions, ...retryStops, ...refreshStops].filter(Boolean))
+  const excluded = [...seatTurns, ...waits, ...suspensions, ...retryStops, ...refreshStops].filter(Boolean)
+  const checksAloneMs = checksMs - overlapMs(checks, excluded)
   // What the totals excuse that no interval places (an older record): a check
   // may lie inside it, and only the wall clock's reading has to care.
   const placedStops = [...completedWaits, ...resumes.map((r) => interval(ms(r.at) - r.suspendedMs, ms(r.at))), ...retryStops, ...refreshStops].filter(Boolean)
@@ -174,6 +202,7 @@ export function timeSplit (run, now, { liveCheckSince = null, checksUntil = null
   const remainder = elapsedMs == null ? null : elapsedMs - agentMs - operatorWaitMs - suspendedMs - checksAloneMs
   return {
     elapsedMs, agentMs, seatMs, operatorWaitMs, suspendedMs, checksMs, waitingForChecksMs, checksAloneMs, unplacedStopsMs, driveSlotWaitMs: driveSlotWaitMs(run),
+    ...(breakdown ? { checkBreakdown: checkBreakdown(run, checksAloneMs, excluded, until) } : {}),
     otherMs: remainder == null ? null : Math.max(0, remainder),
     // A negative remainder means the parts exceed the whole: the record is
     // inconsistent and the split must not be trusted for this run.

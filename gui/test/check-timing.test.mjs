@@ -290,6 +290,9 @@ export default async function (t) {
     t.eq('the run completes', engine.run.status, 'completed', `${engine.run.blockedReason}`)
     t.eq('the failure cost one more round', engine.run.revisions.length, 2)
     t.eq('first revision: failed, retried, failed', engine.run.checkHistory?.[0]?.result, 'failed')
+    const commands = engine.run.checkHistory.flatMap(h => h.runs.flatMap(a => a.commands))
+    t.eq('measure the retry and the replaced revision once each', commands.map(c => c.passed), [false, false, true])
+    t.ok('all attempts keep command timings', commands.every(c => Number.isFinite(c.durationMs)))
     t.eq('three check executions in all', events.filter((e) => e.type === 'checks-started').length + events.filter((e) => e.type === 'checks-retry').length, 3)
     await releaseWorkspace(engine)
   }
@@ -381,14 +384,14 @@ export default async function (t) {
     t.eq('a recorded round exhausted without a drive gets none on Resume: the next brief comes', [onward.kind, onward.step?.id, onward.round], ['turn', 'brief-implement', 2])
 
     for (const round of [2, 3]) {
-      await engine.resumeExecution()
+      await engine.resumeExecution({ strategy: { change: 'Address the remaining blocker before the next check', test: 'Check the regression on the changed revision' } })
       await engine.drive()
       t.eq(`resume ${round - 1}: exactly one more round, stopped again`, [stopped(engine), engine.run.revisions.length], ['blocked/rounds-exhausted', round + 1])
       t.eq(`resume ${round - 1}: one more drive, on that round's revision`, await fullDrives(engine), revisionsOf(engine).slice(1))
       t.ok(`resume ${round - 1}: its brief carried the previous revision's drive`, FULL_LATEST.test(coordinatorPrompts.at(-1)))
       t.ok(`resume ${round - 1}: and so did its author`, FULL_LATEST.test(implementPrompts.at(-1)))
     }
-    await engine.resumeExecution()
+    await engine.resumeExecution({ strategy: { change: 'Resolve the remaining audit concern', test: 'Verify the full drive and re-review pass' } })
     await engine.drive()
     t.eq('the last round holds only the awaited finding: it gets its drive and its re-review, and the run completes', engine.run.status, 'completed', `${engine.run.blockedReason}`)
     t.eq('the awaited finding reached a full-drive result on every revision from the first stop on', await fullDrives(engine), revisionsOf(engine).slice(1))

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { sourceTimer, sourceTimingOf } from '../server/runtime/source-timing.mjs'
 import { startRun, resumeRun, worktreeDiffDelivery, gitWorktreeProvider } from '../server/runtime/launch.mjs'
 import { applyToSource, destinationFingerprint } from '../server/runtime/source-delivery.mjs'
 import { explainRun } from '../server/runtime/run-explanation.mjs'
@@ -62,7 +63,7 @@ async function primitive ({ setup = async () => {}, edit = async () => {}, polic
   await fs.mkdir(path.join(dir, 'artifacts'), { recursive: true })
   const args = { workspace, workspacePath: workspace.path, baseCommit: workspace.baseCommit, baseline, fingerprint: fp, revision: fp.fingerprint, runDir: dir }
   const receipt = await worktreeDiffDelivery.deliver({ ...args, action: 'worktree-diff' })
-  return { f, workspace, args, receipt, deliver: hooks => applyToSource({ ...args, receipt, hooks }) }
+  return { f, workspace, args, receipt, deliver: (hooks, timer) => applyToSource({ ...args, receipt, hooks, timer }) }
 }
 
 export default async function (t) {
@@ -76,6 +77,7 @@ export default async function (t) {
   t.eq('HEAD unchanged', await git(f.projectPath, 'rev-parse', 'HEAD'), head)
   t.eq('index unchanged', await git(f.projectPath, 'ls-files', '--stage', '-z'), index)
   t.eq('verified receipt persisted before completion', (await readRun(f.issuePath, engine.runId)).delivery.application.fingerprint, engine.run.closure.revision)
+  t.eq('a normal delivery records each destination check', sourceTimingOf(await readRun(f.issuePath, engine.runId))?.destinationReads, 3)
   t.ok('the applied change is also a verified commit on a devpanel branch', /^devpanel\//.test(engine.run.delivery.branch ?? '') && engine.run.delivery.reconstruction?.commit?.verified === true, JSON.stringify({ branch: engine.run.delivery.branch, commit: engine.run.delivery.commit }))
   t.eq('the branch points at that commit in the project repository', (await git(f.projectPath, 'rev-parse', '--verify', `refs/heads/${engine.run.delivery.branch}`)).trim(), engine.run.delivery.commit)
   t.eq('verified completion allows disposal', workspaceDisposition(engine.run, { unchanged: false, proven: true }).discard, true)
@@ -246,15 +248,19 @@ export default async function (t) {
     await fs.writeFile(path.join(f.projectPath, 'staged.log'), 'ignored staged addition')
     await git(f.projectPath, 'add', '-f', 'staged.log')
   }, edit: dir => fs.writeFile(path.join(dir, 'source.txt'), 'approved with ignored files') })
-  const originalRead = fs.readFile
+  const originalRead = fs.readFile, originalOpen = fs.open
   const reads = []
-  fs.readFile = async function (file, ...args) {
+  // Fingerprinting reads through a handle so mode and bytes come from the
+  // same file. Observe both paths, including attempts to open ignored files.
+  const observe = original => async function (file, ...args) {
     const name = String(file)
     if (name.startsWith(ignored.f.projectPath + '/')) reads.push(path.relative(ignored.f.projectPath, name))
-    return originalRead.call(this, file, ...args)
+    return original.call(this, file, ...args)
   }
+  fs.readFile = observe(originalRead)
+  fs.open = observe(originalOpen)
   let ignoredResult
-  try { ignoredResult = await ignored.deliver() } finally { fs.readFile = originalRead }
+  try { ignoredResult = await ignored.deliver() } finally { fs.readFile = originalRead; fs.open = originalOpen }
   t.eq('ignored checkout content does not block delivery', ignoredResult.application.verified, true)
   t.eq('ignored secrets and logs are never read', reads.filter(p => p.startsWith('secrets/') || p === '.env' || p === 'project.log' || p === 'staged.log'), [])
   t.ok('tracked ignored content is verified', reads.includes('tracked.log'))
@@ -312,7 +318,9 @@ export default async function (t) {
   const ownerIndex = await git(ownerPath, 'ls-files', '--stage', '-z')
   const ownerHead = await git(ownerPath, 'rev-parse', 'HEAD')
   const appIndex = await git(o.f.projectPath, 'ls-files', '--stage', '-z')
-  const ownerResult = await o.deliver()
+  const timer = sourceTimer(o.f.clock)
+  const ownerResult = await o.deliver(undefined, timer)
+  t.eq('a delivery to two owners counts both pre-write checks', timer.finish().destinationReads, 5)
   t.eq('owner delivery verified', ownerResult.application.verified, true)
   t.eq('owner composition exact', ownerResult.application.fingerprint, o.args.revision)
   t.eq('two destinations recorded', ownerResult.application.owners.length, 2)

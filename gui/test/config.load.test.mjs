@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { loadConfig, resolvePlaybook } from '../server/config/load.mjs'
+import { loadConfig, resolvePlaybook, readYaml } from '../server/config/load.mjs'
 import { CONFIG_ROOT, sandbox, patch, occupySeat, errorMatching } from './helpers.mjs'
 
 export const name = 'loader — resolution and every rejection path'
@@ -34,6 +34,31 @@ export default async function (t) {
     const third = await loadConfig({ root })
     t.eq('an edited file is read as edited', third.roster.get('opus-5-5').title, 'Edited on disk')
     t.ok('under another hash', third.roster.get('opus-5-5').hash !== entry.hash)
+  }
+
+  t.section('identical config bytes can be shared across roots without sharing mutable data')
+  {
+    const [left, right] = await Promise.all([sandbox(), sandbox()])
+    const file = root => path.join(root, 'roster', 'opus-5-5.yaml')
+    const first = await readYaml(file(left))
+    first.data.efforts.push('private')
+    const second = await readYaml(file(right))
+    t.eq('equal documents have equal hashes', first.hash, second.hash)
+    t.ok('separate mutable arrays', !second.data.efforts.includes('private'))
+    const old = await fs.stat(file(right))
+    await patch(file(right), 'title: Claude Opus 5.5', 'title: Claude Opus 5.6')
+    await fs.utimes(file(right), old.atime, old.mtime)
+    const [a, b] = await Promise.all([left, right].map(root => loadConfig({ root })))
+    t.eq('left root still resolves its own file', a.roster.get('opus-5-5').title, 'Claude Opus 5.5')
+    t.eq('same-size change at the same timestamp read from disk', b.roster.get('opus-5-5').title, 'Claude Opus 5.6')
+    t.eq('the path is always the current root', b.roster.get('opus-5-5').file, file(right))
+    const bad = path.join(right, 'roster', '00-first.yaml')
+    await fs.writeFile(bad, 'first: [\n')
+    await fs.writeFile(path.join(right, 'roster', '01-second.yaml'), 'second: [\n')
+    const error = await readYaml(bad).catch(e => e)
+    const rejection = await loadConfig({ root: right }).catch(e => e)
+    t.ok('an unreadable document fails the load', rejection instanceof Error)
+    t.eq('first bad file in discovery order', rejection.message, error.message)
   }
 
   // The implementation playbook occupies auditor-1 by default; tests that need a

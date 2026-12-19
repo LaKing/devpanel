@@ -9,6 +9,7 @@ import { failureIdentities, gatingResult, inconclusiveBase } from '../baseline-f
 import { instanceName } from '../instance-drive.mjs'
 import { levelOf, modulesApproved, checksConcurrent, deferredIn, tiered } from './check-schedule.mjs'
 import { targetKeyOf } from './basics.mjs'
+import { attemptTiming } from '../check-timings.mjs'
 
 export class EngineCheckTiming {
   /**
@@ -101,7 +102,7 @@ export class EngineCheckTiming {
       ...(result.artifact ? { artifact: result.artifact } : {}),
       // Each check run's own interval (the retried attempts too), so check time
       // stays measurable after a later revision drops this from checkResults.
-      runs: [...(result.attempts ?? []), result].map((c) => ({ at: c.at, durationMs: c.durationMs })), retryEvidence,
+      runs: [...(result.attempts ?? []), result].map(attemptTiming), retryEvidence,
       // Survives a new revision, so the next audit still reads what the gate passed over.
       ...(result.baselineComparison?.selftest?.unstable?.length ? { unstableIgnored: result.baselineComparison.selftest.unstable.map(({ command, test }) => ({ command, test })) } : {}),
       ...(result.continuedFrom ? { continuedFrom: result.continuedFrom.dir } : {}), ...(result.continuation ? { continuation: result.continuation.reason } : {}),

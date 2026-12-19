@@ -69,3 +69,22 @@ export function engineGitEnv (extra = {}) {
 
 /** Local transport only, for the fetch that fills the engine directory. */
 export const LOCAL_TRANSPORT = Object.freeze(['-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always'])
+
+// Keep the caller's choice of repository and environment. One rev-parse
+// observes the two directories and HEAD together. Git separates these with
+// LF, so a directory containing LF needs individual queries.
+export async function readGitIdentity (git) {
+  const dirs = ['--absolute-git-dir', '--path-format=absolute', '--git-common-dir']
+  const text = await git(['rev-parse', ...dirs, '--verify', 'HEAD'])
+  const lines = text.replace(/\n$/, '').split('\n')
+  if (lines.length === 3 && lines.every(Boolean)) {
+    const [gitDir, commonDir, head] = lines
+    return { gitDir, commonDir, head }
+  }
+  const read = async (...args) => (await git(['rev-parse', ...args])).replace(/\n$/, '')
+  return {
+    gitDir: await read('--absolute-git-dir'),
+    commonDir: await read('--path-format=absolute', '--git-common-dir'),
+    head: await read('--verify', 'HEAD')
+  }
+}

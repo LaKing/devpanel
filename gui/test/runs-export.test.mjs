@@ -16,7 +16,7 @@ const exists = (p) => fs.access(p).then(() => true, () => false)
 
 const NOW = Date.now()
 const KEYS = ['issue', 'packed', 'runId', 'playbook', 'configHash', 'status', 'outcome', 'startedAt', 'endedAt', 'agentMs', 'operatorWaitMs',
-  'checksMs', 'checks', 'turns', 'cost', 'tokens', 'cause', 'next']
+  'checksMs', 'checksAloneMs', 'checkBreakdown', 'sourceTiming', 'checks', 'turns', 'cost', 'tokens', 'cause', 'next']
 
 const run = (runId, status, startedAt, extra = {}) => ({
   runId, status, outcome: ['completed', 'blocked', 'failed', 'cancelled'].includes(status) ? (status === 'completed' ? 'resolved' : 'unresolved') : null,
@@ -80,9 +80,14 @@ export default async function (t) {
     // ---- alpha: sound data, open and packed, for parity, row keys and causes
     const T0 = '2026-11-10T10:00:00.000Z'
     const alphaOpen = await issue('alpha-project', 'Open work')
+    const sourceTiming = { totalMs: 30, artifactMs: 9, selectionMs: 2, gateMs: 4, lockMs: 1, destinationMs: 12, applicationMs: 2, destinationReads: 3 }
     await putRun('alpha-project', alphaOpen, run('a1', 'completed', T0, {
+      delivery: { action: 'apply-to-source', sourceTiming },
       steps: [turn('implementer', at(T0, 1000), 60_000), turn('auditor-1', at(T0, 30_000), 60_000), { role: 'operator', startedAt: at(T0, 100_000), endedAt: at(T0, 160_000) }],
-      checkResults: [{ at: at(T0, 200_000), durationMs: 45_000, result: 'passed' }],
+      checkHistory: [{ tier: 'smoke', runs: [
+        { at: at(T0, 200_000), durationMs: 0 },
+        { at: at(T0, 200_000), durationMs: 45_000, commands: [{ id: 'test', durationMs: 41_000, passed: true }] }
+      ] }],
       budgets: { used: { costUsd: 0.5, tokens: 1000 } }
     }))
     await putRun('alpha-project', alphaOpen, run('a2', 'failed', at(T0, 3_600_000), {
@@ -120,6 +125,7 @@ export default async function (t) {
     await putRun('broken-project', bOpen, { ...run('snap5', 'completed', '2026-11-12T03:00:00.000Z'), playbook: { id: 'implementation' } })
     await put('broken-project', bOpen, 'snap5', 'resolved-playbook.json', { configHash: 5 })
     await putRun('broken-project', bOpen, run('chkstr', 'completed', '2026-11-12T04:00:00.000Z', { checkResults: [{ at: '2026-11-12T04:10:00.000Z', durationMs: '1000' }] }))
+    await putRun('broken-project', bOpen, run('badcycle', 'completed', '2026-11-12T04:00:00.000Z', { cycleWaits: [{ kind: 'write', from: 'never' }] }))
     await putRun('broken-project', bOpen, run('reusedstr', 'completed', '2026-11-12T05:00:00.000Z', { baselineChecks: [{ at: '2026-11-12T05:10:00.000Z', durationMs: 1000, reused: 'false' }] }))
     await putRun('broken-project', bOpen, run('reusedobj', 'completed', '2026-11-12T06:00:00.000Z', { baselineChecks: [{ at: '2026-11-12T06:10:00.000Z', durationMs: 1000, reused: { key: 'k' } }, { at: '2026-11-12T06:20:00.000Z', durationMs: 500, reused: false }] }))
     await putRun('broken-project', bOpen, run('feb31', 'completed', '2026-02-31T12:00:00.000Z'))
@@ -228,6 +234,10 @@ export default async function (t) {
     // =====================================================================
     t.section('1. AC5/AC7: every input that does not read is one line, and the reading goes on')
     const broken = parts((await read('broken-project')).lines)
+    for (const project of ['broken-project', 'alpha-project', 'order-project', 'moved-project']) {
+      const serial = await read(project, { jobs: 1 })
+      t.eq(project + ' parallel and serial exports match, including diagnostic order', await read(project, { jobs: 4 }), serial)
+    }
     const expectOne = (label, where, pattern = null) => {
       const found = linesFor(broken.unreadable, where)
       t.eq(`${label}: exactly one unreadable line`, found.length, 1)
@@ -255,6 +265,7 @@ export default async function (t) {
     t.eq('a malformed sidecar member with a known run id: only its own line', r1Lines.map((l) => l.unreadable), [`${sidecar('broken-project', p7)}#0`])
     t.ok('and r2 is still a row', broken.rows.some((r) => r.runId === 'r2' && r.issue === p7))
     expectOne('check evidence of the wrong type is not "no check ran"', path.join(bDir, 'chkstr', 'run.json'), /checkResults\[0\]\.durationMs is not a number/)
+    expectOne('bad cycle waits are reported', path.join(bDir, 'badcycle', 'run.json'), /cycleWaits\[0\]\.from is not a timestamp/)
     t.ok('and it is no row', !broken.rows.some((r) => r.runId === 'chkstr'))
     expectOne('a baseline whose reused is neither false nor a reuse record', path.join(bDir, 'reusedstr', 'run.json'), /baselineChecks\[0\]\.reused/)
     t.eq('a reuse record and reused:false are sound: only the unreused baseline counts', broken.rows.find((r) => r.runId === 'reusedobj')?.checksMs, 500)
@@ -330,7 +341,10 @@ export default async function (t) {
     t.eq('cost, unpriced steps and tokens', [a.a1.cost, a.a1.tokens, a.a2.cost, a.a2.tokens], [{ usd: 0.5, estimatedUsd: 0, unpricedSteps: 0, estimatedSteps: 0, pricing: 'priced' }, 1000, { usd: null, estimatedUsd: 0, unpricedSteps: 1, estimatedSteps: 0, pricing: 'unpriced' }, 20])
     t.eq('reported, estimated and unknown apart; reported money beside an unknown step is partial', a.a5.cost, { usd: 1.25, estimatedUsd: 0.5, unpricedSteps: 1, estimatedSteps: 2, pricing: 'partial' })
     t.eq('estimated money alone is priced, with no reported usd', a.b1.cost, { usd: null, estimatedUsd: 0.25, unpricedSteps: 0, estimatedSteps: 3, pricing: 'priced' })
-    t.eq('checks coverage', [a.a1.checks, a.a3.checks], [{ coverage: 'recorded', intervals: 1 }, { coverage: 'none', intervals: 0 }])
+    const commandSummary = { recorded: 1, unrecorded: 1, groups: [{ tier: 'smoke', id: 'test', count: 1, measured: 1, durationMs: 41_000, failed: 0, timedOut: 0 }] }
+    t.eq('checks coverage', [a.a1.checks, a.a3.checks], [{ coverage: 'recorded', intervals: 1, commands: commandSummary }, { coverage: 'none', intervals: 0 }])
+    t.eq('source timing is absent when unrecorded', [a.a1.sourceTiming, a.a3.sourceTiming], [sourceTiming, null])
+    t.eq('check time without recorded lock waits', [a.a1.checksAloneMs, a.a1.checkBreakdown.remainingMs, a.a3.checkBreakdown.remainingMs], [45_000, 45_000, 0])
     t.ok('agent and wait time are measured', a.a1.agentMs > 0 && a.a1.operatorWaitMs === 60_000 && a.a1.checksMs === 45_000, JSON.stringify([a.a1.agentMs, a.a1.operatorWaitMs, a.a1.checksMs]))
     t.eq('cause: failure.class', a.a2.cause, { value: 'runtime', source: 'failure.class', detail: 'boom' })
     t.eq('cause: preflight refused, with its detail', a.a3.cause, { value: 'preflight-refused', source: 'blockedReason', detail: 'no harness answers' })
@@ -342,6 +356,8 @@ export default async function (t) {
       readPackedRuns: (p, id) => packedRuns(issuesDir, p, id), now: NOW })
     const o = overview.projects[0].runs
     const x = alpha.totals
+    t.eq('the total breakdown covers all terminal check time without double counting', Object.values(x.checkBreakdown).reduce((a, b) => a + b), x.checksAloneMs)
+    t.eq('command totals flag incomplete histories', x.checkCommands, commandSummary)
     t.eq('rows = total', x.rows, o.total)
     t.eq('byStatus', x.byStatus, o.byStatus)
     t.eq('terminal', x.terminal, o.terminal)
@@ -372,7 +388,7 @@ export default async function (t) {
     const before = await listing(root)
     const all = await cli('--project', 'alpha-project')
     const brokenCli = await cli('--project', 'broken-project')
-    const windowCli = await cli('--project', 'order-project', '--from', '2026-11-20T02:30:00Z', '--to', '2026-11-21')
+    const windowCli = await cli('--project', 'order-project', '--from', '2026-11-20T02:30:00Z', '--to', '2026-11-21', '--jobs', '2')
     const after = await listing(root)
     let parsed = null
     try { parsed = all.lines.map((l) => JSON.parse(l)) } catch {}
@@ -394,6 +410,7 @@ export default async function (t) {
     t.eq('and gives the same bound as --from 0099-01-01', yearTime.lines.map((l) => JSON.parse(l)).at(-1)?.totals?.from, yearDay.lines.map((l) => JSON.parse(l)).at(-1)?.totals?.from ?? 'no day bound')
     t.eq('a project with no directory exits 1', (await cli('--project', 'ghost-project')).code, 1)
     for (const bad of [['--project', '../x'], ['--project', 'a/b'], ['--project', '.archive'], [], ['--bogus'], ['--project'], ['--project', 'alpha-project', '--from', '2026-02-31'],
+      ['--project', 'alpha-project', '--jobs', '0'], ['--project', 'alpha-project', '--jobs', '9'], ['--project', 'alpha-project', '--jobs', '2.5'],
       ['--project', 'alpha-project', '--from', '2026-11-02', '--to', '2026-11-01'], ['--project', 'alpha-project', '--from', '2026-11-01T00:00:00+01:00'],
       ['--project', 'alpha-project', '--from', '2026-02-31T12:00:00Z'], ['--project', 'noon-project', '--from', '2026-11-20T12:00:00.0009Z']]) {
       t.eq(`${bad.join(' ') || '(no arguments)'}: exit 2`, (await cli(...bad)).code, 2)

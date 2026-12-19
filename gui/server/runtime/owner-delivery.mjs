@@ -5,7 +5,8 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fingerprint } from './fingerprint.mjs'
-import { acquireSourceLocks, releaseSourceLocks } from './source-lock.mjs'
+import { orderedReads } from './ordered-reads.mjs'
+import { releaseSourceLocks } from './source-lock.mjs'
 import { writeJson } from './persistence.mjs'
 import { MERGE_CHECK, conflictMessage, mergeDrifted, mergeRecord } from './source-merge.mjs'
 
@@ -18,8 +19,10 @@ const reconstructionRepository = (workspace) => workspace.repository?.kind === '
 const same = (a, b) => (a?.contentHash ?? null) === (b?.contentHash ?? null) && (a?.mode ?? null) === (b?.mode ?? null)
 
 export async function bindSourceOwners (projectPath, symlinks, sourceTarget) {
-  const owners = []
-  for (const root of symlinks.materialized ?? []) {
+  // Each link still needs its own path and ownership check. Capture a single
+  // HEAD/branch/index witness per checkout for this binding, never across runs.
+  const targets = new Map()
+  return orderedReads(symlinks.materialized ?? [], 4, async root => {
     const link = symlinks.escaping.find(l => l.path === root)
     try {
       if (!safe(root) || !link || await fs.readlink(path.join(projectPath, root)) !== link.target) throw Error('The source link differs from the captured link')
@@ -29,10 +32,10 @@ export async function bindSourceOwners (projectPath, symlinks, sourceTarget) {
       if (!directory && !stat.isFile()) throw Error('The target is not a regular file or directory')
       const ownerPath = await fs.realpath((await git(directory ? resolved : path.dirname(resolved), ['rev-parse', '--show-toplevel'])).trim())
       if (!inside(ownerPath, resolved)) throw Error('Target is outside its owning checkout')
-      owners.push({ path: root, target: link.target, resolved, directory, owner: await sourceTarget(ownerPath) })
-    } catch (error) { owners.push({ path: root, target: link?.target, owner: null, error: error.message }) }
-  }
-  return owners
+      if (!targets.has(ownerPath)) targets.set(ownerPath, sourceTarget(ownerPath))
+      return { path: root, target: link.target, resolved, directory, owner: await targets.get(ownerPath) }
+    } catch (error) { return { path: root, target: link?.target, owner: null, error: error.message } }
+  })
 }
 
 async function applyPatch (cwd, patch, check = false) {
@@ -66,7 +69,7 @@ async function put (root, rel, bytes, mode) {
 }
 
 /** Dispatch a reconstructed, approved composition to its bound source owners. */
-export async function applyToOwners ({ workspace, baseline, revision, candidate, receipt, runDir, clock, hooks, sourceTarget, readDestination }) {
+export async function applyToOwners ({ workspace, baseline, revision, candidate, receipt, runDir, clock, hooks, sourceTarget, readDestination, lock }) {
   let application = { path: workspace.source.path, revision, verified: false, fingerprint: null, state: 'not-applied', error: null, owners: [] }
   const finish = () => ({ ...receipt, application })
   const refuse = (state, message) => { application = { ...application, state, error: message }; return finish() }
@@ -105,22 +108,26 @@ export async function applyToOwners ({ workspace, baseline, revision, candidate,
     const repositories = [...new Set([source.repository, ...routeList.map(r => r.repository)])].sort()
     // The full verification's write gate (cycle-gates.mjs), with the exact repositories this delivery locks.
     cycleTicket = hooks.cycleGate ? await hooks.cycleGate(repositories) : null
-    locks = await acquireSourceLocks(repositories, { purpose: 'source-delivery', runId: path.basename(runDir), clock, waitMs: hooks.sourceLockWaitMs })
+    locks = await lock(repositories)
     const snapshots = new Map()
-    for (const route of [{ path: source.path, repository: source.repository }, ...routeList]) {
-      const current = await sourceTarget(route.path)
+    const involved = [{ path: source.path, repository: source.repository }, ...routeList]
+    const targets = await orderedReads(involved, 2, route => sourceTarget(route.path))
+    for (const [i, route] of involved.entries()) {
+      const current = targets[i]
       if (current.path !== route.path || current.repository !== route.repository) return refuse('source-drift', `Repository identity changed: ${route.path}`)
       snapshots.set(route.path, current)
     }
     const checkBindings = async () => {
-      for (const root of workspace.symlinks.materialized) {
+      await orderedReads(workspace.symlinks.materialized, 8, async root => {
         const link = workspace.symlinks.escaping.find(l => l.path === root)
         if (!link || await fs.readlink(path.join(source.path, root)) !== link.target) throw Error(`Source symlink changed: ${root}`)
         const bound = owners.find(o => o.path === root)
         if (bound?.resolved && await fs.realpath(path.join(source.path, root)) !== bound.resolved) throw Error(`Source symlink resolution changed: ${root}`)
-      }
-      for (const route of routeList) for (const entry of route.entries) await checkParents(route.path, entry.destination)
-      for (const [dir, snapshot] of snapshots) if (JSON.stringify(await sourceTarget(dir)) !== JSON.stringify(snapshot)) throw Error(`Git state changed during delivery: ${dir}`)
+      })
+      for (const route of routeList) await orderedReads(route.entries, 8, entry => checkParents(route.path, entry.destination))
+      await orderedReads([...snapshots], 2, async ([dir, snapshot]) => {
+        if (JSON.stringify(await sourceTarget(dir)) !== JSON.stringify(snapshot)) throw Error(`Git state changed during delivery: ${dir}`)
+      })
     }
     await checkBindings()
     if (!workspace.symlinks.owners && !persisted) await writeJson(bindingsFile, owners)

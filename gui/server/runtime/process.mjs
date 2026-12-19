@@ -247,7 +247,13 @@ export async function runProcess ({
   })
   let closed = false
   const whenClosed = new Promise((resolve) => child.once('close', () => { closed = true; resolve() }))
-  const closeWithin = (ms) => Promise.race([whenClosed, new Promise((r) => setTimeout(r, ms).unref())])
+  const closeWithin = async (ms) => {
+    if (closed) return
+    let timer
+    try {
+      await Promise.race([whenClosed, new Promise(resolve => { timer = setTimeout(resolve, ms).unref() })])
+    } finally { clearTimeout(timer) }
+  }
 
   let abortHandler = null
   const onAbort = () => { abortHandler = terminateGroup(pid, { graceMs, clock }).then((t) => { termination = t }) }

@@ -1,4 +1,4 @@
-import { runMetrics, seatMetrics, emptyMetricsTotals, absorbMetrics, reportMetrics } from '../server/runtime/run-metrics.mjs'
+import { runMetrics, seatMetrics, emptyMetricsTotals, absorbMetrics, reportMetrics, timeSplit } from '../server/runtime/run-metrics.mjs'
 import { engineFixture, scriptFor, cleanupFixtures } from './fakes/fixture.mjs'
 import { startRun, releaseWorkspace } from '../server/runtime/launch.mjs'
 
@@ -92,6 +92,26 @@ const launch = (f, extra = {}) => startRun({
 export default async (t) => {
   const { run, outputs, clock } = fixture()
   const m = runMetrics(run, { outputs })
+
+  t.section('writer time in additional rounds stays distinct from checks and audit time')
+  {
+    const later = (r) => runMetrics(r).rounds.followUp
+    t.eq('only the planner and implementer after round zero', m.rounds.followUp, [
+      { phase: 'plan-review', rounds: 1, authorMs: 480000, untimed: 0 },
+      { phase: 'implement-review', rounds: 1, authorMs: 600000, untimed: 0 }
+    ])
+    const base = { stepId: 'implement', role: 'implementer', phase: 'implement-review', round: 1, minutes: 2, from: 6 }
+    const first = [step({ ...base, stepId: 'triage', role: 'coordinator', phase: 'triage', round: 0, from: 0 }),
+      step({ ...base, round: 0, from: 2 }), step({ ...base, round: 0, attempt: 2, from: 4 })]
+    const initial = { ...run, coordinatorEffects: {}, steps: first }
+    t.eq('a first-round protocol repair is no extra round', later(initial), [])
+    const after = [step(base), step({ ...base, attempt: 2, from: 8 }), step({ ...base, from: 10, durationUnknown: true })]
+    const r = { ...initial, steps: [...first, ...after, step({ ...base, from: 12 })], coordinatorEffects: { [after.at(-1).number]: { reset: 'plan' } } }
+    t.eq('same round across restarts counts twice, same-round attempts add only time, adopted time stays unknown',
+      later(r), [{ phase: 'implement-review', rounds: 2, authorMs: 360000, untimed: 1 }])
+    t.eq('an operator, a brief and an audit add no writer time', later({ ...initial, steps: [...first,
+      step({ ...base, role: 'operator' }), step({ ...base, role: 'coordinator', stepId: 'brief-implement' }), step({ ...base, role: 'auditor-1', stepId: 'audit-implement-1' })] }), [])
+  }
 
   t.section('1. the elapsed time is split four ways, the four add up, and a wait recorded twice counts once')
   {
@@ -299,6 +319,27 @@ export default async (t) => {
     t.eq('and the gaps between them stay in otherMs', runMetrics(envelope).time.otherMs, 4 * 60_000)
     const totals = reportMetrics(absorbMetrics(absorbMetrics(emptyMetricsTotals(), run), run))
     t.eq('check time and regressions are totalled per group', [totals.checksMs, totals.waitingForChecksMs, totals.meanChecksMs, totals.regressionsAfterApproval], [40 * 60_000, 36 * 60_000, 20 * 60_000, 2])
+  }
+
+  t.section('check delays count each instant once, after turns, pauses and other stops')
+  {
+    const min = 60_000
+    const span = (a, b) => ({ from: at(a), to: at(b) })
+    const held = { status: 'completed', startedAt: at(0), endedAt: at(30),
+      steps: [{ role: 'author', startedAt: at(0), endedAt: at(2) }, { role: 'operator', startedAt: at(20), endedAt: at(21) }],
+      resumeHistory: [{ at: at(17), suspendedMs: min }],
+      checkResults: [{ at: at(0), durationMs: 25 * min }],
+      cycleWaits: [{ kind: 'write', ...span(1, 7) }, { kind: 'drive', ...span(4, 12) }],
+      driveSlotWaits: [{ reason: 'full-verification', ...span(4, 12) }, span(12, 18), span(14, 17)],
+      moduleLockWaits: [span(10, 15), span(14, 14), { from: at(28) }] }
+    const time = runMetrics(held).time
+    t.eq('no agent time or pause is counted as a lock, every wait is counted once', time.checkBreakdown,
+      { verificationWriteMs: 5 * min, verificationDriveMs: 5 * min, moduleLockMs: 3 * min, otherSlotMs: 2 * min, remainingMs: 6 * min })
+    t.eq('every cause fits inside checks alone', Object.values(time.checkBreakdown).reduce((a, b) => a + b), time.checksAloneMs)
+    const clipped = timeSplit(held, Date.parse(at(30)), { checksUntil: Date.parse(at(14)), breakdown: true })
+    t.eq('a cutoff truncates the waits as well', clipped.checkBreakdown,
+      { verificationWriteMs: 5 * min, verificationDriveMs: 5 * min, moduleLockMs: 2 * min, otherSlotMs: 0, remainingMs: 0 })
+    t.eq('the budget calculation does no extra attribution work', timeSplit(held, Date.parse(at(30))).checkBreakdown, undefined)
   }
 
   t.section('6. through the engine: a question answered an hour later is one hour of waiting, not two')

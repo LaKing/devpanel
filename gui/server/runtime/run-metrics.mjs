@@ -18,7 +18,7 @@
 
 import { timeSplit } from './run-metrics/time.mjs'
 import { roundsAndRestarts, findingStats, regressionsAfterApproval, targetedMetrics } from './run-metrics/rounds.mjs'
-export { unionMs, overlapMs, checkIntervals, driveSlotWaitMs, timeSplit } from './run-metrics/time.mjs'
+export { unionMs, overlapMs, checkIntervals, driveSlotWaitMs, emptyCheckBreakdown, timeSplit } from './run-metrics/time.mjs'
 export { cycleBoundaries, cycleOf } from './run-metrics/rounds.mjs'
 
 /**
@@ -42,7 +42,7 @@ export function runMetrics (run, { outputs = null, now = Date.now() } = {}) {
   const targeted = targetedMetrics(run)
   return {
     turns,
-    time: timeSplit(run, now),
+    time: timeSplit(run, now, { breakdown: true }),
     rounds: roundsAndRestarts(run),
     findings: findingStats(run, outputs),
     closureReturns: (run.closureReturns ?? []).length,

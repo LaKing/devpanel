@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { infrastructureErrors, localChecksErrors, modulesErrors, tierErrors } from '../../infrastructure.mjs'
 import { targetErrors } from '../../runtime/tooling-mounts.mjs'
+import { orderedReads } from '../../runtime/ordered-reads.mjs'
 import { hostConfigDir, discover } from '../host-config.mjs'
 import { hostSettings } from '../host-settings.mjs'
 import { CONFIG_ROOT, err, getValidator, readYaml, validate, listFiles } from './basics.mjs'
@@ -17,6 +18,15 @@ function projectOnlyTooling (data, file, errors) {
 }
 
 // --- discovery -------------------------------------------------------------
+
+// Read independent documents together. Consume them in discovery order so
+// duplicate IDs, validation diagnostics and the first bad file are stable.
+async function documents (files) {
+  return orderedReads(files, 8, async entry => {
+    try { return { ...entry, ...await readYaml(entry.file) } }
+    catch (error) { return { ...entry, error } }
+  })
+}
 
 /**
  * Every roster entry, strategy, playbook and adapter file, schema-validated.
@@ -43,13 +53,13 @@ export async function loadConfig ({ root = CONFIG_ROOT, hostDir = hostConfigDir(
     sources[id] = { tree: files.filter((f) => f.source === 'tree').length, host: files.filter((f) => f.source === 'host').length }
     for (const f of files) if (f.shadows) shadowed.push({ category: id, name: f.name, tree: f.shadows, host: f.file })
     for (const u of files.unreadable ?? []) unreadable.push({ category: id, ...u })
-    return files
+    return documents(files)
   }
 
   const disabled = new Set(hostSettings({ root, hostDir }).harnesses.disabled)
   const disabledModels = new Map()
-  for (const { name, file } of await hostFiles('roster')) {
-    const { data, hash } = await readYaml(file)
+  for (const { file, data, hash, error } of await hostFiles('roster')) {
+    if (error) throw error
     if (!validate(await validator(),'roster-model', data, file, errors)) continue
     if (disabled.has(data.harness)) { disabledModels.set(data.id, data.harness); continue }
     if (data.defaultEffort != null && !(data.efforts ?? []).includes(data.defaultEffort)) {
@@ -64,9 +74,8 @@ export async function loadConfig ({ root = CONFIG_ROOT, hostDir = hostConfigDir(
   // one a reason to stop a run: it only feeds estimates, so it is reported, and the
   // model's calls stay unknown.
   const unmatchedPricing = [], invalidPricing = []
-  for (const { file } of await hostFiles('roster-pricing')) {
-    let data
-    try { ({ data } = await readYaml(file)) } catch (error) { invalidPricing.push({ file, message: error.message }); continue }
+  for (const { file, data, error } of await hostFiles('roster-pricing')) {
+    if (error) { invalidPricing.push({ file, message: error.message }); continue }
     const problems = []
     if (!validate(await validator(), 'roster-pricing', data, file, problems)) {
       invalidPricing.push({ file, message: problems.map((e) => `${e.field ?? ''} ${e.message}`.trim()).join('; ') })
@@ -77,11 +86,11 @@ export async function loadConfig ({ root = CONFIG_ROOT, hostDir = hostConfigDir(
     else if (!disabledModels.has(data.id)) unmatchedPricing.push({ id: data.id, file })
   }
 
-  for (const dir of (await fs.readdir(path.join(root, 'strategy-templates'), { withFileTypes: true }).catch(() => []))
-    .filter((e) => e.isDirectory()).map((e) => e.name).sort()) {
-    const file = path.join(root, 'strategy-templates', dir, 'strategy.yaml')
-    let read
-    try { read = await readYaml(file) } catch { err(errors, 'strategy.yaml missing', file, '/'); continue }
+  const dirs = (await fs.readdir(path.join(root, 'strategy-templates'), { withFileTypes: true }).catch(() => []))
+    .filter((e) => e.isDirectory()).map((e) => e.name).sort()
+  for (const read of await documents(dirs.map(dir => ({ file: path.join(root, 'strategy-templates', dir, 'strategy.yaml') })))) {
+    const { file } = read
+    if (read.error) { err(errors, 'strategy.yaml missing', file, '/'); continue }
     if (!validate(await validator(),'strategy-template', read.data, file, errors)) continue
     if (projectOnlyTooling(read.data, file, errors)) continue
     const strategy = { ...read.data, dir: path.dirname(file), file, hash: read.hash, intents: new Map() }
@@ -91,10 +100,10 @@ export async function loadConfig ({ root = CONFIG_ROOT, hostDir = hostConfigDir(
     // here rather than silence at run time.
     const stepIds = new Set()
     for (const phase of strategy.phases) for (const step of phase.loop ? phase.loop.steps : [phase.step]) if (step?.id) stepIds.add(step.id)
-    for (const name of await listFiles(path.join(strategy.dir, 'intents'), '.yaml')) {
-      const ifile = path.join(strategy.dir, 'intents', name)
-      let iread
-      try { iread = await readYaml(ifile) } catch (e) { err(errors, `unreadable intent: ${e.message}`, ifile, '/'); continue }
+    const intents = await listFiles(path.join(strategy.dir, 'intents'), '.yaml')
+    for (const iread of await documents(intents.map(name => ({ name, file: path.join(strategy.dir, 'intents', name) })))) {
+      const { name, file: ifile } = iread
+      if (iread.error) { err(errors, `unreadable intent: ${iread.error.message}`, ifile, '/'); continue }
       if (!validate(await validator(),'intent', iread.data, ifile, errors)) continue
       if (iread.data.id !== name.replace(/\.yaml$/, '')) { err(errors, `intent id "${iread.data.id}" does not match its file name`, ifile, '/id'); continue }
       const unknown = Object.keys(iread.data.guidance).filter((id) => !stepIds.has(id))
@@ -104,8 +113,8 @@ export async function loadConfig ({ root = CONFIG_ROOT, hostDir = hostConfigDir(
     strategies.set(read.data.id, strategy)
   }
 
-  for (const { file } of await hostFiles('playbooks')) {
-    const { data, hash } = await readYaml(file)
+  for (const { file, data, hash, error } of await hostFiles('playbooks')) {
+    if (error) throw error
     if (engineOnlyErrors(data, file, errors)) continue
     if (!validate(await validator(),'playbook', data, file, errors)) continue
     if (projectOnlyTooling(data, file, errors)) continue
@@ -121,8 +130,8 @@ export async function loadConfig ({ root = CONFIG_ROOT, hostDir = hostConfigDir(
 
   // Per-project source and integration settings, optional.
   const projects = new Map()
-  for (const { name, file } of await hostFiles('projects')) {
-    const { data, hash } = await readYaml(file)
+  for (const { name, file, data, hash, error } of await hostFiles('projects')) {
+    if (error) throw error
     if (!validate(await validator(),'project', data, file, errors)) continue
     const problems = infrastructureErrors(data.infrastructure)
     if (new Set((data.evidence ?? []).map(e => e.name)).size !== (data.evidence ?? []).length) problems.push('evidence names must be unique')
