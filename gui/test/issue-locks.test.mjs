@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { acquire, currentOwner } from '../server/runtime/lock.mjs'
 import { acquireIssueLock, admissionLockFile } from '../server/issue-locks.mjs'
 import { bundleFiles, archivedIdHolders } from '../server/issue-bundle.mjs'
+import { createHandoffRecorder, readHandoff } from '../server/handoffs.mjs'
 import { createSupervisor } from '../server/supervisor.mjs'
 import { engineFixture, cleanupFixtures } from './fakes/fixture.mjs'
 
@@ -130,6 +131,23 @@ export default async function (t) {
       })
       t.eq('a dead owner\'s lock is taken over and the delete completes', [deleted.deleted, await exists(e.path)], [true, false])
       t.eq('during removal the public path is gone, its lock cannot be taken or recreated, and writers are refused', unpublished, [false, 'ISSUE_MOVED', false, 404])
+    }
+
+    t.section('reusing a deleted issue id before the next supervisor observation')
+    for (const packed of [false, true]) {
+      const title = packed ? 'Reuse packed id' : 'Reuse folder id'
+      const original = await fresh(title)
+      const recorder = createHandoffRecorder({ issuesDir: ISSUES })
+      const request = { project: P, issueId: original.id, by: 'operator' }
+      await recorder.request({ ...request, playbook: 'old' })
+      if (packed) await issues.setIssueArchived(P, original.id, true)
+      else await markArchived(original)
+      t.eq(title + ' keeps the archive history', (await readHandoff(ISSUES, P, original.id)).requests[0].playbook, 'old')
+      await issues.deleteIssue(P, original.id)
+      t.eq(title + ' gets the same id', (await fresh(title)).id, original.id)
+      t.eq(title + ' has no cached request', await recorder.operatorRequest(request), null)
+      await recorder.request({ ...request, playbook: 'new' })
+      t.eq(title + ' only records the new request', (await readHandoff(ISSUES, P, original.id)).requests.map(r => r.playbook), ['new'])
     }
 
     t.section('a delete that fails after moving the folder aside')

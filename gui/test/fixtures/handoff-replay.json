@@ -1,0 +1,130 @@
+{
+  "origin": "reconstructed",
+  "note": "Not recorded history. 31 invented intervals whose count, total, median, hour-long share and overlaps equal the aggregates of one 48-hour report; which issue overlapped what, and when, is invented. The baseline is fitted to the report and is no evidence for it.",
+  "assumed": [
+    "every automatic start was refused at the end of its triage for something temporary that was gone at once",
+    "firstStartMin is when somebody started the issue without an offer",
+    "every issue is autonomous, inside the campaign, unrelated to the others and equally ranked",
+    "triageMin and codingMin, how long each issue's triage and coding run take: the report gives no duration of any phase but the wait, so these are invented, fitted to nothing, and the same before and after"
+  ],
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "maxConcurrent": 4,
+  "projects": [
+    "a-project",
+    "b-project",
+    "c-project"
+  ],
+  "verification": [
+    {
+      "from": 0,
+      "to": 235
+    },
+    {
+      "from": 405,
+      "to": 640
+    },
+    {
+      "from": 810,
+      "to": 1045
+    },
+    {
+      "from": 1215,
+      "to": 1450
+    },
+    {
+      "from": 1620,
+      "to": 1855
+    },
+    {
+      "from": 2025,
+      "to": 2260
+    },
+    {
+      "from": 2430,
+      "to": 2665
+    }
+  ],
+  "slotsHeld": [
+    {
+      "from": 235,
+      "to": 305
+    },
+    {
+      "from": 640,
+      "to": 710
+    },
+    {
+      "from": 1045,
+      "to": 1115
+    },
+    {
+      "from": 1450,
+      "to": 1520
+    },
+    {
+      "from": 1855,
+      "to": 1925
+    },
+    {
+      "from": 2260,
+      "to": 2330
+    },
+    {
+      "from": 2665,
+      "to": 2735
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "S1",
+      "verificationHolds": true,
+      "slotsHeld": false,
+      "condition": "only if every hour that overlapped a full verification was really held by its gate, and four concurrent runs never refused a start"
+    },
+    {
+      "id": "S2",
+      "verificationHolds": true,
+      "slotsHeld": true,
+      "condition": "only if every hour that overlapped a full verification was really held by its gate, as in S1, and every other hour at four concurrent runs was a real refusal"
+    },
+    {
+      "id": "S3",
+      "verificationHolds": false,
+      "slotsHeld": false,
+      "condition": "only if none of the overlapping hours was a real block"
+    }
+  ],
+  "issues": [
+    {"id": "issue-01", "project": "a-project", "triageMin": 6, "triagedMin": 8.5, "firstStartMin": 332, "codingMin": 12},
+    {"id": "issue-02", "project": "b-project", "triageMin": 9, "triagedMin": 71.5, "firstStartMin": 333, "codingMin": 16},
+    {"id": "issue-03", "project": "c-project", "triageMin": 12, "triagedMin": 134.5, "firstStartMin": 313, "codingMin": 19},
+    {"id": "issue-04", "project": "a-project", "triageMin": 16, "triagedMin": 231, "firstStartMin": 317, "codingMin": 22},
+    {"id": "issue-05", "project": "b-project", "triageMin": 22, "triagedMin": 467.5, "firstStartMin": 722, "codingMin": 25},
+    {"id": "issue-06", "project": "c-project", "triageMin": 6, "triagedMin": 530.5, "firstStartMin": 724, "codingMin": 28},
+    {"id": "issue-07", "project": "a-project", "triageMin": 9, "triagedMin": 632, "firstStartMin": 722, "codingMin": 30},
+    {"id": "issue-08", "project": "b-project", "triageMin": 12, "triagedMin": 680, "firstStartMin": 732, "codingMin": 12},
+    {"id": "issue-09", "project": "c-project", "triageMin": 16, "triagedMin": 770, "firstStartMin": 795, "codingMin": 16},
+    {"id": "issue-10", "project": "a-project", "triageMin": 22, "triagedMin": 863.5, "firstStartMin": 1133, "codingMin": 19},
+    {"id": "issue-11", "project": "b-project", "triageMin": 6, "triagedMin": 926.5, "firstStartMin": 1135, "codingMin": 22},
+    {"id": "issue-12", "project": "c-project", "triageMin": 9, "triagedMin": 1034, "firstStartMin": 1127, "codingMin": 25},
+    {"id": "issue-13", "project": "a-project", "triageMin": 12, "triagedMin": 1083, "firstStartMin": 1135, "codingMin": 28},
+    {"id": "issue-14", "project": "b-project", "triageMin": 16, "triagedMin": 1259.5, "firstStartMin": 1544, "codingMin": 30},
+    {"id": "issue-15", "project": "c-project", "triageMin": 22, "triagedMin": 1322.5, "firstStartMin": 1546, "codingMin": 12},
+    {"id": "issue-16", "project": "a-project", "triageMin": 6, "triagedMin": 1436, "firstStartMin": 1532, "codingMin": 16},
+    {"id": "issue-17", "project": "b-project", "triageMin": 9, "triagedMin": 1486, "firstStartMin": 1538, "codingMin": 19},
+    {"id": "issue-18", "project": "c-project", "triageMin": 12, "triagedMin": 1580, "firstStartMin": 1610, "codingMin": 22},
+    {"id": "issue-19", "project": "a-project", "triageMin": 16, "triagedMin": 1655.5, "firstStartMin": 1934, "codingMin": 25},
+    {"id": "issue-20", "project": "b-project", "triageMin": 22, "triagedMin": 1718.5, "firstStartMin": 1935, "codingMin": 28},
+    {"id": "issue-21", "project": "c-project", "triageMin": 6, "triagedMin": 1838, "firstStartMin": 1937, "codingMin": 30},
+    {"id": "issue-22", "project": "a-project", "triageMin": 9, "triagedMin": 1889, "firstStartMin": 1941, "codingMin": 12},
+    {"id": "issue-23", "project": "b-project", "triageMin": 12, "triagedMin": 2051.5, "firstStartMin": 2345, "codingMin": 16},
+    {"id": "issue-24", "project": "c-project", "triageMin": 16, "triagedMin": 2114.5, "firstStartMin": 2346, "codingMin": 19},
+    {"id": "issue-25", "project": "a-project", "triageMin": 22, "triagedMin": 2241, "firstStartMin": 2342, "codingMin": 22},
+    {"id": "issue-26", "project": "b-project", "triageMin": 6, "triagedMin": 2292, "firstStartMin": 2344, "codingMin": 25},
+    {"id": "issue-27", "project": "c-project", "triageMin": 9, "triagedMin": 2390, "firstStartMin": 2425, "codingMin": 28},
+    {"id": "issue-28", "project": "a-project", "triageMin": 12, "triagedMin": 2447.5, "firstStartMin": 2756, "codingMin": 30},
+    {"id": "issue-29", "project": "b-project", "triageMin": 16, "triagedMin": 2510.5, "firstStartMin": 2757, "codingMin": 12},
+    {"id": "issue-30", "project": "c-project", "triageMin": 22, "triagedMin": 2642.3, "firstStartMin": 2749, "codingMin": 16},
+    {"id": "issue-31", "project": "a-project", "triageMin": 6, "triagedMin": 2695.4, "firstStartMin": 2746.2, "codingMin": 19}
+  ]
+}

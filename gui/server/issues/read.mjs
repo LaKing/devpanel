@@ -183,6 +183,7 @@ export function readPart (store) {
           resultLabel: disposition.resultLabel ?? null,
           blockedReason: run.blockedReason ?? null,
           playbook: run.playbook?.id ?? null,
+          writesCode: run.playbook?.writesCode ?? (run.revisions?.length || run.moduleLocks ? true : null),
           intent: run.playbook?.intent ?? null,
           live: LIVE_RUN.includes(run.status),
           reconcilePending: reconcilePending(run),

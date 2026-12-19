@@ -6,6 +6,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { reconcilePending } from '../runtime/run-control.mjs'
 import { acquireIssueLock, admissionLockFile, removeAllSettled, withIssueLock } from '../issue-locks.mjs'
+import { removeHandoff } from '../handoff-files.mjs'
 import { unrecordedCleanup, unrecordedRefusal } from '../runtime/cleanup-barrier.mjs'
 import { ARCHIVE_FILE, archiveState } from '../issue-archive.mjs'
 import { archiveRoot, archivedIdHolders, bundleFiles, deletePacked, packIssue, packedSummary, refuseArchiveOverBundle, unpackIssue } from '../issue-bundle.mjs'
@@ -277,6 +278,7 @@ export function lifecyclePart (store) {
         const summary = await packedSummary(store.ISSUES_DIR, project, id)
         await seams.whileLocked?.(null)
         await deletePacked(store.ISSUES_DIR, project, id, { removeFile: seams.removeFile })
+        await removeHandoff(store.ISSUES_DIR, project, id)
         await writeJson(path.join(store.ISSUES_DIR, project, '.deleted-issues', id + '.json'), { project, id, runIds: (summary?.results ?? []).map((r) => r.runId), deletedAt: new Date().toISOString(), packed: true })
         return { project, id, deleted: true }
       }
@@ -298,7 +300,8 @@ export function lifecyclePart (store) {
         try {
           await seams.afterUnpublish?.(moved)
           // What is kept beside a bundle of this id is that issue's, not this folder's.
-          if (!holders.length) await removeAllSettled([files.notes, files.repeatLookup], seams.removeFile)
+          if (!holders.length) await removeHandoff(store.ISSUES_DIR, project, id, file =>
+            removeAllSettled([files.notes, files.repeatLookup, file], seams.removeFile))
           await fs.rm(removing, { recursive: true, force: true })
           await writeJson(path.join(path.dirname(dir),'.deleted-issues',id+'.json'), {project,id,runIds,deletedAt:new Date().toISOString()})
         } catch (error) {

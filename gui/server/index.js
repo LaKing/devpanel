@@ -21,6 +21,8 @@ import { sourceState } from './staleness.mjs'
 import { topSupervisorService } from './top-supervisor-service.mjs'
 import { stopAllProjectActions } from './project-actions.mjs'
 import { createSupervisor } from './supervisor.mjs'
+import { createHandoffRecorder } from './handoffs.mjs'
+import { codingPlaybooks } from './recommended-starts.mjs'
 import { createFullVerification } from './full-verification.mjs'
 import { createCycleRuns } from './full-verification-run.mjs'
 import { createOwnerInput } from './owner-input.mjs'
@@ -355,7 +357,10 @@ if (hostSettings().resumeAfterShutdown) {
   if (resumed.length || refused.length) console.log(`              ${resumed.length} run(s) stopped by the last shutdown resumed, ${refused.length} refused and left stopped`)
 }
 let previousSupervisorState = null
-ctx.topSupervisor = await topSupervisorService({ issues, supervisor: ctx.supervisor, modelPerformance: ctx.modelPerformance, consult, verification: ctx.cycleRuns,
+// What issues waited for between triage and coding (handoffs.mjs): the supervisor's readings, and starts people ask for.
+ctx.handoffs = createHandoffRecorder({ issuesDir: issues.ISSUES_DIR })
+ctx.codingPlaybook = async (id) => codingPlaybooks(await loadConfig({ root: process.env.DEVPANEL_CONFIG_ROOT ?? CONFIG_ROOT }).catch(() => null)).has(id)
+ctx.topSupervisor = await topSupervisorService({ issues, supervisor: ctx.supervisor, modelPerformance: ctx.modelPerformance, consult, verification: ctx.cycleRuns, handoffs: ctx.handoffs, codingPlaybook: ctx.codingPlaybook,
   decisions: ({ spending }) => (ctx.wakeAdvisor = createAdvisor({ spending, availability: availabilityStore, loadProvider })),
   emit: (event) => {
     // A working call's streamed output: its own channel, so it does not make

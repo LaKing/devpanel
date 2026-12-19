@@ -831,7 +831,39 @@ so the limit never hides an issue from them.
 
 **A row's state** is `ready` (no run on record, nothing in the way), `blocked`, `running`
 (its latest run is live or paused) or `decide` (an earlier run ended, so another is a
-judgement: it is never offered as next, unless a start of it was refused as occupied).
+judgement: it is never offered as next, unless a start of it was asked for and refused for
+something temporary, which `refusedStart` then says). Two starts count: the supervisor's own
+`start_run` (occupied, an open prerequisite, a spending window) and a triage's automatic start
+(below). A later run of the issue ends either. Each is judged as the playbook that was refused, with its own options:
+what holds the recommended coding start does not hold a refused triage, and the reverse.
+
+**Several starts of one issue.** Starts that differ in playbook or run options (other participants) are separate, and
+each keeps its own blocks in the offer, the wake and the handoff record. On offer is one that could go now, a coding one
+before a read-only one; when none could, the row shows what holds the one asked for last. `refusedStart` names its
+playbook and `runOptions`, and `otherStarts` the issue's others, each with its `blockedBy` kinds: three at most, those that
+could go first, with `otherStartsOmitted` counting the rest, which are judged, offered and told all the same. A coding start that
+becomes free is news once even while another start of the issue is on offer; a read-only one only when none was.
+
+A refused `start_run` is kept (playbook, options, cost ceiling; with it the issue's others refused before it, each once,
+however many) over Stop and a new activation, as an offer only: it is
+on offer when the campaign, limits and admission of that moment allow it, and authorizes nothing. The supervisor needs a
+new preview and its own `start_run`. A disposition, a later run or a New session drops it. A state file from before this
+kept only the time: that stays an offer with `at` alone, which names no playbook, options or cost and takes none from the
+recommendation. It waits for what holds every start of the issue, and for the modules its triage named.
+
+**A refused automatic start.** A triage with autoStart attempts its recommendation once
+(`runs/<id>/auto-start.json`, execution-contract.md "autoStart"), and nothing attempts it again. The
+refusal says whether it was temporary (`retryable`). While that triage is the issue's latest run, its
+verdict autonomous and its refusal temporary, the row is on offer like a `ready` one as soon as nothing
+blocks it: the supervisor previews it and starts it with `start_run`, through every admission, or does
+not. A record written before `retryable` existed is recognised by its exact text and origin
+(`auto-start-legacy.mjs`); one that is not recognised stays a `decide` row, and the `handoffs` command
+names it.
+
+**Oldest first.** `next` is the first row on offer by focus, priority, prerequisites and age, and stays
+next until it is started, blocked or settled. An issue's age is when it was opened (`openedAt`, else the date in its id),
+not how long it could have started; `eligibleSince` says that beside it.
+The instructions ask for `next` among equals, or a stated reason.
 
 **What blocks it** is `blockedBy[]`, each `{kind, ..., until: {event, at}}`. `at` is a
 time only when one is known, and null otherwise; nothing is estimated.
@@ -843,10 +875,16 @@ time only when one is known, and null otherwise; nothing is estimated.
 | `module-lock` | `modules` the issue's triage named that another live run of the same module pool holds, or that a waiting run's recorded decision reserves, and `holders` (module, run, project, issue; a waiter with `reserved: true`, `since`, `behind` (who holds the module now) and `state`) | `module-lock`: the holding run ends and its locks are released, or the waiter takes its modules | null |
 | `own-run` | the run, its status | it settles, or its question is answered | null |
 | `owner-input` | the run | the owner answers on the issue page | null |
-| `report-trust` | | an operator starts it from the panel (a report the supervisor may only assess stays `ready`, with `allowedPlaybooks`) | null |
+| `report-trust` | | an operator starts it from the panel, or lets its reporter start more (a report the supervisor may only assess stays `ready`, with `allowedPlaybooks`) | null |
 | `launch-unresolved` | | an operator reconciles the launch | null |
 | `failed-launch` | the reason; `advisory`, as the guard is keyed on inputs the queue does not read | the inputs change, or an operator authorizes a retry | null |
 | `start-limit` | used, limit | an operator raises `maxStartsPerIssue` or begins a New session | null |
+| `report-trust` | the playbook, on an assess-only report whose refused or recommended start it does not admit | the same | null |
+| `checkout-held` | the playbook, when only that one cannot run beside the live run (a release beside a release) | that run settles | null |
+| `start-unverified` | the playbook, and what could not be read: its configuration, a hold, the freeze, module locks | it can be read | null |
+| `verification-gate` | the playbook, the cycle | the full verification cycle ends | null |
+| `model-held` | the playbook, each held model with its seat and recorded reset | the hold ends or a person clears it | null |
+| `spending-window` | the limit a refused start is still over, at its own cost ceiling | the window rolls | next UTC day or month |
 | `unreadable-run` | the run records | a person establishes what they hold | null |
 
 **Module locks.** A framework project and its instances (`framework:` in
@@ -873,8 +911,11 @@ start carries it on.
 What stops every start is said once, as `canStartNow` and `because[]`: `finishing`,
 `session-starts`, `concurrency` (a live run settles) and, only where allowances are
 enforced, `spending-window`, the one block with a known time: the next UTC day or month.
-A model's availability has its own time, but belongs to a model and no playbook is
-chosen yet, so `seatModels` says it. Repository faults, base-policy refusals and stale
+A model's availability has its own time, but belongs to a model, and before a triage no
+playbook is chosen, so `seatModels` says it. A finished triage has chosen one:
+a block that names a playbook is what `start()` or its admission would refuse that one for now
+(`recommended-starts.mjs`), and says nothing of another; a read-only playbook starts during a
+cycle and takes no modules. Repository faults, base-policy refusals and stale
 previews are not in the queue: they need a playbook and git, so `readiness` and
 `start_run` still say those.
 
@@ -885,17 +926,32 @@ is refused on (`supervisor.checkoutHolder`: a live run with a live lock owner, h
 was started, and this process's own), so it sees runs the supervisor does not own. Another
 issue's ordinary run holds nothing. It reads the module pools' locks the same way
 (`supervisor.moduleLockReading`). If an issue that waited at the last reading for a
-checkout, a module lock, a concurrency slot, a spending window or a prerequisite could start now, a
+checkout, a module lock, a concurrency slot, a spending window, a full verification, a held model or a prerequisite could start now, a
 `capacity-freed` event wakes the supervisor, with `freed` (`checkout-released`, `module-lock-released`, `concurrency-freed`, `spending-window-rolled`,
-`dependency-settled`) and `next`. A run's module locks are released when it ends (a paused
+`dependency-settled`, `verification-ended`, `model-available`, `start-verified`, the others in the table below, and `refusal-cleared` for a refused automatic start whose reason was gone before any reading saw it) and `next`. A run's module locks are released when it ends (a paused
 run keeps them), so the release of a module is told like the release of a checkout. It never goes through the wake filter, which can hold a
 resolved ending for 15 minutes; what the filter holds rides along. An event already queued
 in that poll carries it as `capacityFreed` instead of costing a second call. It is an offer:
 the mission decides, and `action: null` is a fine answer.
 
+Every kind of block, and how its end is told:
+
+| Block | Told as |
+| --- | --- |
+| `checkout-held`, `module-lock`, `verification-gate`, `model-held`, `dependency`, `start-unverified` | `checkout-released`, `module-lock-released`, `verification-ended`, `model-available`, `dependency-settled`, `start-verified` |
+| `spending-window`, `concurrency` | `spending-window-rolled`, `concurrency-freed` |
+| `report-trust` | `trust-raised`: a person let the reporter start more |
+| `owner-input` | `owner-answered`, when the answer itself started nothing |
+| `unreadable-run` | `run-record-settled` |
+| `launch-unresolved` | `launch-reconciled` |
+| `failed-launch` | `launch-retry-authorized` |
+| `own-run` | `run-ended`, only for a start asked for while that run was live; else the run's ending is its own event |
+| `module-lock` with `waiting: true` on a running row | nothing: that run takes the module itself |
+| `start-limit`, `session-starts`, `finishing` | nothing: only Start or New session ends them, and the first prompt after either carries the queue |
+
 A poll reads the queue again only when what it already holds of the queue's inputs moved:
 the listings with each issue's latest run, the owned runs, the session's counters and
-campaign. With nothing moved it reads it once per idle interval (`queueIdleMs`, ten polls:
+campaign, the full verification cycle in effect. With nothing moved it reads it once per idle interval (`queueIdleMs`, ten polls:
 30 seconds), which is when it learns what no poll holds: a lock or a wait that changed
 under a live run with no step recorded, a spending window rolling over, a reporter's
 level, a project file. Reading the queue reads the whole configuration and walks every
@@ -912,6 +968,58 @@ can show its capacity free before its ending has been observed; the news then wa
 so both arrive in one call. A run's status is written before its lock is released, so its
 ending can also wake first and the release be told by the next poll: one more call, when no
 prompt in between showed it.
+
+### From triage to coding
+
+What each issue waited for between its first completed triage and its first coding run is written down while it
+waits (`gui/server/handoffs.mjs`): no run record can say later why nothing was running. One file per issue,
+`issues/.handoffs/<project>/<issue>.json`, beside the issue folders, so archiving leaves it readable and deleting the
+issue removes it. Permanent deletion retires the cached history and waits for pending writes. A new issue that reuses
+the same id starts with no requests or waiting time from the old issue, even between readings.
+The recorder takes the ready queue's own readings (each poll's and prompt's) and reads the queue itself only
+after 30 seconds without one: during a long model call, and while the supervisor is stopped. Nothing reads it to
+decide a start. Only an issue that has its folder gets a file.
+
+What is recorded is what holds the coding starts the issue could have, whatever else runs on it or is on offer for it:
+those the supervisor may make (its own refused `start_run`, the refused automatic start), else the one a person asked for,
+else the recommended one. One of them free is enough: with a start the supervisor may make, that time is `eligible-idle`,
+and what holds the issue's other coding starts is kept as secondary. A person's request is kept with the options that
+decide its admission (participants, isolation, base, symlinks, delivery, environment) until a later run or a newer triage;
+it is measured only, never an offer, news or an authorization: once nothing holds it the time is `decisions`
+(`start-refused`), since a person asks again. A refused start kept as a time only may have been a coding start or not: when
+nothing else says one was asked for or refused, its time is `unknown` (`refused-start-unidentified`) unless a block named
+above it holds it. Each instant has one primary cause, the first that holds, and keeps the others as secondary, so the buckets add up to
+the interval: `verification-gate`, `module-lock`, `capacity` (the checkout), `model-held`, `prerequisites`,
+`decisions` (the owner, trust, limits a person raises, a stopped supervisor, autoStart never set, a final refusal),
+`planned-deferral`, `campaign-scope`, `capacity` (slots, reservations, spending), `eligible-idle`, `unknown`.
+`eligible-idle` is decided from blocks and authorization, not from whether the issue was offered, and says which kind
+it was (`offered-not-started`, `model-turn-running`). `unknown` is what nobody observed for more than 90 seconds, the
+time between two panel processes however short, a refusal that is not recognised or does not say what it refused, and a condition or triage setting
+that could not be read; nothing is guessed. A triage whose autoStart was switched off is a planned deferral
+until the first recorded request for a coding start (`start_run` with a matching preview, or a person's start), then
+judged like any other issue. Limits of the supervisor's own starts are never held against an issue outside its
+campaign.
+
+```sh
+npm run --silent handoffs -- [--project <id>] [--from <utc>] [--to <utc>]
+```
+
+prints it as JSON, archived issues included: time to start and eligible idle (median, P90), each bucket's share, the
+phases (triage, handoff, first coding run), triage start to delivery, retries apart from the first attempt, and refusals
+it does not recognise. Per project, `oldestEligible` is the issue opened first of those eligible at a reading at most two
+minutes old, with `openedAt` and `eligibleSince`; when the last reading is older, the issue is `lastSeenEligible`, with
+`observedAt`, and nothing is said of now. The period selects by when the first coding run started. Which runs wrote code
+is read from the run's own configuration (`playbook.writesCode` on its record, else its snapshot), so a playbook changed
+or removed since changes nothing; a packed run with neither is told by its revisions and module locks, and is named in
+`unreadable` when its playbook is unknown too. Issues from before this was recorded read as `unknown`.
+
+`node tools/handoff-replay.mjs [--input <file>] [--latency <seconds>,...]` (in `gui/`) replays a busy period on a virtual
+clock, with and without the offers of refused automatic starts, over the real queue, wake and attribution code. Its
+shipped input is reconstructed from one report's totals, and its model latency and the durations of every triage and
+coding run are assumed: it compares two schedulers under stated conditions and is no measurement. It prints every phase
+of both. Only the handoff can differ: triage and coding are the same input to both, so its end-to-end figures hold for
+those assumed durations alone, and `pairedCutMin` is the difference issue by issue. To measure a change, run `handoffs` over comparable periods before and
+after it, with at least 30 delivered issues each, beside the quality figures of `npm run overview`.
 
 ### Starting a full verification cycle
 

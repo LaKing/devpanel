@@ -3,6 +3,7 @@ import { issuesPage, overviewFor, readResult } from '../supervisor-payload.mjs'
 import crypto from 'node:crypto'
 import { remainingBudget } from '../supervisor-summary.mjs'
 import { CONTEXT_BLOCKS } from '../supervisor-context.mjs'
+import { rememberStart } from '../ready-queue.mjs'
 import { fail, MAX_CONTINUES, PRODUCTION_MODES, AUTHORIZATION_OPTIONS, releaseAuthorization, MAX_CONSULTS } from './basics.mjs'
 
 export function actionsPart (ts) {
@@ -132,23 +133,32 @@ export function actionsPart (ts) {
         const p = ts.state.previews[a.previewId]
         if (p?.kind === 'full-verification') throw fail('This is a Full verification preview: start_verification starts it')
         if (!p || p.project !== a.project || p.issueId !== a.issueId) throw fail('A matching preview is required')
+        // Asked for, whatever becomes of it (handoffs.mjs): from here an issue whose automatic start was switched off waits for this.
+        const coding = Boolean(await ts.tools.codingPlaybook?.(p.playbook))
+        if (ts.tools.handoffs && coding) await ts.tools.handoffs.request({ project: a.project, issueId: a.issueId, by: 'supervisor', playbook: p.playbook })
+        const key = `${a.project}/${a.issueId}`
+        // A start refused for something temporary says this issue was wanted, whatever its earlier runs: it is offered when that clears.
+        // Kept with what was refused, so that playbook's own conditions are read (recommended-starts.mjs). It authorizes nothing.
+        const remember = () => {
+          (ts.state.capacityRefused ??= {})[key] = rememberStart({ ...ts.state.capacityOffered, ...ts.state.capacityRefused }[key], { at: new Date(ts.clock.now()).toISOString(), playbook: p.playbook, coding, maxCostUsd: p.maxCostUsd ?? null, ...(Object.keys(p.runOptions ?? {}).length ? { runOptions: p.runOptions } : {}) })
+        }
         // An open prerequisite, or a reported issue whose trust does not reach this
         // playbook: the same admission an automatic start after a triage passes
         // (start-admission.mjs), asked before any budget or ledger.
         const refused = ts.tools.startAdmission ? await ts.tools.startAdmission({ ...a, playbook: p.playbook }) : null
+        if (refused?.code === 'dependencies') remember()
         if (refused) throw fail(refused.message)
         // A production release (or staging-then-production) is the operator's decision:
         // only an Authorize answer to the question bound to this very preview starts it.
         const authorization = releaseAuthorization(ts.state, a.previewId, p)
         if (authorization.refused) throw fail(authorization.refused)
-        // A start refused as occupied says this issue was wanted, whatever its earlier runs: it is offered when capacity frees.
-        const key = `${a.project}/${a.issueId}`
         let r
         try { r = await ts.startGate.start(p) } catch (e) {
-          if (e.retryable) (ts.state.capacityRefused ??= {})[key] = new Date().toISOString()
+          // A spending window rolls on its own; what it refused is tested at this start's own cost.
+          if (e.limit || e.retryable) remember()
           throw e
         }
-        if (ts.state.capacityRefused) delete ts.state.capacityRefused[key]
+        for (const kept of ['capacityRefused', 'capacityOffered']) if (ts.state[kept]) delete ts.state[kept][key]
         if (authorization.question) authorization.question.authorizes.usedBy = { launchId: r?.launchId ?? null, runId: r?.runId ?? null, at: new Date().toISOString() }
         delete ts.state.previews[a.previewId]
         return r

@@ -6,6 +6,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { systemClock } from '../clock.mjs'
 import { WALL_CLOCK_RULE } from '../wall-clock.mjs'
+import { locksModules } from '../module-locks.mjs'
 import { runDir, readJson } from './paths.mjs'
 import { inspectRunJournal, inspectJournalReadOnly } from './journal.mjs'
 
@@ -88,7 +89,9 @@ export async function initRun (issuePath, { runId, issue, resolved, clock = syst
       // YAML changes this and nothing else about it, so later statistics group
       // the edited configuration apart instead of silently rewriting what the
       // older runs were runs OF.
-      configHash: resolved.configHash ?? null
+      configHash: resolved.configHash ?? null,
+      // Whether this configuration writes code (records revisions), for readers that outlive its playbook (handoffs.mjs).
+      writesCode: locksModules(resolved)
     },
     status: 'pending',
     outcome: null,

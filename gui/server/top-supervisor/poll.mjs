@@ -43,7 +43,7 @@ export function pollPart (ts) {
   const LIVE = live
 
   async function settleStop () {
-    clearInterval(ts.timer)
+    ts.clock.clearInterval(ts.timer)
     // An activation that ended on the supervisor's own account (its model failed or ran
     // out, its replies could not be read, a limit of its own was reached) leaves its runs
     // alone: they are healthy work under the run supervisor, and stopping them here once
@@ -205,7 +205,7 @@ export function pollPart (ts) {
       // Nothing routine is held for ever: past the limit, what was deferred wakes on
       // its own. What is outside the campaign, or a live run's progress, starts no timer; it rides with the next wake.
       const timed = ts.state.deferred?.find((d) => !d.outside && !d.progress)
-      if (timed && !ts.state.queue.some((e) => e.type === 'deferred-events') && Date.now() - Date.parse(timed.at) >= ts.maxDeferMs) {
+      if (timed && !ts.state.queue.some((e) => e.type === 'deferred-events') && ts.clock.now() - Date.parse(timed.at) >= ts.maxDeferMs) {
         ts.state.queue.push({ type: 'deferred-events', reason: `held for ${Math.round(ts.maxDeferMs / 60000)} minutes without a waking event` })
       }
       await ts.noticeFreedCapacity(listed)
@@ -222,10 +222,12 @@ export function pollPart (ts) {
    * activation is running. A refusal is returned, never retried here.
    */
   async function autoStart ({ project, issueId, playbook, triageRunId }) {
-    if (!['active', 'working'].includes(ts.state.status) || ts.state.finishing || ts.closing) throw fail(`The supervisor is ${ts.state.finishing ? 'finishing' : ts.state.status}; it starts nothing automatically`, 409)
+    if (!['active', 'working'].includes(ts.state.status) || ts.state.finishing || ts.closing) throw Object.assign(fail(`The supervisor is ${ts.state.finishing ? 'finishing' : ts.state.status}; it starts nothing automatically`, 409), { code: 'supervisor-inactive', retryable: true })
     const result = await ts.tools.preview({ project, issueId, playbook, runOptions: {} })
     if (!result?.ok) throw fail(`The recommended playbook ${playbook} does not resolve: ${(result?.errors ?? []).map((e) => e.message).join('; ') || 'unknown error'}`, 422)
-    const started = await ts.startGate.start({ project, issueId, playbook, runOptions: {}, configHash: result.configHash, maxCostUsd: result.limits?.budgets?.maxCostUsd ?? null })
+    const maxCostUsd = result.limits?.budgets?.maxCostUsd ?? null
+    // A spending window's refusal depends on what the start would have reserved: kept with it.
+    const started = await ts.startGate.start({ project, issueId, playbook, runOptions: {}, configHash: result.configHash, maxCostUsd }).catch((error) => { throw error.limit ? Object.assign(error, { maxCostUsd }) : error })
     ts.message('system', `Started ${playbook} on ${project}/${issueId} (run ${started.runId}), recommended by triage run ${triageRunId}.`)
     await ts.save()
     return started

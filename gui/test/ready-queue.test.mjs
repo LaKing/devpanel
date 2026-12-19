@@ -1,5 +1,5 @@
 import { openDependencies } from '../server/issue-dependencies.mjs'
-import { buildReadyQueue, freedSince, queueFingerprint, queueObservation, shownQueue } from '../server/ready-queue.mjs'
+import { buildReadyQueue, freedSince, queueFingerprint, queueObservation, shownQueue, startId } from '../server/ready-queue.mjs'
 
 export const name = 'the ready queue: order, what blocks each issue and until when, campaign scope, what freed'
 
@@ -161,5 +161,109 @@ export default async function (t) {
     const one = await build([issue('a')], { now: 1000 }), two = await build([issue('a')], { now: 2000 })
     t.eq('time changes nothing', queueFingerprint(shownQueue(one)), queueFingerprint(shownQueue(two)))
     t.ok('a change does', queueFingerprint(shownQueue(one)) !== queueFingerprint(shownQueue(await build([issue('a'), issue('b')]))))
+  }
+
+  // A finished triage recommends a playbook; its automatic start was refused for something temporary.
+  const triaged = (id, over = {}) => issue(id, { latestRun: { runId: `t-${id}`, status: 'completed', live: false }, ...over })
+  const fact = (id, over = {}) => ({ [`${P}/${id}`]: { waiting: true, triageRunId: `t-${id}`, playbook: 'prompt', verdict: 'autonomous', autoStart: true, refusal: { state: 'temporary', at: '2026-01-02T00:00:00.000Z' }, gate: null, held: [], maxCostUsd: 2, ...over } })
+
+  t.section('a temporarily refused automatic start is on offer again, and only that')
+  {
+    const open = await build([triaged('a')], { recommended: fact('a') })
+    t.eq('offered, still a row that had a run', [open.next?.id, open.rows[0].state, open.rows[0].refusedStart.playbook], ['a', 'decide', 'prompt'])
+    for (const [label, over, row = {}] of [
+      ['a final refusal', { refusal: { state: 'final' } }], ['an unrecognised one', { refusal: { state: 'unrecognised' } }], ['no refusal', { refusal: null }],
+      ['autoStart off', { autoStart: false }], ['a verdict that is not autonomous', { verdict: 'too-large' }], ['a newer run', {}, { latestRun: { runId: 'later', status: 'failed', live: false } }]
+    ]) t.eq(`${label}: not offered`, (await build([triaged('a', row)], { recommended: fact('a', over) })).next, null)
+    const refused = { [`${P}/a`]: '2026-01-03T00:00:00.000Z' }, later = { latestRun: { runId: 'later', status: 'failed', live: false, startedAt: '2026-01-04T00:00:00.000Z' } }
+    t.eq('a refused start_run no longer counts once a later run began', (await build([triaged('a', later)], { refused })).next, null)
+  }
+
+  t.section('each thing that held it frees it once')
+  {
+    const cases = [
+      ['verification-ended', { recommended: fact('a', { gate: { cycleId: 'c' } }) }, 'verification-gate'],
+      ['model-available', { recommended: fact('a', { held: [{ model: 'm', role: 'planner', until: null }] }) }, 'model-held'],
+      ['checkout-released', { recommended: fact('a'), holders: { [P]: { issueId: 'x', runId: 'r' } } }, 'checkout-held'],
+      ['module-lock-released', { recommended: fact('a'), moduleConflicts: { [`${P}/a`]: [{ module: 'm', runId: 'r' }] } }, 'module-lock']
+    ]
+    const free = await build([triaged('a')], { recommended: fact('a') })
+    for (const [reason, over, kind] of cases) {
+      const held = await build([triaged('a')], over)
+      t.eq(`${kind}: not offered`, [held.next, kinds(held.rows[0])], [null, [kind]])
+      t.eq(`${reason}: told`, freedSince(queueObservation(held), free)?.freed.map((f) => f.reason), [reason])
+    }
+    t.eq('then it is no news', freedSince(queueObservation(free), free), null)
+    t.eq('one nobody saw refused is news once', freedSince(queueObservation(await build([])), free)?.freed.map((f) => f.reason), ['refusal-cleared'])
+    const fresh = await build([issue('a')], { recommended: {} })
+    t.eq('a gate is said of the recommended playbook only: an issue without one can be triaged meanwhile', fresh.next?.id, 'a')
+  }
+
+  t.section('a start is held by what is in the way of ITS playbook')
+  {
+    const key = `${P}/a`, at = '2026-01-03T00:00:00.000Z', off = { autoStart: false, refusal: null }
+    const held = [{ model: 'm', role: 'planner', until: null }], lock = { moduleConflicts: { [key]: [{ module: 'm', runId: 'r' }] } }
+    const own = (over) => ({ coding: true, gate: null, held: [], maxCostUsd: 2, ...over })
+    const ask = (playbook, facts, over = {}) => build([triaged('a')], { recommended: fact('a', off), refused: { [key]: { at, playbook, coding: facts?.coding ?? false } }, requested: facts ? { [key]: { [startId(playbook)]: facts } } : {}, ...over })
+    const reading = await ask('triage', own({ coding: false }), { recommended: fact('a', { ...off, gate: { cycleId: 'c' }, held }), ...lock })
+    t.eq('a refused read-only start is offered while the recommended coding one is held', [reading.next?.id, reading.next?.refusedStart], ['a', { playbook: 'triage', at }])
+    t.eq('whose own waiting is kept apart, and is not sent to the model', [reading.attribution[key].map((s) => [s.by, s.blockedBy.map((b) => b.kind)]), 'attribution' in shownQueue(reading)], [[['recommended', ['module-lock', 'verification-gate', 'model-held']]], false])
+    const other = await ask('refactoring', own({ held }))
+    t.eq('another playbook than the recommended one waits for its own seat\'s model', [other.next, other.rows[0].blockedBy?.map((b) => [b.kind, b.playbook])], [null, [['model-held', 'refactoring']]])
+    const unread = await ask('refactoring', null), read = await ask('refactoring', own())
+    t.eq('one whose conditions were not read is not offered', [unread.next, kinds(unread.rows[0])], [null, ['start-unverified']])
+    t.eq('and is news once they are', freedSince(queueObservation(unread), read)?.freed.map((f) => f.reason), ['start-verified'])
+    t.eq('nor one of which a part could not be read', kinds((await ask('refactoring', own({ unavailable: 'x' }))).rows[0]), ['start-unverified'])
+    const assess = { reportLevels: { [key]: 'assess' } }
+    const trust = await build([triaged('a')], { recommended: fact('a'), ...assess })
+    t.eq('an assess-only report: its refused coding start is not offered', [trust.next, trust.rows[0].blockedBy?.map((b) => [b.kind, b.playbook])], [null, [['report-trust', 'prompt']]])
+    t.eq('its refused triage is', (await ask('triage', own({ coding: false }), assess)).next?.id, 'a')
+    const two = await build([triaged('a')], { recommended: fact('a'), refused: { [key]: { at, playbook: 'refactoring', coding: true } }, requested: { [key]: { [startId('refactoring')]: own({ held }) } } })
+    t.eq('of two refused starts the one that can go is offered', two.next?.refusedStart?.playbook, 'prompt')
+    t.eq('a release waits for a release', kinds((await ask('deployment', own({ coding: false, holder: { issueId: 'x', runId: 'r' } }))).rows[0]), ['checkout-held'])
+    t.eq('outside the campaign it is no offer', (await ask('refactoring', own(), { state: state({ campaign: { projects: ['o'], leaveReporters: [] } }) })).next, null)
+  }
+
+  t.section('a spending window is tested at what the refused start costs')
+  {
+    const room = { usd: 100, starts: 100, unpricedRuns: 100 }
+    const spending = { active: true, policy: { concurrent: 9, enforceAllowances: true, daily: { ...room, usd: 5 }, monthly: room } }
+    const used = (usd) => ({ day: { committedUsdMicros: usd * 1e6, committedUsd: usd, starts: 0, unpricedRuns: 0 }, month: { committedUsdMicros: usd * 1e6, committedUsd: usd, starts: 0, unpricedRuns: 0 } })
+    const held = await build([triaged('a')], { recommended: fact('a'), spending, usage: used(4) })
+    t.eq('4 of 5 committed and 2 wanted: held, though a smaller start would pass', [held.canStartNow, held.next, kinds(held.rows[0])], [true, null, ['spending-window']])
+    const free = await build([triaged('a')], { recommended: fact('a'), spending, usage: used(0) })
+    t.eq('told when the window rolls', freedSince(queueObservation(held), free)?.freed.map((f) => f.reason), ['spending-window-rolled'])
+    const refused = { [`${P}/a`]: { at: '2026-01-03T00:00:00.000Z', maxCostUsd: 2 } }
+    t.eq('a refused start_run likewise, at its own cost', kinds((await build([triaged('a')], { refused, spending, usage: used(4) })).rows[0]), ['spending-window'])
+  }
+
+  t.section('a refusal kept with its time only takes no cost or playbook from the recommendation')
+  {
+    const room = { usd: 100, starts: 100, unpricedRuns: 100 }, at = '2026-01-03T00:00:00.000Z'
+    const spending = { active: true, policy: { concurrent: 9, enforceAllowances: true, daily: { ...room, usd: 5 }, monthly: room } }
+    const used = { committedUsdMicros: 4e6, committedUsd: 4, starts: 0, unpricedRuns: 0 }
+    const queue = await build([triaged('a')], { recommended: fact('a'), refused: { [`${P}/a`]: at }, spending, usage: { day: used, month: used } })
+    t.eq('the automatic start waits for the window, the unnamed one does not', [queue.next?.refusedStart, queue.next?.otherStarts], [{ at }, [{ playbook: 'prompt', blockedBy: ['spending-window'] }]])
+  }
+
+  t.section('oldest first among equals, shown among the ready ones, and since when')
+  {
+    const recommended = { ...fact('old'), ...fact('new'), ...fact('urgent') }
+    const rows = [triaged('new', { openedOn: '2026-01-05' }), triaged('old', { openedOn: '2026-01-02' })]
+    t.eq('the oldest', (await build(rows, { recommended })).next.id, 'old')
+    t.eq('priority still goes before age', (await build([...rows, triaged('urgent', { openedOn: '2026-01-09', priority: { value: 'urgent' } })], { recommended })).next.id, 'urgent')
+    t.eq('focus before both', (await buildReadyQueue({ issuesByProject: { [P]: rows, o: [issue('b', { openedOn: '2026-01-09' })] }, recommended, state: state({ focus: ['o'] }) })).next.id, 'b')
+    const many = [...Array.from({ length: 35 }, (_, n) => issue(`r-${n}`, { openedOn: '2026-01-01', report: {} })), triaged('old', { openedOn: '2026-01-02' })]
+    const reportLevels = Object.fromEntries(many.filter((i) => i.report).map((i) => [`${P}/${i.id}`, 'none']))
+    t.ok('the display cap keeps it', shownQueue(await build(many, { recommended, reportLevels })).rows.some((r) => r.id === 'old'))
+    const since = await build([triaged('old')], { recommended, eligibleSince: { [`${P}/old`]: '2026-01-03T00:00:00.000Z' } })
+    t.eq('since when it could start is carried over', since.next.eligibleSince, '2026-01-03T00:00:00.000Z')
+  }
+
+  t.section('outside the campaign: read for attribution, never shown or offered')
+  {
+    const queue = await build([triaged('a')], { recommended: fact('a', { gate: { cycleId: 'c' } }), state: state({ campaign: { projects: ['o'], leaveReporters: [] }, startsByIssue: { [`${P}/a`]: 9 } }) })
+    t.eq('its own row, without the limits of the supervisor\'s starts', [queue.rows.length, kinds(queue.outsideRows[0])], [0, ['verification-gate']])
+    t.ok('the model is not sent it', !('outsideRows' in shownQueue(queue)))
   }
 }

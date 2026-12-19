@@ -1,0 +1,292 @@
+{
+  "temporary": {
+    "supervisor concurrency": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Concurrent-run limit reached, including pending launch reservations"
+      }
+    },
+    "policy concurrency": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Refused by concurrent: 2 of 2 concurrent slots are held. Refused until a run finishes."
+      }
+    },
+    "daily usd spent": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Refused by daily.usd: the daily allowance of $5 is spent — $6 is committed, including $1 spent beyond what was reserved — so nothing further is admitted, priced or not. Refused until the next UTC day."
+      }
+    },
+    "daily usd for this ceiling": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Refused by daily.usd: $4 of $5 daily is committed; this would reserve $2 more. Refused until the next UTC day."
+      }
+    },
+    "daily starts": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Refused by daily.starts: 1 of 1 daily run starts are used. Refused until the next UTC day."
+      }
+    },
+    "monthly unpriced runs": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Refused by monthly.unpricedRuns: 1 of 1 monthly runs without a configured cost ceiling are used; give the playbook a maxCostUsd budget or wait. Refused until the next UTC month."
+      }
+    },
+    "gate stopping or finishing": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Supervisor is stopping or finishing; no further starts"
+      }
+    },
+    "gate stopping": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Supervisor stopping"
+      }
+    },
+    "gate stopped before launch": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Supervisor stopped before launch"
+      }
+    },
+    "supervisor stopped": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "The supervisor is stopped; it starts nothing automatically"
+      }
+    },
+    "supervisor recovery-required": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "The supervisor is recovery-required; it starts nothing automatically"
+      }
+    },
+    "service shutting down": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "operator",
+      "refusal": {
+        "by": "run-supervisor",
+        "code": null,
+        "message": "the server is shutting down"
+      }
+    },
+    "issue being started": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "operator",
+      "refusal": {
+        "by": "run-supervisor",
+        "code": null,
+        "message": "a run is already being started for this issue"
+      }
+    },
+    "issue has an active run": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "operator",
+      "refusal": {
+        "by": "run-supervisor",
+        "code": null,
+        "message": "a run is already active for this issue"
+      }
+    },
+    "checkout held": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "operator",
+      "refusal": {
+        "by": "run-supervisor",
+        "code": null,
+        "message": "this run cannot share the project with the live run of issue 2026-11-30-another-issue (an in-place run holds the checkout; release runs keep the staging or deployment target); wait for it to finish"
+      }
+    },
+    "checkout held, through the gate": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "this run cannot share the project with the live run of issue 2026-11-30-another-issue (an in-place run holds the checkout; release runs keep the staging or deployment target); wait for it to finish"
+      }
+    },
+    "model on hold": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "operator",
+      "refusal": {
+        "by": "run-supervisor",
+        "code": null,
+        "message": "model opus-5-5 (coordinator) is exhausted until 2026-12-01T05:00:00.000Z (assumed hold): usage limit reached. Resets later. (observed in run 2026-11-30T00-00-00-000Z-quota). Wait, choose another model, or clear the record."
+      }
+    }
+  },
+  "final": {
+    "session start limit": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Session run-start limit reached: 9 of 9 starts used this session. Raise maxRuns on Start or begin a New session."
+      }
+    },
+    "issue start limit": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Start limit reached for this issue: 3 of 3 starts used this session. Raise maxStartsPerIssue on Start or begin a New session."
+      }
+    },
+    "unresolved reservation": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "This issue has an unresolved launch reservation; reconcile it before retrying"
+      }
+    },
+    "unchanged failed launch": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Unchanged failed launch is blocked: preflight-refused. Resolve the condition or change the relevant launch inputs before retrying."
+      }
+    },
+    "configuration changed": {
+      "triageRunId": "2026-12-01T00-00-00-000Z-legacy",
+      "at": "2026-12-01T00:00:00.000Z",
+      "decision": "start",
+      "reason": null,
+      "playbook": "plan-and-implement",
+      "launchedBy": "supervisor",
+      "refusal": {
+        "by": "supervisor",
+        "code": null,
+        "message": "Launch condition unresolved: Configuration changed since preview; preview again before starting"
+      }
+    }
+  }
+}

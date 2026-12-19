@@ -496,15 +496,23 @@ export default async function (t) {
         // repository (original AC7: only a start that needs no write before its delivery may start during a cycle).
         const make = (policy, store = '/fixture/store.git') => createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot, gitStoreOf: () => store, ...(policy ? { seatFencePolicy: policy } : {}) })
         const start = (sup) => sup.start({ project: 'devpanel-project', issueId: f.issue.id, playbookId: 'implementation', configRoot: f.configRoot })
+        // What the ready queue reads of the freeze for a triage's recommended playbook says what start() does.
+        const { resolvePlaybook } = await import('../server/config/load.mjs')
+        const { resolved } = await resolvePlaybook('implementation', { root: f.configRoot, projectId: 'devpanel-project' })
+        const read = (sup, playbook = resolved, project = 'devpanel-project') => sup.freezeHolds(project, playbook)
         const unfenced = make(null)
+        t.eq('no cycle: the queue reads no gate', await read(unfenced), null)
         await unfenced.freeze('c15w', { projects: ['devpanel-project'], snapshotted })
         const refused = await start(unfenced).catch((error) => error)
         t.eq('turns that cannot be fenced here: the start would be whole and is refused', [refused?.code, refused?.status, refused?.started], ['FULL_VERIFICATION_FREEZE', 409, false])
+        t.eq('and the queue reads it as held by that cycle', await read(unfenced), { cycleId: 'c15w' })
+        t.eq('but not a project outside it, nor a playbook that only reads', [await read(unfenced, resolved, 'other-project'), await read(unfenced, (await resolvePlaybook('analysis', { root: f.configRoot, projectId: 'devpanel-project' })).resolved)], [null, null])
         unfenced.thaw('c15w')
         const storeless = make(() => CONTAINED, null)
         await storeless.freeze('c15s', { projects: ['devpanel-project'], snapshotted })
         const writesBase = await start(storeless).catch((error) => error)
         t.eq('with no Git store its base snapshot would write into the snapshotted project repository, so it is refused', [writesBase?.code, writesBase?.status], ['FULL_VERIFICATION_FREEZE', 409])
+        t.eq('read the same', await read(storeless), { cycleId: 'c15s' })
         storeless.thaw('c15s')
         // The decision of report 041: the destination decides, not whether a store exists. A store the cycle snapshots too
         // (the cycle adds each scope project's store to S) refuses the start just the same.
@@ -515,6 +523,7 @@ export default async function (t) {
         storeInS.thaw('c15g')
         const sup = make(() => CONTAINED)
         await sup.freeze('c15', { projects: ['devpanel-project'], snapshotted })
+        t.eq('a contained one is read as free to start', await read(sup), null)
         const started = await start(sup)
         t.ok('a contained writing run is admitted during the cycle when its base snapshot goes to a Git store the cycle does not snapshot (the admission path; this fixture provisions as before)', Boolean(started?.runId), JSON.stringify(started))
         await sup.settle()

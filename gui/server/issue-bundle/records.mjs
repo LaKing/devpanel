@@ -6,10 +6,11 @@ import path from 'node:path'
 import { renderResult } from '../run-result-step.mjs'
 import { worktreeGitArgs, engineGitEnv } from '../runtime/engine-git.mjs'
 import { readJournalFinding } from '../runtime/store.mjs'
+import { locksModules } from '../runtime/module-locks.mjs'
 import { run, BIG, exists, readJson } from './files.mjs'
 import { journalWorthKeeping } from './packed.mjs'
 
-/** Each run's record, with the configuration hash it was cut from made explicit. */
+/** Each run's record, with the configuration hash it was cut from, and whether that writes code, made explicit. */
 export async function runRecords (dir) {
   const runsDir = path.join(dir, 'runs')
   const out = []
@@ -17,10 +18,10 @@ export async function runRecords (dir) {
     if (!entry.isDirectory() || /^(worktree|workspace)-/.test(entry.name)) continue
     const record = await readJson(path.join(runsDir, entry.name, 'run.json')).catch(() => null)
     if (!record) continue
-    if (!record.playbook?.configHash) {
+    if (!record.playbook?.configHash || record.playbook.writesCode == null) {
       const snapshot = await readJson(path.join(runsDir, entry.name, 'resolved-playbook.json')).catch(() => null)
       const hash = snapshot?.configHash ?? snapshot?.snapshotOf ?? null
-      if (hash) record.playbook = { ...record.playbook, configHash: hash }
+      record.playbook = { ...record.playbook, ...(hash && !record.playbook?.configHash ? { configHash: hash } : {}), ...(record.playbook?.writesCode == null && snapshot?.phases ? { writesCode: locksModules(snapshot) } : {}) }
     }
     // The journal finding and its retirement live beside run.json, not in it: kept on the packed record so time to
     // response (notifications/waits.mjs) still reads when a journal recovery began and was retired or handled.

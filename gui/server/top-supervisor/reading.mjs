@@ -1,7 +1,7 @@
 // Top-level supervisor part: what it reads for a prompt: its runs, the ready queue, the context blocks, and the
 // capacity that became free.
 import { deliveryReading, runReading } from '../supervisor-summary.mjs'
-import { buildReadyQueue, freedSince, queueFingerprint, queueObservation, shownQueue } from '../ready-queue.mjs'
+import { buildReadyQueue, eligible, freedSince, queueFingerprint, queueObservation, shownQueue } from '../ready-queue.mjs'
 import { composeContext } from '../supervisor-context.mjs'
 import { live, OPEN_RUN } from './basics.mjs'
 
@@ -58,8 +58,32 @@ export function readingPart (ts) {
   /** The ready queue now (ready-queue.mjs), from a listing the caller already has, or read here. */
   async function readQueue (listed = null) {
     const issuesByProject = listed ?? Object.fromEntries(await Promise.all((await ts.tools.projects()).map(async ({ id }) => [id, await ts.tools.listIssues(id)])))
-    const { holders, reportLevels, moduleConflicts = {}, moduleWaits = {} } = await ts.tools.readyQueueFacts(issuesByProject)
-    return buildReadyQueue({ issuesByProject, holders, reportLevels, moduleConflicts, moduleWaits, state: ts.state, spending: ts.spending, usage: ts.spending.active ? ts.ledger.usage() : null, ownedIssues: openOwnedIssues(), refused: ts.state.capacityRefused ?? {} })
+    // A refused start stays on offer once it was offered, until it starts: declined or slow, it keeps its place.
+    const refused = { ...ts.state.capacityOffered, ...ts.state.capacityRefused }
+    const { holders, reportLevels, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null } = await ts.tools.readyQueueFacts(issuesByProject, { refused })
+    const queue = await buildReadyQueue({ issuesByProject, holders, reportLevels, moduleConflicts, moduleWaits, recommended, requested, state: ts.state, spending: ts.spending, usage: ts.spending.active ? ts.ledger.usage(ts.clock.now()) : null, ownedIssues: openOwnedIssues(), refused, eligibleSince: ts.state.eligibleSince ?? {}, now: ts.clock.now() })
+    ts.state.eligibleSince = Object.fromEntries(queue.rows.filter((row) => row.eligibleSince).map((row) => [`${row.project}/${row.id}`, row.eligibleSince]))
+    // Written down beside the reading, never waited for: what issues wait for between triage and coding (handoffs.mjs).
+    ts.tools.handoffs?.observe({ queue, recommended, issuesByProject, active: ['active', 'working'].includes(ts.state.status) && !ts.closing, working: ts.state.status === 'working' })
+    return queue
+  }
+
+  /*
+   * The handoff record's own reading, for when no poll or prompt reads the queue: during a long model call, and while
+   * the supervisor is stopped. Only with a sized issue to watch, and it changes nothing the supervisor acts on.
+   */
+  async function watchHandoffs () {
+    if (ts.watching || !ts.tools.handoffs || !ts.tools.readyQueueFacts || ts.closing || ts.tools.handoffs.idleMs() < ts.handoffTickMs) return
+    ts.watching = watchOnce()
+    try { await ts.watching } finally { ts.watching = null }
+  }
+
+  async function watchOnce () {
+    try {
+      const ids = ts.tools.projectIds ? await ts.tools.projectIds() : (await ts.tools.projects()).map((p) => p.id)
+      const listed = Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await ts.tools.listIssues(id)])))
+      if (Object.values(listed).some((rows) => rows.some((i) => i.sizing && !i.disposition))) await readQueue(listed)
+    } catch (e) { ts.monitoringFault('handoffs', e.message) }
   }
 
   /*
@@ -124,16 +148,16 @@ export function readingPart (ts) {
   let queueRead = { at: 0, inputs: null }
 
   const queueInputs = (listed) => JSON.stringify([listed, ts.state.ownedRuns.map((r) => [r.runId, r.status, r.observedStatus ?? null]), ts.state.limits, ts.state.starts ?? 0,
-    ts.state.startsByIssue ?? null, ts.state.launches ?? null, ts.state.failedLaunches ?? null, ts.state.campaign ?? null, ts.state.focus ?? null, Boolean(ts.state.finishing), ts.state.capacityRefused ?? null])
+    ts.state.startsByIssue ?? null, ts.state.launches ?? null, ts.state.failedLaunches ?? null, ts.state.campaign ?? null, ts.state.focus ?? null, Boolean(ts.state.finishing), ts.state.capacityRefused ?? null, ts.tools.freezeId?.() ?? null])
 
   async function noticeFreedCapacity (listed) {
     if (!ts.tools.readyQueueFacts) return
     try {
       const inputs = queueInputs(listed)
-      if (!capacityHeldBack && inputs === queueRead.inputs && Date.now() - queueRead.at < ts.queueIdleMs) return
+      if (!capacityHeldBack && inputs === queueRead.inputs && ts.clock.now() - queueRead.at < ts.queueIdleMs) return
       const queue = await readQueue(listed)
-      queueRead = { at: Date.now(), inputs }
-      const found = freedSince(ts.state.queueObserved ?? null, queue, { refused: ts.state.capacityRefused ?? {} })
+      queueRead = { at: ts.clock.now(), inputs }
+      const found = freedSince(ts.state.queueObserved ?? null, queue)
       const endingUnseen = found && ts.state.ownedRuns.some((r) => {
         const seen = r.observedStatus ?? r.status
         return live.includes(seen) && (r.status !== seen || (ts.state.queueObserved.holders?.[r.project]?.runId === r.runId && !queue.holders[r.project]))
@@ -143,11 +167,15 @@ export function readingPart (ts) {
       ts.state.queueObserved = queueObservation(queue)
       ts.monitoringFaults.delete('ready-queue')
       if (!found) return
-      if (ts.state.capacityRefused) delete ts.state.capacityRefused[`${found.next.project}/${found.next.id}`]
+      const key = `${found.next.project}/${found.next.id}`
+      if (ts.state.capacityRefused?.[key]) {
+        (ts.state.capacityOffered ??= {})[key] = ts.state.capacityRefused[key]
+        delete ts.state.capacityRefused[key]
+      }
       if (ts.state.queue.length) ts.state.queue.at(-1).capacityFreed = found
       else ts.state.queue.push({ type: 'capacity-freed', ...found })
     } catch (e) { ts.monitoringFault('ready-queue', e.message) }
   }
 
-  return { readRun, absorb, absorbDelivery, openOwnedIssues, queueForPrompt, contextForPrompt, noticeFreedCapacity }
+  return { readRun, absorb, absorbDelivery, openOwnedIssues, queueForPrompt, contextForPrompt, noticeFreedCapacity, watchHandoffs }
 }

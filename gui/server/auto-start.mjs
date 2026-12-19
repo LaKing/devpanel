@@ -3,6 +3,7 @@ import path from 'node:path'
 import * as store from './runtime/store.mjs'
 import { writeJson } from './runtime/persistence.mjs'
 import { startAdmission } from './start-admission.mjs'
+import { legacyTemporaryRefusal } from './auto-start-legacy.mjs'
 
 /*
  * autoStart routing (docs/tactical-playbooks.md "Triage"; execution-contract.md
@@ -21,10 +22,36 @@ import { startAdmission } from './start-admission.mjs'
  * concurrency, ledger reservation, ownership); and in every case the run
  * supervisor's own admission in start(). What happened is written once to
  * runs/<triage run>/auto-start.json and never attempted again; a refusal leaves
- * the recommendation on offer.
+ * the recommendation on offer. It says whether what refused was temporary
+ * (`retryable`): then the ready queue offers the issue once that has cleared, and
+ * the supervisor previews and starts it like any other (ready-queue.mjs).
  */
 
 export const AUTO_START_FILE = 'auto-start.json'
+
+// Refusals that end by themselves or with another issue's work, where the code is all that says so.
+const TEMPORARY_CODES = ['dependencies', 'shutdown', 'no-supervisor']
+// The same for records written before `retryable` was: the codes a start refused as occupied carried.
+const OLD_TEMPORARY_CODES = [...TEMPORARY_CODES, 'MODULE_LOCKED', 'FULL_VERIFICATION_FREEZE', 'ISSUE_BUSY']
+
+/** A refusal as the record keeps it. A spending window (`limit`) also keeps when it rolls and what the start would have reserved. */
+const refusalOf = (by, error) => ({
+  by, code: error.code ?? null, message: error.message,
+  retryable: error.retryable === true || Boolean(error.limit) || TEMPORARY_CODES.includes(error.code),
+  ...(error.limit ? { limit: error.limit, until: error.until ?? null, maxCostUsd: error.maxCostUsd ?? null } : {})
+})
+
+/**
+ * A recorded refusal as the ready queue and the attribution read it, or null when nothing was refused:
+ * `state` temporary | final | unrecognised (an older record that does not say, and that is not known).
+ */
+export function readRefusal (record) {
+  const refusal = record?.refusal
+  if (!refusal || record.startedRunId) return null
+  const old = () => OLD_TEMPORARY_CODES.includes(refusal.code) || legacyTemporaryRefusal(record) ? 'temporary' : refusal.code === 'report-trust' ? 'final' : 'unrecognised'
+  const state = typeof refusal.retryable === 'boolean' ? (refusal.retryable ? 'temporary' : 'final') : old()
+  return { state, at: record.at, message: refusal.message, ...(refusal.maxCostUsd != null ? { maxCostUsd: refusal.maxCostUsd } : {}) }
+}
 
 /** Whether a finished triage starts its recommendation: exactly AC9's conditions. */
 export function decideAutoStart (snapshot, run) {
@@ -63,7 +90,7 @@ export async function routeAutoStart ({ project, issueId, issuePath, runId }, { 
       const issue = await getIssue(project, issueId)
       const refused = await startAdmission({ issue, playbook: decision.playbook }, { ...(read ? { read } : {}), reporters })
       if (refused) {
-        record.refusal = { by: 'start-admission', code: refused.code, message: refused.message }
+        record.refusal = refusalOf('start-admission', refused)
       } else if (run.supervisorLaunchId) {
         if (!supervisorGate) throw Object.assign(new Error('no top-level supervisor is attached to start it'), { code: 'no-supervisor' })
         const started = await supervisorGate({ project, issueId, playbook: decision.playbook, triageRunId: runId })
@@ -73,7 +100,7 @@ export async function routeAutoStart ({ project, issueId, issuePath, runId }, { 
         record.startedRunId = started.runId
       }
     } catch (error) {
-      record.refusal = { by: run.supervisorLaunchId ? 'supervisor' : 'run-supervisor', code: error.code ?? null, message: error.message }
+      record.refusal = refusalOf(run.supervisorLaunchId ? 'supervisor' : 'run-supervisor', error)
     }
   }
   await writeJson(fileOf(issuePath, runId), record)

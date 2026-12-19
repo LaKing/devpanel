@@ -848,6 +848,13 @@ Three properties this shape exists to hold:
   wrong that way costs disk, being wrong the other way destroys the only copy.
   The lock always goes back either way.
 
+## From triage to coding
+
+`npm run --silent handoffs -- [--project <id>] [--from <utc>] [--to <utc>]` prints what issues waited for between their
+triage and their first coding run, archived ones included (docs/top-level-supervisor.md "From triage to coding"). State is
+`issues/.handoffs/<project>/<issue>.json`; `POST /api/projects/:project/issues/:id/runs` with a coding playbook adds the
+request to it, with the run options that decide its admission, whatever becomes of the start.
+
 ## Operator alerts
 
 Web Push alerts for new owner questions and runs that newly need recovery, with the dashboard closed

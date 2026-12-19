@@ -2,8 +2,10 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { decideAutoStart, readAutoStart, routeAutoStart } from '../server/auto-start.mjs'
+import { decideAutoStart, readAutoStart, readRefusal, routeAutoStart } from '../server/auto-start.mjs'
+import { legacyTemporaryRefusal } from '../server/auto-start-legacy.mjs'
 import { startAdmission } from '../server/start-admission.mjs'
+import { createStartGate } from '../server/supervisor-starts.mjs'
 import { createTopSupervisor } from '../server/top-supervisor.mjs'
 
 export const name = 'triage autoStart — the recommended playbook starts after an autonomous triage, under the ordinary admission'
@@ -15,9 +17,12 @@ const snapshotOf = (autoStart) => ({ tactic: 'triage', runOptions: autoStart ===
 const runOf = ({ size = 'minor', verdict = 'autonomous', status = 'completed', disposition = 'accepted', supervisorLaunchId = null } = {}) =>
   ({ status, outcome: 'resolved', ...(supervisorLaunchId ? { supervisorLaunchId } : {}), reportDisposition: { disposition, issues: [], sizing: sizing(size, verdict) } })
 
+const temps = []
+
 /** A finished triage run on disk: its snapshot and record, as routeAutoStart reads them. */
 async function triageOnDisk ({ autoStart = true, ...run } = {}) {
   const issuePath = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-autostart-'))
+  temps.push(issuePath)
   const runId = '2026-11-07T00-00-00-000Z-test'
   const dir = path.join(issuePath, 'runs', runId)
   await fs.mkdir(dir, { recursive: true })
@@ -142,4 +147,51 @@ export default async function (t) {
     t.ok('the supervisor shuts down', true)
     await fs.rm(dir, { recursive: true, force: true })
   }
+
+  t.section('6. a refusal says whether it is temporary')
+  {
+    const plain = { id: 'plain', project: 'p' }
+    const refuse = async (start, over = {}) => {
+      const { issuePath, runId } = await triageOnDisk({ size: 'major', supervisorLaunchId: 'launch' })
+      await routeAutoStart({ project: 'p', issueId: 'plain', issuePath, runId }, { getIssue: async () => plain, supervisorGate: start, ...over })
+      return readAutoStart(issuePath, runId)
+    }
+    const gate = (over, extra = {}) => {
+      const state = { starts: 0, startsByIssue: {}, failedLaunches: {}, ownedRuns: [], launches: [], limits: { maxRuns: 9, maxConcurrent: 1, maxStartsPerIssue: 3 }, ...over }
+      return () => createStartGate({ getState: () => state, save: async () => {}, tools: { getRun: async () => ({ status: 'running' }), start: async () => ({ runId: 'x', status: 'running' }) }, ...extra }).start({ project: 'p', issueId: 'plain', playbook: 'prompt', configHash: 'h', maxCostUsd: 2 })
+    }
+    const full = { launches: [{ id: 'l', project: 'p', issueId: 'o', runId: 'r', status: 'started', runStatus: 'running' }] }
+    const room = { usd: 100, starts: 100, unpricedRuns: 100 }, none = { committedUsdMicros: 0, committedUsd: 0, starts: 0, unpricedRuns: 0 }
+    const spent = { policy: { active: true, policy: { concurrent: 9, enforceAllowances: true, daily: { ...room, starts: 1 }, monthly: room } }, ledger: { usage: () => ({ day: { ...none, starts: 1 }, month: none }) } }
+    const thrown = (message, detail = {}) => async () => { throw Object.assign(new Error(message), detail) }
+    for (const [label, start, state, over] of [
+      ['every slot held', gate(full), 'temporary'], ['a spent window', gate({}, spent), 'temporary'], ['finishing', gate({ finishing: true }), 'temporary'],
+      ['a module lock', thrown('locked', { retryable: true, code: 'MODULE_LOCKED' }), 'temporary'],
+      ['a shutdown', thrown('unused'), 'temporary', { shuttingDown: () => true }], ['no supervisor attached', null, 'temporary'],
+      ['an open dependency', thrown('unused'), 'temporary', { getIssue: async () => ({ ...plain, dependsOn: { issues: [{ project: 'p', id: 'first' }] } }), read: async () => ({ id: 'first' }) }],
+      ['the session\'s start limit', gate({ starts: 9 }), 'final'], ['an unchanged failed launch', gate({ failedLaunches: { '["p","plain","h"]': { reason: 'x' } } }), 'final'], ['anything else', thrown('some fault'), 'final']
+    ]) {
+      const record = await refuse(start, over)
+      t.eq(`${label}: ${state}`, [typeof record.refusal.retryable, readRefusal(record).state], ['boolean', state])
+    }
+    t.eq('a spent window keeps its limit', (await refuse(gate({}, spent))).refusal.limit, 'daily.starts')
+  }
+
+  t.section('7. records written before that: recognised by their whole text and origin, or not at all')
+  {
+    // Captured from the code that wrote them, never regenerated.
+    const { temporary, final } = JSON.parse(await fs.readFile(new URL('./fixtures/legacy-auto-start.json', import.meta.url), 'utf8'))
+    const gateOnly = /Concurrent-run|Refused by|Supervisor|supervisor is/
+    for (const [label, record] of Object.entries(temporary)) {
+      const other = record.launchedBy === 'supervisor' ? { launchedBy: 'operator', refusal: { ...record.refusal, by: 'run-supervisor' } } : { launchedBy: 'supervisor', refusal: { ...record.refusal, by: 'supervisor' } }
+      const { message } = record.refusal, worded = (text) => legacyTemporaryRefusal({ ...record, refusal: { ...record.refusal, message: text } })
+      t.eq(`${label}: recognised`, [record.refusal.code, readRefusal(record)?.state], [null, 'temporary'])
+      t.eq(`${label}: ${gateOnly.test(message) ? 'only the gate says so' : 'either origin says so'}`, Boolean(legacyTemporaryRefusal({ ...record, ...other })), !gateOnly.test(message))
+      t.eq(`${label}: not with a word changed, text around it, another origin or a code`, [worded(message.replace(/ (is|reached|by|stopping|stopped|cannot) ?/, ' was ')), worded(`x ${message}`), worded(`${message} x`), worded(`${message}\n`),
+        legacyTemporaryRefusal({ ...record, refusal: { ...record.refusal, by: 'start-admission' } }), legacyTemporaryRefusal({ ...record, launchedBy: other.launchedBy }), legacyTemporaryRefusal({ ...record, refusal: { ...record.refusal, code: 'X' } }), legacyTemporaryRefusal({ ...record, startedRunId: 'r' })], Array(8).fill(null))
+    }
+    for (const [label, record] of Object.entries(final)) t.eq(`${label}: not recognised`, readRefusal(record).state, 'unrecognised')
+    t.eq('a known code is read as before', ['dependencies', 'MODULE_LOCKED', 'report-trust', 'OTHER'].map((code) => readRefusal({ decision: 'start', launchedBy: 'supervisor', refusal: { by: 'supervisor', code, message: 'm' } }).state), ['temporary', 'temporary', 'final', 'unrecognised'])
+  }
+  for (const dir of temps) await fs.rm(dir, { recursive: true, force: true })
 }

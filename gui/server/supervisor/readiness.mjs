@@ -5,7 +5,7 @@ import { isModulesTarget } from '../runtime/modules-tier.mjs'
 import { coverageInput, modulesCoverage as coverageReading } from '../runtime/modules-coverage.mjs'
 import { resolveProjectPath } from '../project-path.mjs'
 import { hostSettings } from '../config/host-settings.mjs'
-import { NOT_EXCLUSIVE, conflicts, exclusivityOf } from '../run-exclusivity.mjs'
+import { NOT_EXCLUSIVE, conflicts, exclusivityOf, writesCheckout } from '../run-exclusivity.mjs'
 import * as store from '../runtime/store.mjs'
 import { loadConfig } from '../config/load.mjs'
 import { poolIdOf, poolOf, poolRecord } from '../runtime/module-pool.mjs'
@@ -46,10 +46,22 @@ export function readinessPart (sup) {
    * The run holding this project's checkout now, which no start can run beside: a live
    * in-place run, by the test a start is refused on. Another issue's ordinary run holds
    * nothing. Read-only, and it takes a listing the caller already has. An observation:
-   * start() decides, and a release run's refusal needs a playbook this cannot know.
+   * start() decides. A release or in-place run is refused beside more: `mine`, what that playbook is (exclusivityOf).
    */
-  function checkoutHolder (project, listed = null) {
-    return exclusiveHolder(project, null, NOT_EXCLUSIVE, listed)
+  function checkoutHolder (project, listed = null, mine = NOT_EXCLUSIVE) {
+    return exclusiveHolder(project, null, mine, listed)
+  }
+
+  /**
+   * The full verification cycle whose freeze start() would refuse this playbook for now (start.mjs), or null: a
+   * read-only playbook, a project outside the cycle and a run that can be contained are not held. Read-only.
+   */
+  async function freezeHolds (project, resolved) {
+    const cycleId = sup.freeze?.cycleId
+    if (!cycleId || !sup.frozenFor(project) || !writesCheckout(resolved)) return null
+    const projectPath = await resolveProjectPath(project, { projectsDir: sup.projectsDir })
+    const whole = await sup.provisionWritesSnapshot(project, projectPath, resolved) || await sup.wholeOf(resolved, null)
+    return whole && sup.freeze?.cycleId === cycleId ? { cycleId } : null
   }
 
   /**
@@ -124,5 +136,5 @@ export function readinessPart (sup) {
     }
   }
 
-  return { exclusiveHolder, checkoutHolder, modulePoolOf, standingReservations, moduleLockReading, modulesCoverage }
+  return { exclusiveHolder, checkoutHolder, freezeHolds, modulePoolOf, standingReservations, moduleLockReading, modulesCoverage }
 }

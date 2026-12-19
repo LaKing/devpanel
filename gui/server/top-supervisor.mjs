@@ -1,4 +1,6 @@
 import { classifyFailure } from './runtime/failure.mjs'
+import { settled } from './issue-family.mjs'
+import { standing } from './ready-queue.mjs'
 import { writeAtomic } from './runtime/persistence.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -23,6 +25,7 @@ import { reviewWakesPart } from './top-supervisor/review-wakes.mjs'
 import { pollPart } from './top-supervisor/poll.mjs'
 export { releaseAuthorization } from './top-supervisor/basics.mjs'
 const OWN_FAILURE_BASE_MS = Number(process.env.DEVPANEL_SUPERVISOR_RETRY_MS ?? 30_000)
+const SYSTEM_CLOCK = { now: () => Date.now(), setInterval, clearInterval }
 
 export async function createTopSupervisor ({ dir, models, adapter, tools, emit = () => {}, pollMs = 3000, queueIdleMs = pollMs * 10, decisions = null, maxDeferMs = DEFAULT_MAX_DEFER_MS, resendAfterChars = RESEND_AFTER_CHARS,
   // Counts of non-approving rounds of one review loop that wake the supervisor (host settings supervisor.reviewRoundWakes), read at each use.
@@ -30,10 +33,14 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
   // How state.json is written: a test can hold a write to see what waits for it.
   writeState = writeAtomic,
   // The first wait after a failed call of its own; it doubles up to OWN_FAILURE_MAX_MS.
-  ownFailureBaseMs = OWN_FAILURE_BASE_MS }) {
+  ownFailureBaseMs = OWN_FAILURE_BASE_MS,
+  // The time the polls, the start gate and the ready queue read, and the timer the polls run on: a test hands in its own.
+  clock = SYSTEM_CLOCK,
+  // How long without a reading of the ready queue before the handoff record takes its own (handoffs.mjs).
+  handoffTickMs = 30_000 }) {
   // What this function shares with its parts (./top-supervisor/): parameters first, then its own state and functions,
   // then each part's (installed below, before the set-up code that calls them). A part reads all of it as `ts.name`.
-  const ts = { dir, adapter, tools, emit, pollMs, queueIdleMs, maxDeferMs, resendAfterChars, reviewRoundWakes, writeState, ownFailureBaseMs }
+  const ts = { dir, adapter, tools, emit, pollMs, queueIdleMs, maxDeferMs, resendAfterChars, reviewRoundWakes, writeState, ownFailureBaseMs, clock, handoffTickMs }
   await fs.mkdir(dir, { recursive: true })
   const file = path.join(dir, 'state.json')
   ts.state = undefined
@@ -111,7 +118,7 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
   // The wake filter (decisions/wake-filter.mjs), only when the server wires a provider.
   const wakeFilter = decisions ? createWakeFilter({ advisor: decisions({ spending: decisionSpending }), dir: path.join(dir, 'decisions') }) : null
   Object.assign(ts, { wakeFilter })
-  const startGate = createStartGate({ getState: () => ts.state, save, tools, stopping: () => ts.closing || ts.controller?.signal.aborted, ledger, policy: spending })
+  const startGate = createStartGate({ getState: () => ts.state, save, tools, stopping: () => ts.closing || ts.controller?.signal.aborted, ledger, policy: spending, clock })
   Object.assign(ts, { startGate })
   /*
    * Settlement is accounting, not activity. It used to happen only in the
@@ -125,6 +132,8 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
     serial(() => startGate.refresh()).catch(() => { /* retried next tick */ })
   }, SETTLE_INTERVAL_MS)
   settler.unref()
+  const watcher = tools.handoffs ? clock.setInterval(() => { ts.watchHandoffs() }, handoffTickMs) : null
+  watcher?.unref?.()
   const legacyCommand = ts.state.model?.harness
   const legacySpawnError = `could not start "${legacyCommand}": spawn ${legacyCommand} ENOENT`
   if (ts.state.status === 'recovery-required' && ts.state.pending?.kind === 'model' &&
@@ -254,14 +263,20 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
       // So does an admitted review-rounds event (admitted once, never again).
       ts.state.queue = [{ type:'user',text:options.message }, ...(ts.state.queue ?? []).filter((e) => ['consult-result', 'review-rounds'].includes(e?.type))]
       // A new activation starts its readings over: what the first prompt carries is the baseline.
-      delete ts.state.queueObserved; delete ts.state.readyQueueShown; delete ts.state.capacityRefused
+      delete ts.state.queueObserved; delete ts.state.readyQueueShown; delete ts.state.eligibleSince
       message('user',options.message)
       await fs.mkdir(path.join(dir,'workspace'),{recursive:true})
-      ts.state.observedIssues = Object.fromEntries(await Promise.all((await tools.projects()).map(async ({id:project})=>[project,JSON.stringify((await tools.listIssues(project)).map(i=>({id:i.id,status:i.status,name:i.name})))])))
+      const listed = await Promise.all((await tools.projects()).map(async ({id:project})=>[project,await tools.listIssues(project)]))
+      ts.state.observedIssues = Object.fromEntries(listed.map(([project,issues])=>[project,JSON.stringify(issues.map(i=>({id:i.id,status:i.status,name:i.name})))]))
+      // A start refused for something temporary is still wanted: offered again under this activation's campaign and limits,
+      // never started for having been asked for. What a person settled or a later run answered meanwhile is dropped.
+      const wanted = { ...ts.state.capacityOffered, ...ts.state.capacityRefused }
+      ts.state.capacityRefused = Object.fromEntries(listed.flatMap(([project,issues])=>issues.filter(i=>!settled(i)).map(i=>[`${project}/${i.id}`,standing(wanted[`${project}/${i.id}`],i.latestRun)])).filter(([,kept])=>kept))
+      delete ts.state.capacityOffered
       ts.controller = new AbortController(); ts.ownEnding = false; ts.activationReady = true; await save()
       // One poll queued or running at a time: a tick that finds one pending is skipped. Queued behind a slow poll
       // they used to pile up in the serial chain, and every operator action (chat, answer, stop) waited behind them all.
-      ts.timer = setInterval(()=>{if(pollPending)return;pollPending=true;serial(poll).catch(()=>{}).finally(()=>{pollPending=false})},pollMs);ts.timer.unref()
+      ts.timer = clock.setInterval(()=>{if(pollPending)return;pollPending=true;serial(poll).catch(()=>{}).finally(()=>{pollPending=false})},pollMs);ts.timer.unref?.()
       if (ts.closing) ts.controller.abort()
       else kick()
       return view()
@@ -401,7 +416,7 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
       if (ts.closing) throw fail('Supervisor service is shutting down', 409)
       if (!['stopped', 'recovery-required'].includes(ts.state.status)) throw fail(`Stop the supervisor before starting a fresh session (it is ${ts.state.status})`, 409)
       if (ts.asking) throw fail('A side question is still being answered; wait for it before starting a fresh session', 409)
-      clearInterval(ts.timer)
+      clock.clearInterval(ts.timer)
       const archivedAt = new Date().toISOString()
       // A review-rounds claim is settled against this chat before it is archived.
       resolveReviewWakes()
@@ -430,8 +445,12 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
       if (previousChat.file !== ts.chat.file) await fs.rm(path.join(dir, previousChat.file), { force: true })
       return view()
     }),
+    /** Once nothing is queued, polled or being decided: what a test with its own clock waits for between two ticks. */
+    settled: async () => { do { await chain; await ts.task } while (ts.task || pollPending) },
+    /** Once the handoff record's own reading is done, if one is under way: it goes on beside a model call, which `settled` waits for. */
+    watched: async () => { await ts.watching },
     shutdown: () => {
-      ts.closing = true; clearInterval(settler)
+      ts.closing = true; clearInterval(settler); if (watcher) clock.clearInterval(watcher)
       return serial(async () => {
         await thisStop({ service: true })
         // Status changes before the final save finishes. Shutdown must also

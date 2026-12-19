@@ -19,6 +19,8 @@ import { startAdmission } from './start-admission.mjs'
 import { launchReadiness } from './supervisor-readiness.mjs'
 import { conflictsWith, readWaits, reservedAgainst } from './runtime/module-locks.mjs'
 import { projectPath } from './project-path.mjs'
+import { exclusivityOf } from './run-exclusivity.mjs'
+import { createRecommendedStarts } from './recommended-starts.mjs'
 import { performanceForModel } from './model-performance.mjs'
 import { createAvailabilityStore } from './runtime/failure.mjs'
 import { deployStaging, deploymentReport } from './staging-deployment.mjs'
@@ -29,7 +31,7 @@ import { standingSyncs } from './runtime/sync-records.mjs'
 import { latestRefusal } from './runtime/refused-seat.mjs'
 
 // pollMs: only a test passes it (top-supervisor.idle-reads.test.mjs); the service polls at createTopSupervisor's default.
-export async function topSupervisorService ({ issues, supervisor, modelPerformance = null, emit, changed, decisions = null, consult = null, verification = null, pollMs }) {
+export async function topSupervisorService ({ issues, supervisor, modelPerformance = null, emit, changed, decisions = null, consult = null, verification = null, handoffs = null, codingPlaybook = async () => false, pollMs }) {
  const configRoot=process.env.DEVPANEL_CONFIG_ROOT ?? CONFIG_ROOT
  const models=async()=>[...(await loadConfig({root:configRoot})).roster.values()].filter(m=>['claude','codex'].includes(m.harness))
  // Which models a run's SEATS may be filled with — a different question from
@@ -67,6 +69,11 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
    notes:typeof m.notes==='string'?m.notes.trim().slice(0,800):null
   }
  }))
+ // What a finished triage recommends and what start() would refuse it for now, for the ready queue (recommended-starts.mjs).
+ const recommendedStarts=createRecommendedStarts({...(handoffs?{operatorRequest:(project,issue)=>handoffs.operatorRequest({project,issueId:issue.id})}:{}),availability:supervisor.availability?.check?supervisor.availability:availability,freezeHolds:async(project,resolved)=>supervisor.freezeHolds?.(project,resolved)??null,
+  resolve:async(playbook,project,config,runOptions)=>{const r=await resolvePlaybook(playbook,{root:configRoot,config,projectId:project,runOptions});return r.ok?r.resolved:null},
+  // Beyond the checkout's holder, which every start waits for: a release waits for a release, an in-place run for any run.
+  holderFor:async(project,resolved,rows)=>{const mine=exclusivityOf(resolved);return mine.inPlace||mine.release?supervisor.checkoutHolder(project,rows,mine):null}})
  const harnessDir=process.env.DEVPANEL_HARNESS_DIR ?? path.join(configRoot,'harness')
  // Import only at invocation: scratch servers can never fall back to a real adapter.
  const adapter={invoke:async args=>{
@@ -129,8 +136,8 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
    setDependencies:a=>mutate(()=>setIssueDependencies(a.project,a.issueId,{dependsOn:a.dependsOn,reason:a.reason,by:'supervisor'})),
    startAdmission:async a=>startAdmission({issue:await issues.getIssue(a.project,a.issueId),playbook:a.playbook}),
    // What the ready queue cannot read off the listings: which live run holds each project's checkout, by the test a start is refused on, and how far a report's trust reaches.
-   readyQueueFacts:async issuesByProject=>{
-    const holders={},reportLevels={},moduleConflicts={},moduleWaits={}
+   readyQueueFacts:async(issuesByProject,{refused={}}={})=>{
+    const holders={},reportLevels={},moduleConflicts={},moduleWaits={},recommended={},requested={}
     let reporters=null
     // One configuration read per queue reading, shared by every project's pool reading.
     const config=await loadConfig({root:configRoot}).catch(()=>null)
@@ -140,8 +147,10 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
      holders[project]=await supervisor.checkoutHolder(project,rows)
      for(const issue of rows)if(issue.report){reporters??=await readReporters();reportLevels[`${project}/${issue.id}`]=await reportStartLevel(issue,{reporters})}
      // Module locks of the project's pool (module-locks.mjs): what each issue's triage named that another live run holds, and live runs waiting for a module.
-     const locks=config&&supervisor.moduleLockReading?await supervisor.moduleLockReading({project,config,pools}).catch(()=>null):null
-     if(!locks)continue
+     const locks=config&&supervisor.moduleLockReading?await supervisor.moduleLockReading({project,config,pools}).catch((error)=>({error})):null
+     const starts=config?await recommendedStarts(project,rows,{config,refused,locksUnread:locks?.error?.message}):{recommended:{},requested:{}}
+     Object.assign(recommended,starts.recommended);Object.assign(requested,starts.requested)
+     if(!locks||locks.error)continue
      for(const issue of rows){
       // A run whose recorded decision waits for a module reserves it: named first, behind its holders (module-locks.mjs); the issue's own waiter is its own row.
       const conflicts=[...reservedAgainst((locks.reservations??[]).filter((r)=>r.project!==project||r.issueId!==issue.id),locks.held,issue.sizing?.affectedModules??[]),...conflictsWith(locks.held,issue.sizing?.affectedModules??[],{project,issueId:issue.id})]
@@ -151,8 +160,11 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
      // A waiter's reservation: since when it waits and for which decision, or, interrupted by a shutdown, until the next start carries it on.
      for(const r of locks.reservations??[])if(r.project===project&&r.issueId){const k=`${project}/${r.issueId}`;moduleWaits[k]={...(moduleWaits[k]??{runId:r.runId,wants:r.modules,holders:r.behind.flatMap((b)=>b.runIds.map((runId)=>({module:b.module,runId})))}),since:r.since,reserved:r.modules,decision:r.decision,state:r.state}}
     }
-    return {holders,reportLevels,moduleConflicts,moduleWaits}
+    return {holders,reportLevels,moduleConflicts,moduleWaits,recommended,requested}
    },
+   // The full verification cycle in effect: its end moves nothing else a poll holds.
+   freezeId:()=>supervisor.frozen?.()?.cycleId??null,
+   ...(handoffs?{handoffs,codingPlaybook}:{}),
    readiness:async a=>{
     const issue=a.issueId?await issues.getIssue(a.project,a.issueId).catch(()=>null):null
     return launchReadiness({...a,projectPath:projectPath(a.project),

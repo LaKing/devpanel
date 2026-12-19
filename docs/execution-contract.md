@@ -2945,10 +2945,13 @@ asks), then, when the triage carries a `supervisorLaunchId`, the top-level
 supervisor's start gate (only while its activation runs: session limits,
 spending windows, concurrency, ledger reservation, ownership), and in every case
 the run supervisor's `start()` admission. The record (`decision`, `reason`,
-`playbook`, `startedRunId` or `refusal {by, code, message}`) is written once to
+`playbook`, `startedRunId` or `refusal {by, code, message, retryable}`, for a spending
+window also `limit`, `until` and `maxCostUsd`) is written once to
 `runs/<id>/auto-start.json`, returned on the run as `autoStart`, and never
 attempted again. A refusal or any other verdict starts nothing; the recommendation
-stays on the issue.
+stays on the issue. `retryable` says the refusal was temporary: the ready queue then
+offers the issue to an active supervisor once nothing is in the way, and its own
+preview and `start_run` decide (top-level-supervisor.md "The ready queue").
 
 ## Operator decisions
 

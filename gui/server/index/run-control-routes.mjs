@@ -32,6 +32,8 @@ export function runControlRoutes (ctx) {
     if (!playbook) throw Object.assign(new Error('a playbook id is required'), { status: 400 })
     if (runOptions?.fullVerification !== undefined) throw Object.assign(new Error('runOptions.fullVerification is set by the full verification only'), { status: 400 })
 
+    // Asked for, whatever becomes of the start (handoffs.mjs): a person's request ends an automatic start's opt-out.
+    if (ctx.codingPlaybook && await ctx.codingPlaybook(playbook)) await ctx.handoffs?.request({ project: req.params.project, issueId: req.params.id, by: 'operator', playbook, runOptions })
     // Returns as soon as the run has an id and durable state; execution continues
     // in the background, so closing the browser does not stop it.
     const started = await ctx.supervisor.start({
