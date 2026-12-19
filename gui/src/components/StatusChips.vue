@@ -10,7 +10,7 @@ import { formatDuration, formatHms, formatMTokens, formatStep } from '@/format'
  *   [supervisor ▶]        on (pulsing while it thinks), ■ stopped, ⚠ needs recovery
  *   [robot ▶3 ⏸1 ■2]      agents working · waiting · stopped and needing a person
  *
- * A state with nothing in it is not shown, and a count of one is just the icon.
+ * On a phone the state icons fit where the labels and counts would not.
  * Each chip opens a dropdown that says the same thing in words, with links.
  */
 
@@ -63,7 +63,9 @@ const stopped = computed(() => [
   }))
 ])
 const agentCount = computed(() => running.value.reduce((n, r) => n + r.count, 0))
-const agentsLabel = computed(() => [
+const agentsError = computed(() => panel.errors.runs || panel.errors.attention)
+const agentsReady = computed(() => panel.read.runs && panel.read.attention)
+const agentsLabel = computed(() => agentsError.value ? 'Agent status may be out of date' : !agentsReady.value ? 'Loading agents' : [
   agentCount.value && `${agentCount.value} agent${agentCount.value === 1 ? '' : 's'} working`,
   waiting.value.length && `${waiting.value.length} waiting`,
   stopped.value.length && `${stopped.value.length} stopped and needing a person`
@@ -73,6 +75,7 @@ const agentsLabel = computed(() => [
 const sup = computed(() => panel.supervisor)
 const supState = computed(() => {
   const s = sup.value
+  if (panel.errors.supervisor) return { icon: '$alertCircle', tone: 'warn', words: 'Supervisor status may be out of date' }
   if (!s) return { icon: '$stop', tone: 'off', words: 'Supervisor: unknown' }
   if (s.status === 'recovery-required') return { icon: '$alertCircle', tone: 'warn', words: 'Supervisor needs recovery' }
   if (s.status === 'working') return { icon: '$play', tone: 'busy', words: 'Supervisor is thinking' }
@@ -89,6 +92,7 @@ const supState = computed(() => {
       <template #activator="{ props: menu }">
         <button v-bind="menu" type="button" class="chip" :class="`chip--${supState.tone}`" :aria-label="supState.words" :title="supState.words">
           <v-icon icon="$supervisor" size="18" class="chip__who" />
+          <span class="chip__label">Supervisor · {{ panel.errors.supervisor ? 'stale' : sup?.finishing ? 'finishing' : sup?.status || 'unknown' }}</span>
           <v-icon :icon="supState.icon" size="16" class="chip__state" :class="{ 'chip__state--pulse': supState.tone === 'busy' }" />
         </button>
       </template>
@@ -97,6 +101,7 @@ const supState = computed(() => {
           <v-icon :icon="supState.icon" size="16" :class="`drop__icon--${supState.tone}`" />
           <strong>{{ supState.words }}</strong>
         </div>
+        <p v-if="panel.errors.supervisor" class="text-warning">{{ panel.errors.supervisor }}</p>
         <template v-if="sup">
           <p v-if="sup.model" class="drop__line"><span>Model</span>{{ sup.model }}</p>
           <p v-if="sup.pending" class="drop__line"><span>Doing</span>{{ sup.pending.replace(/-/g, ' ') }}</p>
@@ -118,20 +123,24 @@ const supState = computed(() => {
       <template #activator="{ props: menu }">
         <button v-bind="menu" type="button" class="chip" :class="{ 'chip--off': !agentCount && !waiting.length && !stopped.length }" :aria-label="agentsLabel" :title="agentsLabel">
           <v-icon icon="$robot" size="18" class="chip__who" />
+          <span class="chip__label">{{ agentsError ? 'Agents · stale' : !agentsReady ? 'Agents…' : agentCount || waiting.length || stopped.length ? 'Agents' : 'Agents · idle' }}</span>
           <span v-if="agentCount" class="chip__count chip__count--busy">
-            <v-icon icon="$play" size="16" class="chip__state--pulse" /><b v-if="agentCount > 1">{{ agentCount }}</b>
+            <v-icon icon="$play" size="16" class="chip__state--pulse" /><b>{{ agentCount }}</b>
           </span>
           <span v-if="waiting.length" class="chip__count chip__count--wait">
-            <v-icon icon="$pause" size="16" /><b v-if="waiting.length > 1">{{ waiting.length }}</b>
+            <v-icon icon="$pause" size="16" /><b>{{ waiting.length }}</b>
           </span>
           <span v-if="stopped.length" class="chip__count chip__count--stop">
-            <v-icon icon="$stop" size="16" /><b v-if="stopped.length > 1">{{ stopped.length }}</b>
+            <v-icon icon="$stop" size="16" /><b>{{ stopped.length }}</b>
           </span>
-          <v-icon v-if="!agentCount && !waiting.length && !stopped.length" icon="$stop" size="16" class="chip__state" />
+          <v-icon v-if="agentsError" icon="$alertCircle" size="16" color="warning" />
+          <v-icon v-else-if="!agentCount && !waiting.length && !stopped.length" icon="$stop" size="16" class="chip__state" />
         </button>
       </template>
       <v-card class="drop drop--wide" elevation="6" border>
-        <p v-if="!running.length && !waiting.length && !stopped.length" class="drop__empty">No agents are running, and nothing is waiting.</p>
+        <p v-if="agentsError" class="text-warning">Last read failed. {{ agentsError }}</p>
+        <p v-else-if="!panel.read.runs || !panel.read.attention">Loading agents…</p>
+        <p v-else-if="!running.length && !waiting.length && !stopped.length" class="drop__empty">No agents are running, and nothing is waiting.</p>
 
         <template v-for="group in [
           { key: 'run', icon: '$play', tone: 'busy', label: 'Working', items: running },
@@ -162,8 +171,21 @@ const supState = computed(() => {
 }
 .chip:hover { background: rgba(var(--v-theme-on-surface), 0.07); }
 .chip:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: 2px; }
-.chip__who { opacity: 0.75; }
-.chip--off .chip__who, .chip--off .chip__state { opacity: 0.4; }
+.chip__who { color: rgb(var(--v-theme-muted)); }
+.chip__label { font-size: .8125rem; font-weight: 550; }
+@media (max-width: 979px) {
+  .chip__label { display: none; }
+}
+@media (max-width: 599px) {
+  .chips { gap: 4px; }
+  .chip { gap: 2px; padding: 0 5px; justify-content: center; }
+  .chip__count b { display: none; }
+}
+@media (max-width: 359px) {
+  .chip { padding: 0 3px; gap: 0; }
+  .chip:has(.chip__count + .chip__count) .chip__who { display: none; }
+}
+.chip--off .chip__state { color: rgb(var(--v-theme-muted)); }
 .chip--on .chip__state, .chip--busy .chip__state { color: rgb(var(--v-theme-success)); }
 .chip--warn { border-color: rgba(var(--v-theme-warning), 0.5); }
 .chip--warn .chip__state { color: rgb(var(--v-theme-warning)); }
@@ -195,11 +217,11 @@ const supState = computed(() => {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; padding: 6px 8px; margin: 0 -8px;
   border-radius: 6px; color: inherit; text-decoration: none;
 }
-.drop__item:hover, .drop__item:focus-visible { background: rgba(var(--v-theme-on-surface), 0.06); outline: none; }
-.drop__title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop__item:hover, .drop__item:focus-visible { background: rgba(var(--v-theme-on-surface), 0.06); }
+.drop__title { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .drop__model { font-weight: 400; opacity: 0.6; }
 .drop__time { opacity: 0.55; font-variant-numeric: tabular-nums; }
-.drop__sub { grid-column: 1 / -1; opacity: 0.6; font-size: 0.75rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop__sub { grid-column: 1 / -1; opacity: 0.6; font-size: 0.75rem; min-width: 0; overflow-wrap: anywhere; }
 .drop__foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(var(--v-theme-on-surface), 0.1); text-align: right; }
 .drop__foot a { color: rgb(var(--v-theme-primary)); text-decoration: none; font-weight: 600; }
 </style>

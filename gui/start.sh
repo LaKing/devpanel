@@ -102,7 +102,7 @@ case "$MODE" in
   dev)
     export DEVPANEL_DEV_PORT="${DEVPANEL_DEV_PORT:-5173}"
     say "development mode"
-    say "  app  ${SCHEME}://$(display_host):${DEVPANEL_DEV_PORT}   (open this one — it hot-reloads)"
+    say "  app  ${SCHEME}://$(display_host):${DEVPANEL_DEV_PORT}   (open this URL for Vite HMR)"
     say "  api  ${SCHEME}://$(display_host)$(display_port "$PORT")"
     # concurrently forwards SIGINT to both children, so one Ctrl-C stops everything.
     exec npm run dev

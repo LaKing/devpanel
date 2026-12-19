@@ -1,4 +1,4 @@
-import { createRenderer, formatEvent, wrapLine } from '../src/terminal-format.js'
+import { createRenderer, createTranscript, formatEvent, wrapLine } from '../src/terminal-format.js'
 import { describeCommand } from '../server/runtime/command-line.mjs'
 import { markdownLines, parseInline } from '../src/terminal-markdown.js'
 
@@ -6,6 +6,19 @@ import { markdownLines, parseInline } from '../src/terminal-markdown.js'
 const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
 
 export default async function (t) {
+  t.section('the page transcript preserves text and styles across chunks')
+  const transcript = createTranscript({ raw: true })
+  const raw = text => transcript([{ kind: 'stdout', text }])
+  t.eq('a split escape is held back', raw('before\x1b[1;'), [{ text: 'before', classes: '' }])
+  t.eq('only text attributes are interpreted', raw('34m<b>title</b>\x1b[0m\x1b[?25l\n'), [
+    { text: '<b>title</b>', classes: 'bold blue' }, { text: '\n', classes: '' }
+  ])
+  const log = createTranscript()
+  t.eq('partial events are buffered', log([{ kind: 'stdout', text: '{"type":"item.completed",' }]), [])
+  const parts = log([{ kind: 'stdout', text: '"item":{"type":"agent_message","text":"Hello **world**"}}\n' }])
+  t.ok('the formatted reply is styled and readable', parts.some(p => p.text === 'world' && p.classes === 'bold') &&
+    parts.map(p => p.text).join('').includes('Hello world'))
+
   t.section('the command line opens the terminal')
   const cmd = describeCommand({ command: 'claude', args: ['-p', '--model', 'claude-opus-5-5', '--append-system-prompt', 'x'.repeat(500), 'ANTHROPIC_API_KEY=sk-ant-abcdefghijkl'], cwd: '/work/w' })
   t.ok('a long argument is shortened and says how long it was', cmd.args[4].endsWith('(500 chars)'))

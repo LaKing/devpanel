@@ -85,6 +85,9 @@ const took = (turn) => formatHms(turn.timing?.durationMs ?? null)
             <span v-if="turn.isRepair" class="turn__tag turn__tag--repair">
               restated · attempt {{ turn.attempt }}
             </span>
+            <span v-if="turn.usage?.permissionDenials" class="turn__tag turn__tag--repair">
+              {{ turn.usage.permissionDenials }} denied
+            </span>
             <span v-if="turn.output && turn.output.adopted" class="turn__tag">adopted after restart</span>
           </span>
           <span class="turn__meta">
@@ -94,26 +97,28 @@ const took = (turn) => formatHms(turn.timing?.durationMs ?? null)
           </span>
         </span>
 
-        <span class="turn__took" :title="turn.timing && turn.timing.unknownReason
-          ? turn.timing.unknownReason
-          : 'time from the turn being asked to the answer arriving'">{{ took(turn) }}<template v-if="usageTokens(turn.usage) != null"> · {{ formatMTokens(usageTokens(turn.usage)) }}</template></span>
+        <span class="turn__facts">
+          <span class="turn__took" :title="turn.timing && turn.timing.unknownReason
+            ? turn.timing.unknownReason
+            : 'time from the turn being asked to the answer arriving'">{{ took(turn) }}<template v-if="usageTokens(turn.usage) != null"> · {{ formatMTokens(usageTokens(turn.usage)) }}</template></span>
 
-        <span class="turn__marks">
-          <v-chip v-if="turn.verdict" :color="verdictColour(turn)" size="x-small" variant="tonal">
-            {{ turn.verdict }}
-          </v-chip>
-          <v-chip v-if="substantial(turn)" size="x-small" variant="tonal" color="warning">
-            {{ substantial(turn) }} blocking
-          </v-chip>
-          <v-icon
-            v-if="turn.revision"
-            icon="$folder"
-            size="14"
-            :class="['turn__rev', turn.appliesToCurrentRevision ? 'turn__rev--current' : 'turn__rev--stale']"
-            :title="turn.appliesToCurrentRevision
-              ? 'produced the current candidate'
-              : 'produced an earlier candidate — superseded'"
-          />
+          <span class="turn__marks">
+            <v-chip v-if="turn.verdict" :color="verdictColour(turn)" size="x-small" variant="tonal">
+              {{ turn.verdict }}
+            </v-chip>
+            <v-chip v-if="substantial(turn)" size="x-small" variant="tonal" color="warning">
+              {{ substantial(turn) }} blocking
+            </v-chip>
+            <v-icon
+              v-if="turn.revision"
+              icon="$folder"
+              size="14"
+              :class="['turn__rev', turn.appliesToCurrentRevision ? 'turn__rev--current' : 'turn__rev--stale']"
+              :title="turn.appliesToCurrentRevision
+                ? 'produced the current candidate'
+                : 'produced an earlier candidate — superseded'"
+            />
+          </span>
         </span>
       </button>
     </section>
@@ -152,7 +157,7 @@ const took = (turn) => formatHms(turn.timing?.durationMs ?? null)
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  opacity: 0.5;
+  color: rgb(var(--v-theme-muted));
   white-space: nowrap;
 }
 
@@ -160,7 +165,7 @@ const took = (turn) => formatHms(turn.timing?.durationMs ?? null)
 
 .turn {
   display: grid;
-  grid-template-columns: 2rem 1rem minmax(0, 1fr) auto;
+  grid-template-columns: 2rem 1rem minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -185,26 +190,31 @@ const took = (turn) => formatHms(turn.timing?.durationMs ?? null)
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  opacity: 0.45;
+  color: rgb(var(--v-theme-muted));
   flex: none;
 }
 
 .turn__icon { opacity: 0.5; flex: none; }
 .turn__body { grid-column: 3 / -1; min-width: 0; }
 .turn__title { display: block; font-size: 0.875rem; font-weight: 550; line-height: 1.3; }
-.turn__meta { display: block; font-size: 0.75rem; opacity: 0.55; }
+.turn__meta { display: block; font-size: 0.75rem; color: rgb(var(--v-theme-muted)); }
 
-.turn__tag { display: inline-block; margin-left: 6px; font-size: 0.6875rem; font-weight: 500; opacity: 0.6; }
+.turn__tag { display: inline-block; margin-left: 6px; font-size: 0.6875rem; font-weight: 500; color: rgb(var(--v-theme-muted)); }
 .turn__tag--repair { color: rgb(var(--v-theme-warning)); opacity: 0.9; }
 
+.turn__facts { grid-column: 3 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .turn__took {
-  grid-column: 3;
+  flex: 1 1 7rem;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  opacity: 0.5;
+  color: rgb(var(--v-theme-muted));
 }
 
-.turn__marks { grid-column: 4; display: flex; align-items: center; gap: 4px; flex: none; }
+.turn__marks { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; margin-left: auto; max-width: 100%; }
+.turn__marks:empty { display: none; }
 .turn__rev--current { color: rgb(var(--v-theme-success)); }
 .turn__rev--stale { opacity: 0.3; }
 
@@ -224,7 +234,7 @@ const took = (turn) => formatHms(turn.timing?.durationMs ?? null)
 .pending--selected { border-color: rgb(var(--v-theme-primary)); }
 .pending__spin { opacity: 0.6; }
 .pending__text { font-size: 0.875rem; }
-.pending__note { margin-left: auto; font-size: 0.75rem; opacity: 0.5; }
+.pending__note { margin-left: auto; font-size: 0.75rem; color: rgb(var(--v-theme-muted)); }
 .timeline__empty { padding: 20px 4px; font-size: 0.875rem; opacity: 0.55; }
 </style>
 

@@ -31,7 +31,7 @@ async function inspect (environment, resource) {
 <template>
   <v-alert v-if="error" type="error" variant="tonal" class="infrastructure__error">{{ error }}</v-alert>
   <details v-if="infrastructure" class="infrastructure">
-    <summary>Infrastructure · {{ infrastructure.staging.id }} staging · {{ infrastructure.deployments.length }} deployment environments</summary>
+    <summary>Infrastructure · {{ infrastructure.staging.id }} staging · {{ infrastructure.deployments.length }} deployment {{ infrastructure.deployments.length === 1 ? 'environment' : 'environments' }}</summary>
     <p class="orientation">{{ infrastructure.orientation }}</p>
     <article v-for="env in environments" :key="env.id">
       <strong>{{ env.id }}</strong> · {{ env.role }}

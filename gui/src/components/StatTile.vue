@@ -37,6 +37,7 @@ const meterColor = computed(() => {
     <v-progress-linear
       v-if="percent !== null"
       :model-value="percent"
+      :aria-label="label"
       :color="meterColor"
       height="4"
       rounded
@@ -50,63 +51,29 @@ const meterColor = computed(() => {
 
 <style scoped>
 .stat-tile {
-  padding: 18px 20px 20px;
-  height: 100%;
+  padding: 16px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-}
-
-.stat-tile__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.stat-tile__label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: rgb(var(--v-theme-on-surface));
-  opacity: 0.62;
-}
-
-.stat-tile__icon {
-  color: rgb(var(--v-theme-on-surface));
-  opacity: 0.38;
-}
-
-.stat-tile__value {
-  margin-top: 10px;
-  font-size: 2rem;
-  font-weight: 600;
-  line-height: 1.15;
-  /* Values refresh every couple of seconds; tabular figures keep them from
-     jittering as digits change width. */
+  gap: 8px;
   font-variant-numeric: tabular-nums;
 }
-
-.stat-tile__unit {
-  font-size: 1rem;
-  font-weight: 500;
-  margin-left: 3px;
-  opacity: 0.55;
+.stat-tile__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.stat-tile__label { font-size: .75rem; font-weight: 650; letter-spacing: .045em; text-transform: uppercase; }
+.stat-tile__icon { color: rgb(var(--v-theme-primary)); }
+.stat-tile__value { font-size: 1.625rem; line-height: 1.2; font-weight: 650; letter-spacing: -.025em; }
+.stat-tile__unit { font-size: .875rem; font-weight: 500; margin-left: 2px; }
+.stat-tile__skeleton { background: transparent; }
+.stat-tile__label, .stat-tile__unit, .stat-tile__caption { color: rgb(var(--v-theme-muted)); }
+.stat-tile__caption { margin-top: auto; font-size: .8125rem; line-height: 1.4; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .stat-tile { padding: 10px; gap: 6px; }
+  .stat-tile__value { font-size: 1.25rem; }
+  .stat-tile__label { font-size: .6875rem; }
+  .stat-tile__caption { font-size: .75rem; }
 }
-
-.stat-tile__skeleton {
-  margin-top: 10px;
-  background: transparent;
-}
-
-.stat-tile__meter {
-  margin-top: 14px;
-}
-
-.stat-tile__caption {
-  margin-top: 10px;
-  font-size: 0.8125rem;
-  color: rgb(var(--v-theme-on-surface));
-  opacity: 0.62;
+@media (max-width: 479px) {
+  .stat-tile { padding: 9px 8px; }
+  .stat-tile__icon { display: none; }
 }
 </style>

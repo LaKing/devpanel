@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
-import { api } from '@/api'
-import { connection, socket } from '@/socket'
+import { panel } from '@/panel-status'
+import { connection } from '@/socket'
 import { formatDuration } from '@/format'
 
 /*
@@ -18,55 +18,14 @@ import { formatDuration } from '@/format'
  *    would be a lie. Ownership comes from the server and is shown.
  */
 
-const runs = ref([])
-const loading = ref(true)
-const error = ref('')
+const runs = computed(() => panel.runs)
+const loading = computed(() => !panel.read.runs)
+const error = computed(() => panel.errors.runs)
 const now = ref(Date.now())
+let ticker
+onMounted(() => { ticker = setInterval(() => { now.value = Date.now() }, 1000) })
+onUnmounted(() => clearInterval(ticker))
 
-let ticker = null
-let poller = null
-let pending = null
-
-async function load () {
-  try {
-    runs.value = await api.listAgents()
-    error.value = ''
-  } catch (err) {
-    // Keep the last known list: a failed poll is not evidence that everything
-    // stopped, and blanking it would say exactly that.
-    error.value = err.message
-  } finally {
-    loading.value = false
-  }
-}
-
-/* Events cover runs this server drives. A run driven by another process sends
-   nothing here, so a slow poll covers those rather than leaving them frozen. */
-function onRunEvent (payload) {
-  // A live output chunk changes nothing listed here; the activity it carries is
-  // picked up by the next state event or the slow poll.
-  if (payload?.type === 'live') return
-  clearTimeout(pending)
-  pending = setTimeout(load, 150)
-}
-
-onMounted(() => {
-  load()
-  ticker = setInterval(() => { now.value = Date.now() }, 1000)
-  poller = setInterval(load, 10_000)
-  socket.on('run:event', onRunEvent)
-  socket.on('connect', load)
-})
-
-onUnmounted(() => {
-  clearInterval(ticker)
-  clearInterval(poller)
-  clearTimeout(pending)
-  socket.off('run:event', onRunEvent)
-  socket.off('connect', load)
-})
-
-const agentCount = computed(() => runs.value.reduce((n, r) => n + r.agents.length, 0))
 const stale = computed(() => connection.status !== 'online' && runs.value.length > 0)
 
 const since = (iso) => {
@@ -97,7 +56,6 @@ const label = (step) => (step ?? '').replace(/-/g, ' ')
 const activityLabel = (a) => (a.lastKind === 'tool-use' && a.lastDetail ? `using ${a.lastDetail}` : a.lastKind === 'system' && /thinking/.test(a.lastDetail ?? '') ? 'thinking' : (a.lastKind ?? 'active').replace(/-/g, ' '))
 const short = (id) => (id ? `${id.slice(0, 8)}…` : '—')
 
-defineExpose({ load })
 </script>
 
 <template>
@@ -112,7 +70,7 @@ defineExpose({ load })
 
     <div v-if="loading && !runs.length" class="agents__muted">Looking…</div>
 
-    <div v-else-if="!runs.length" class="empty">
+    <div v-else-if="!runs.length && !error" class="empty">
       <div class="empty__mark"><v-icon icon="$chip" size="24" /></div>
       <h3 class="empty__title">No agents are running</h3>
       <p class="empty__body">
@@ -195,7 +153,7 @@ defineExpose({ load })
 .agents__notice { margin: 10px 16px; }
 .agents__muted { padding: 20px; font-size: 0.875rem; opacity: 0.6; }
 
-.run { padding: 12px 20px 14px; border-bottom: 1px solid color-mix(in srgb, rgb(var(--v-theme-on-surface)) 8%, transparent); }
+.run { overflow-wrap: anywhere; padding: 12px 20px 14px; border-bottom: 1px solid color-mix(in srgb, rgb(var(--v-theme-on-surface)) 8%, transparent); }
 .run:last-child { border-bottom: none; }
 
 .run__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -210,7 +168,7 @@ defineExpose({ load })
 .agent { display: flex; align-items: flex-start; gap: 9px; padding: 7px 0 0; font-size: 0.8125rem; }
 .agent--idle { align-items: center; gap: 6px; opacity: 0.55; font-size: 0.75rem; }
 .agent__spin { flex: none; margin-top: 2px; opacity: 0.7; }
-.agent__role { flex: none; min-width: 5.25rem; font-weight: 550; }
+.agent__role { flex: 0 0 5.25rem; min-width: 0; font-weight: 550; }
 .agent__body { flex: 1; min-width: 0; }
 .agent__line { display: block; overflow-wrap: anywhere; }
 .agent__line--sub { font-size: 0.75rem; opacity: 0.6; margin-top: 1px; }
@@ -224,7 +182,7 @@ defineExpose({ load })
 
 .agent__waiting { flex: none; font-size: 0.75rem; font-variant-numeric: tabular-nums; opacity: 0.6; }
 
-.empty { padding: 40px 24px 46px; text-align: center; max-width: 26rem; margin: 0 auto; }
+.empty { padding: 16px 24px; text-align: center; max-width: 26rem; margin: 0 auto; }
 
 .empty__mark {
   display: grid; place-items: center; width: 46px; height: 46px; margin: 0 auto 14px;

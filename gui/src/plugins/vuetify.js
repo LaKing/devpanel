@@ -10,75 +10,55 @@ import { appIcons } from './icons'
  * surface: the dark palette is the same hues re-stepped for a dark background,
  * so contrast holds in both directions.
  */
-const ink = {
-  light: { primary: '#0b0b0b', secondary: '#52514e', muted: '#898781', hairline: '#e1e0d9' },
-  dark: { primary: '#ffffff', secondary: '#c3c2b7', muted: '#898781', hairline: '#2c2c2a' }
-}
-
-const light = {
-  dark: false,
-  colors: {
-    background: '#f9f9f7',
-    surface: '#fcfcfb',
-    'surface-bright': '#ffffff',
-    'surface-variant': '#eceae4',
-    'on-surface-variant': '#52514e',
-    primary: '#2a78d6',
-    'on-primary': '#ffffff',
-    secondary: '#52514e',
-    'on-secondary': '#ffffff',
-    info: '#2a78d6',
-    success: '#0ca30c',
-    warning: '#fab219',
-    error: '#d03b3b',
-    'on-background': ink.light.primary,
-    'on-surface': ink.light.primary
-  },
-  variables: {
-    'border-color': ink.light.primary,
-    'border-opacity': 0.1,
-    'theme-muted': ink.light.muted,
-    'theme-secondary-ink': ink.light.secondary,
-    'theme-hairline': ink.light.hairline,
-    'high-emphasis-opacity': 1,
-    'medium-emphasis-opacity': 0.72
+function palette (dark, { ink, secondary, muted, line, surface, bright, background, tint, primary, success, warning, error }) {
+  return {
+    dark,
+    colors: {
+      background, surface, primary, secondary, success, warning, error,
+      info: primary,
+      'surface-bright': bright,
+      'surface-variant': tint,
+      'on-surface-variant': secondary,
+      'on-primary': dark ? '#061124' : '#ffffff',
+      'on-secondary': dark ? '#091220' : '#ffffff',
+      'on-background': ink,
+      'on-surface': ink
+    },
+    variables: {
+      'border-color': ink,
+      'border-opacity': dark ? .2 : .16,
+      'theme-muted': muted,
+      'theme-secondary-ink': secondary,
+      'theme-hairline': line,
+      'high-emphasis-opacity': 1,
+      'medium-emphasis-opacity': .8
+    }
   }
 }
 
-const dark = {
-  dark: true,
-  colors: {
-    background: '#0d0d0d',
-    surface: '#1a1a19',
-    'surface-bright': '#242422',
-    'surface-variant': '#2c2c2a',
-    'on-surface-variant': '#c3c2b7',
-    primary: '#3987e5',
-    'on-primary': '#ffffff',
-    secondary: '#c3c2b7',
-    'on-secondary': '#0b0b0b',
-    info: '#3987e5',
-    success: '#0ca30c',
-    warning: '#fab219',
-    error: '#d03b3b',
-    'on-background': ink.dark.primary,
-    'on-surface': ink.dark.primary
-  },
-  variables: {
-    'border-color': ink.dark.primary,
-    'border-opacity': 0.1,
-    'theme-muted': ink.dark.muted,
-    'theme-secondary-ink': ink.dark.secondary,
-    'theme-hairline': ink.dark.hairline,
-    'high-emphasis-opacity': 1,
-    'medium-emphasis-opacity': 0.72
-  }
+const light = palette(false, {
+  ink: '#0c1626', secondary: '#2b3c54', muted: '#475973', line: '#c4d0e0',
+  background: '#e6ecf4', surface: '#f8fafc', bright: '#ffffff', tint: '#dce5f0',
+  primary: '#16499c', success: '#045c45', warning: '#853f05', error: '#a81b39'
+})
+const dark = palette(true, {
+  ink: '#f4f7fc', secondary: '#c4d1e2', muted: '#8c9fb8', line: '#2b394f',
+  background: '#090d14', surface: '#101622', bright: '#192334', tint: '#162030',
+  primary: '#5b9dff', success: '#34d399', warning: '#fbbf24', error: '#fb7185'
+})
+
+function preferredTheme () {
+  try {
+    const saved = localStorage.getItem('devpanel.theme')
+    if (saved === 'dark' || saved === 'light') return saved
+  } catch { /* storage disabled */ }
+  return 'system'
 }
 
 export default createVuetify({
   theme: {
     // 'system' follows the OS until the user picks a side with the toggle.
-    defaultTheme: 'system',
+    defaultTheme: preferredTheme(),
     themes: { light, dark }
   },
   icons: {

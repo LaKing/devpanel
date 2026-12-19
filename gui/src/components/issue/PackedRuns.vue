@@ -26,10 +26,9 @@ const { route, issue, packedResults, shown } = inject('issuePage')
 </template>
 
 <style scoped>
-.packed { overflow: hidden; }
 .packed__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; padding: 14px 18px 8px; }
 .packed__title { font-size: 1rem; font-weight: 650; }
-.packed__list { padding: 4px 18px 18px; overflow-y: auto; min-height: 0; flex: 1; }
+.packed__list { padding: 4px 18px 18px; }
 .packed__run { border-top: 1px solid rgba(var(--v-theme-on-surface), 0.1); padding: 10px 0; }
 .packed__run > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .packed__headline { font-weight: 650; }

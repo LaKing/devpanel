@@ -2,7 +2,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '@/api'
 import { loadProjects } from '@/projects'
-import { socket } from '@/socket'
+import { followReads, socket } from '@/socket'
 
 /* The project page's list and the readings beside it: what is loaded, when it reloads, and the
    socket events that make it reload (moved from ProjectIssuesView.vue). */
@@ -32,13 +32,16 @@ export function useProjectIssues () {
   // The Full verification runs whose cycle verifies this project (server/full-verification-run.mjs forProject).
   const verificationRuns = ref([])
 
+  let disposed = false
   async function load () {
+    if (disposed || !project.value) return
     const seq = ++loadSeq
     const wanted = archived.value
     loadError.value = ''
     try {
-      // Re-scan the projects directory as well, so the drawer picks up new projects and counts.
-      const [next] = await Promise.all([api.listIssues(project.value, { archived: wanted }), loadProjects()])
+      // The drawer subscribes to changes independently. Never block this list
+      // or duplicate its rescan when both receive the same event.
+      const next = await api.listIssues(project.value, { archived: wanted })
       if (seq !== loadSeq) return                    // superseded while in flight
       issues.value = next
       // Only a warning: a failed reading shows nothing and blocks nothing.
@@ -52,6 +55,12 @@ export function useProjectIssues () {
     } finally {
       if (seq === loadSeq) loading.value = false
     }
+  }
+
+  function reload () {
+    loading.value = true
+    loadProjects()
+    return load()
   }
 
   function onChanged (payload) {
@@ -70,26 +79,36 @@ export function useProjectIssues () {
     clearTimeout(runPending)
     runPending = setTimeout(load, 200)
   }
-  const onReconnect = () => load()
 
+  let stopReads
   onMounted(() => {
-    load()
+    stopReads = followReads(load)
     socket.on('issues:changed', onChanged)
     socket.on('run:event', onRunEvent)
-    socket.on('connect', onReconnect)
   })
 
   onUnmounted(() => {
+    disposed = true
+    loadSeq++
     clearTimeout(runPending)
     socket.off('issues:changed', onChanged)
     socket.off('run:event', onRunEvent)
-    socket.off('connect', onReconnect)
+    stopReads?.()
   })
 
-  watch([project, archived], () => {
+  watch([project, archived], ([next], [previous]) => {
+    // Archived rows alone offer delete. Never render an earlier list with
+    // the new tab's actions or links, even for one frame during a slow read.
+    issues.value = []
+    clearTimeout(runPending)
+    if (next !== previous) {
+      checkoutOverlap.value = null
+      moduleLocks.value = null
+      verificationRuns.value = []
+    }
     loading.value = true
     load()
   })
 
-  return { archived, issues, loading, loadError, project, projectLabel, checkoutOverlap, moduleLocks, verificationRuns, load }
+  return { archived, issues, loading, loadError, project, projectLabel, checkoutOverlap, moduleLocks, verificationRuns, load, reload }
 }

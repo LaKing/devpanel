@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { api } from '@/api'
-import { socket } from '@/socket'
+import { followReads, socket } from '@/socket'
 
 /*
  * The issue's family (server/issue-family.mjs): where it came from, what came out of it, what it waits for
@@ -19,11 +19,15 @@ const props = defineProps({
 const family = ref(null)
 const error = ref('')
 
+let latest = 0
 async function load () {
+  const request = ++latest
   try {
-    family.value = await api.issueFamily(props.project, props.issueId)
+    const next = await api.issueFamily(props.project, props.issueId)
+    if (request !== latest) return
+    family.value = next
     error.value = ''
-  } catch (e) { error.value = e.message }
+  } catch (e) { if (request === latest) error.value = e.message }
 }
 
 const VIA = { 'follow-up': 'Follow-up of', split: 'Split from', inquiry: 'Proposed by inquiry', finding: 'Finding of' }
@@ -45,9 +49,20 @@ const shown = computed(() => {
 })
 
 const onChanged = (payload) => { if (!payload?.project || payload.project === props.project) load() }
-onMounted(() => socket.on('issues:changed', onChanged))
-onUnmounted(() => socket.off('issues:changed', onChanged))
-watch(() => [props.project, props.issueId], load, { immediate: true })
+let stopReads
+onMounted(() => {
+  stopReads = followReads(load)
+  socket.on('issues:changed', onChanged)
+})
+onUnmounted(() => {
+  latest++
+  stopReads?.()
+  socket.off('issues:changed', onChanged)
+})
+watch(() => [props.project, props.issueId], () => {
+  family.value = null
+  load()
+})
 </script>
 
 <template>
@@ -81,18 +96,18 @@ watch(() => [props.project, props.issueId], load, { immediate: true })
       <v-chip size="x-small" variant="tonal" :color="state(family.parent).color">{{ state(family.parent).text }}</v-chip>
     </div>
 
-    <div v-if="family.children.length" class="family__line family__line--list">
-      <span class="family__label">Came out of this · {{ open(family.children) }} of {{ family.children.length }} open</span>
+    <details v-if="family.children.length" class="family__group" :open="family.children.some(m => !m.settled || m.missing)">
+      <summary class="family__label">Came out of this · {{ open(family.children) }} of {{ family.children.length }} open</summary>
       <ul class="family__members">
         <li v-for="m in family.children" :key="m.id">
           <router-link :to="link(m)">{{ m.name ?? m.id }}</router-link>
           <v-chip size="x-small" variant="tonal" :color="state(m).color">{{ state(m).text }}</v-chip>
         </li>
       </ul>
-    </div>
+    </details>
 
-    <div v-if="family.dependsOn.length" class="family__line family__line--list">
-      <span class="family__label" :title="family.dependsOnReason ?? ''">Waits for · {{ open(family.dependsOn) }} of {{ family.dependsOn.length }} unsettled</span>
+    <details v-if="family.dependsOn.length" class="family__group" :open="family.dependsOn.some(m => !m.settled || m.missing)">
+      <summary class="family__label" :title="family.dependsOnReason ?? ''">Waits for · {{ open(family.dependsOn) }} of {{ family.dependsOn.length }} unsettled</summary>
       <ul class="family__members">
         <li v-for="m in family.dependsOn" :key="`${m.project}/${m.id}`">
           <v-icon :icon="m.settled ? '$checkCircle' : '$clock'" size="14" :color="m.settled ? 'success' : 'warning'" />
@@ -101,7 +116,7 @@ watch(() => [props.project, props.issueId], load, { immediate: true })
         </li>
       </ul>
       <p v-if="family.dependsOnReason" class="family__reason">{{ family.dependsOnReason }}</p>
-    </div>
+    </details>
 
     <div v-if="family.blocks.length" class="family__line family__line--list">
       <span class="family__label">Waiting for this</span>
@@ -120,9 +135,10 @@ watch(() => [props.project, props.issueId], load, { immediate: true })
 .family--error { opacity: 0.7; }
 .family__line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .family__line--list { flex-direction: column; align-items: flex-start; gap: 2px; }
-.family__label { font-weight: 600; opacity: 0.7; }
+.family__label { font-weight: 600; color: rgb(var(--v-theme-muted)); }
+.family__group summary { color: rgb(var(--v-theme-primary)); cursor: pointer; }
 .family__members { list-style: none; margin: 0; padding: 0 0 0 4px; display: flex; flex-direction: column; gap: 2px; }
 .family__members li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.family__members a { overflow-wrap: anywhere; }
-.family__reason { margin: 0; padding-left: 4px; opacity: 0.65; font-style: italic; }
+.family__members a { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; }
+.family__reason { margin: 0; padding-left: 4px; color: rgb(var(--v-theme-muted)); font-style: italic; }
 </style>

@@ -119,12 +119,8 @@ export function useIssuePage () {
     ].filter(Boolean)
   })
   const workspaceColumns = computed(() => Number(shown('timeline')) + Number(shown('detail')))
-  /* Read from what the run card actually renders: without a run it holds only
-     the status. A card with nothing left in it leaves the page; on wide screens
-     it takes the height only while it shows something that can use it (the
-     status or the workspace), otherwise the issue card does. */
+  // Without a run the card only contains the status.
   const runEmpty = computed(() => !issue.value?.packed && !shown('status') && !(run.value && (shown('runbar') || workspaceColumns.value > 0)))
-  const runFills = computed(() => shown('run') && (Boolean(issue.value?.packed) || shown('status') || (Boolean(run.value) && workspaceColumns.value > 0)))
 
   /*
    * An operator alert opens this page at one waiting event of one run (docs/operator-alerts.md): ?run= picks the run,
@@ -152,5 +148,5 @@ export function useIssuePage () {
     await nextTick()
     document.querySelector(action ? `[data-alert-action="${action}"]` : '[data-testid="alert-target"]')?.scrollIntoView({ block: 'center' })
   }, { immediate: true })
-  return { route, router, issue, runs, run, selectedRunId, selectedTurn, loading, loadError, showStart, startPlaybook, openStart, PLAYBOOK_TITLES, playbookTitle, stopRequested, answerText, answerActor, answerSending, actionError, actionNotice, project, issueId, projectLabel, RUN_COLOUR, LIVE, now, liveRun, interruptedRuns, runStatus, latestRun, canStart, folderChoice, showFolder, toggleFolder, packedResults, pendingRunId, runNotice, issueVersion, supervisorQuestions, sections, shown, toggleSection, pageSections, workspaceColumns, runEmpty, runFills, alertTarget, revealSections }
+  return { route, router, issue, runs, run, selectedRunId, selectedTurn, loading, loadError, showStart, startPlaybook, openStart, PLAYBOOK_TITLES, playbookTitle, stopRequested, answerText, answerActor, answerSending, actionError, actionNotice, project, issueId, projectLabel, RUN_COLOUR, LIVE, now, liveRun, interruptedRuns, runStatus, latestRun, canStart, folderChoice, showFolder, toggleFolder, packedResults, pendingRunId, runNotice, issueVersion, supervisorQuestions, sections, shown, toggleSection, pageSections, workspaceColumns, runEmpty, alertTarget, revealSections }
 }

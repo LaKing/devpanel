@@ -4,7 +4,6 @@ import { onMounted, ref } from 'vue'
 import { setToken, wasRejected } from '@/auth'
 
 const value = ref('')
-const submitted = ref(false)
 // The token's place differs per install (the checkout on a Linux host, ~/devpanel on a Mac); the public health check names it.
 const tokenFile = ref('<devpanel directory>/.devpanel-token')
 
@@ -16,7 +15,6 @@ onMounted(async () => {
 
 function submit () {
   if (!value.value.trim()) return
-  submitted.value = true
   setToken(value.value)
   value.value = ''
 }
@@ -91,14 +89,14 @@ function submit () {
   margin: 8px 0 22px;
   font-size: 0.875rem;
   line-height: 1.6;
-  color: rgb(var(--v-theme-on-surface));
-  opacity: 0.62;
+  color: rgb(var(--v-theme-muted));
 }
 
 .signin__hint {
   margin-top: 18px;
   font-size: 0.75rem;
-  opacity: 0.5;
+  color: rgb(var(--v-theme-muted));
+  overflow-wrap: anywhere;
 }
 
 .signin__hint code {
@@ -106,5 +104,9 @@ function submit () {
   background: rgb(var(--v-theme-surface-variant));
   padding: 0.15em 0.4em;
   border-radius: 4px;
+}
+@media (max-width: 480px) {
+  .signin { padding: 14px; }
+  .signin__body { padding: 24px 20px; }
 }
 </style>

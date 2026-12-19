@@ -7,6 +7,7 @@ import { treeRows } from '@/issue-tree'
 import { connection } from '@/socket'
 
 const props = defineProps({
+  filter: { type: String, default: '' },
   issues: { type: Array, required: true },
   loading: Boolean,
   loadError: { type: String, default: '' },
@@ -42,8 +43,14 @@ const HEADERS = computed(() => archived.value
 const sortBy = ref([])
 const collapsed = ref(new Set())
 // Each row is the issue itself plus `row` (its place in the tree), so column sorts read the issue's fields.
-const rows = computed(() => sortBy.value.length
-  ? issues.value.map((item) => ({ ...item, row: { depth: 0, childCount: 0, ghost: false, key: `${project.value}/${item.id}` } }))
+// Filtering uses a flat list, including matches under collapsed parents.
+const query = computed(() => props.filter?.trim().toLowerCase())
+const matches = computed(() => query.value
+  ? issues.value.filter(item => [item.name, item.id, item.openedOn, opener(item.openedBy)]
+    .some(field => field?.toLowerCase().includes(query.value)))
+  : issues.value)
+const rows = computed(() => sortBy.value.length || query.value
+  ? matches.value.map((item) => ({ ...item, row: { depth: 0, childCount: 0, ghost: false, key: `${project.value}/${item.id}` } }))
   : treeRows(issues.value, project.value, collapsed.value).map(({ item, ...row }) => ({ ...item, row })))
 function toggle (row) {
   const next = new Set(collapsed.value)
@@ -54,12 +61,13 @@ function toggle (row) {
 
 const countLabel = computed(() => {
   const n = issues.value.length
+  if (query.value) return `${matches.value.length} of ${n} issues`
   return n === 1 ? '1 issue' : `${n} issues`
 })
 
 function rowProps ({ item }) {
   return {
-    onClick: () => router.push(`/projects/${item.project ?? project.value}/${item.id}`),
+    onClick: () => router.push({ name: 'issue', params: { project: item.project ?? project.value, id: item.id } }),
     style: 'cursor: pointer',
     class: item.row.ghost ? 'issues__row--ghost' : undefined
   }
@@ -83,6 +91,7 @@ function rowProps ({ item }) {
       density="comfortable"
       hover
       fixed-header
+      no-data-text="No matching issues."
       hide-default-footer
       :items-per-page="-1"
       mobile-breakpoint="sm"
@@ -94,7 +103,7 @@ function rowProps ({ item }) {
       </template>
 
       <template #item.name="{ item }">
-        <ProjectIssueName :item="item" :collapsed="collapsed" @toggle="toggle" />
+        <ProjectIssueName :project="project" :item="item" :collapsed="collapsed" @toggle="toggle" />
       </template>
 
       <template #item.openedBy="{ item }">
@@ -135,7 +144,7 @@ function rowProps ({ item }) {
     <v-divider />
 
     <footer v-if="!loadError" class="issues__foot">
-      <span>{{ countLabel }}</span>
+      <span role="status">{{ countLabel }}</span>
       <code class="issues__path">{{ issuesPath }}</code>
     </footer>
   </v-card>
@@ -147,7 +156,7 @@ function rowProps ({ item }) {
 
 .issues__card {
   flex: 1;
-  min-height: 0;
+  min-height: 16rem;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -173,10 +182,8 @@ function rowProps ({ item }) {
 
 .issues__opener {
   display: inline-block;
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: min(200px, 100%);
+  overflow-wrap: anywhere;
   vertical-align: bottom;
   opacity: 0.75;
 }
@@ -193,10 +200,11 @@ function rowProps ({ item }) {
   gap: 16px;
   padding: 8px 16px;
   font-size: 0.75rem;
-  opacity: 0.6;
+  color: rgb(var(--v-theme-muted));
   flex: none;
 }
 
+.issues__foot > span { flex: none; }
 .issues__path {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow-wrap: anywhere;
@@ -235,5 +243,11 @@ function rowProps ({ item }) {
   max-width: 30rem;
   color: rgb(var(--v-theme-on-surface));
   opacity: 0.62;
+}
+@media (max-width: 599px) {
+  .issues__foot { gap: 8px; padding: 8px 10px; }
+  .issues__table :deep(.v-data-table__tr--mobile > td) { height: auto; min-height: 32px; grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
+  .issues__table :deep(.v-data-table__tr--mobile > td:has(.issues__node)) { display: block; height: auto; padding-block: 4px; text-align: left; }
+  .issues__table :deep(.v-data-table__tr--mobile > td:has(.issues__node) .v-data-table__td-title) { position: absolute; clip-path: inset(50%); }
 }
 </style>

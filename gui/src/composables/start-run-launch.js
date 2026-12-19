@@ -29,12 +29,13 @@ export function useStartRunLaunch (dialog) {
     const payload = {
       playbook: chosen.value,
       configHash: previewData.value.configHash,
+      configInputs: previewData.value.configInputs,
       // A plain copy: a reactive proxy cannot be cloned, and a later edit must not reach it.
       runOptions: JSON.parse(JSON.stringify(previewData.value.runOptions ?? {})),
       pregate: override ? { override: true, reason: overrideReason.value.trim(), expectKey: shownHold?.key ?? null } : null
     }
     const payloadPreview = previewData.value
-    const send = (t) => api.startRun(t.project, t.issueId, payload.playbook, payload.configHash, payload.runOptions, payload.pregate)
+    const send = (t) => api.startRun(t.project, t.issueId, payload.playbook, payload.configHash, payload.runOptions, payload.pregate, payload.configInputs)
     try {
       let run
       if (freshness) {

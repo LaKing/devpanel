@@ -6,6 +6,7 @@ import FullVerificationCard from '@/components/FullVerificationCard.vue'
 import NeedsAttention from '@/components/NeedsAttention.vue'
 import SupervisorOverview from '@/components/SupervisorOverview.vue'
 import StatTile from '@/components/StatTile.vue'
+import { refreshPanel } from '@/panel-status'
 import { connection } from '@/socket'
 import { formatBytes, formatDuration, formatRelative } from '@/format'
 
@@ -14,10 +15,17 @@ const now = ref(Date.now())
 const clock = setInterval(() => { now.value = Date.now() }, 1000)
 onUnmounted(() => clearInterval(clock))
 
-const agents = ref(null)
 const supervisor = ref(null)
 const attention = ref(null)
-const refreshOverview = () => Promise.all([agents.value?.load(), supervisor.value?.load(), attention.value?.load()])
+const verification = ref(null)
+const refreshing = ref(false)
+async function refreshOverview () {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await Promise.all([refreshPanel(), supervisor.value?.load(), verification.value?.load()])
+  } finally { refreshing.value = false }
+}
 
 const metrics = computed(() => connection.metrics)
 const host = computed(() => connection.host)
@@ -101,6 +109,7 @@ const facts = computed(() => {
         </p>
       </div>
 
+      <div class="dash__tools">
       <!-- Static host facts: available on demand, not worth permanent space. -->
       <v-menu location="bottom end" :close-on-content-click="false">
         <template #activator="{ props: menu }">
@@ -115,142 +124,64 @@ const facts = computed(() => {
           </dl>
         </v-card>
       </v-menu>
+      <v-btn variant="tonal" color="primary" size="small" prepend-icon="$refresh"
+             aria-label="Reload overview" title="Reload overview" :loading="refreshing" @click="refreshOverview">Refresh</v-btn>
+      </div>
     </header>
 
-    <v-row class="dash__tiles" dense>
-      <v-col v-for="tile in tiles" :key="tile.key" cols="12" sm="6" md="4" lg>
-        <StatTile
-          :label="tile.label"
-          :value="tile.value"
-          :unit="tile.unit"
-          :caption="tile.caption"
-          :icon="tile.icon"
-          :percent="tile.percent ?? null"
-          :loading="waiting"
-        />
-      </v-col>
-    </v-row>
+    <div class="dash__tiles">
+      <StatTile v-for="tile in tiles" :key="tile.key" :label="tile.label" :value="tile.value" :unit="tile.unit"
+                :caption="tile.caption" :icon="tile.icon" :percent="tile.percent ?? null" :loading="waiting" />
+    </div>
 
-    <v-row dense>
-      <v-col cols="12">
-        <v-card elevation="0" border class="panel">
-          <v-card-item class="panel__head">
-            <v-card-title class="panel__title">Overview</v-card-title>
-            <template #append>
-              <v-btn
-                variant="text"
-                size="small"
-                prepend-icon="$refresh"
-                aria-label="Reload overview"
-                title="Reload supervisor and agents"
-                @click="refreshOverview"
-              >Refresh</v-btn>
-            </template>
-          </v-card-item>
+    <v-card elevation="0" border class="panel">
+      <h2 class="panel__section">
+        <v-icon icon="$chat" size="19" color="primary" /> Needs attention
+        <v-chip v-if="attention?.count != null" size="small" :color="attention.count ? 'primary' : undefined">{{ attention.count }}</v-chip>
+      </h2>
+      <NeedsAttention ref="attention" />
+    </v-card>
 
-          <v-divider />
+    <div class="dash__activity">
+      <v-card elevation="0" border class="panel">
+        <h2 class="panel__section"><v-icon icon="$supervisor" size="19" color="primary" /> Supervisor</h2>
+        <SupervisorOverview ref="supervisor" />
+      </v-card>
+      <v-card elevation="0" border class="panel">
+        <h2 class="panel__section"><v-icon icon="$robot" size="19" color="primary" /> Running agents</h2>
+        <ActiveAgents />
+      </v-card>
+    </div>
 
-          <h2 class="panel__section">Needs attention</h2>
-          <NeedsAttention ref="attention" />
-          <v-divider />
-          <h2 class="panel__section">Supervisor</h2>
-          <SupervisorOverview ref="supervisor" />
-          <v-divider />
-          <h2 class="panel__section">Running agents</h2>
-          <ActiveAgents ref="agents" />
-          <v-divider />
-          <h2 class="panel__section">Full verification</h2>
-          <FullVerificationCard />
-        </v-card>
-      </v-col>
-
-    </v-row>
+    <v-card elevation="0" border class="panel">
+      <h2 class="panel__section"><v-icon icon="$verification" size="19" color="primary" /> Full verification</h2>
+      <FullVerificationCard ref="verification" />
+    </v-card>
   </v-container>
 </template>
 
 <style scoped>
-.dash {
-  padding: 28px 24px 40px;
+.dash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 1540px; padding: 24px; }
+.dash__head, .dash__tools, .panel__section { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dash__head { justify-content: space-between; }
+.dash__title { font-size: 1.5rem; letter-spacing: -.02em; line-height: 1.25; }
+.dash__subtitle { margin-top: 4px; font-size: .8125rem; color: rgb(var(--v-theme-muted)); }
+.dash__tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.dash__activity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.panel__section { font-size: 1rem; line-height: 1.5; padding: 16px 18px 4px; }
+@media (max-width: 940px) {
+  .dash__tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .dash__tiles > * { grid-column: span 2; }
+  .dash__tiles > :nth-child(n+4) { grid-column: span 3; }
+  .dash__activity { grid-template-columns: minmax(0, 1fr); }
 }
-
-.dash__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 22px;
-}
-
-.dash__title {
-  font-size: 1.5rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-}
-
-.dash__subtitle {
-  margin-top: 5px;
-  font-size: 0.875rem;
-  color: rgb(var(--v-theme-on-surface));
-  opacity: 0.62;
-}
-
-.dash__tiles {
-  margin-bottom: 10px;
-}
-
-.panel {
-  height: 100%;
-}
-
-.panel__head {
-  padding: 14px 20px;
-}
-
-.panel__title {
-  font-size: 0.9375rem;
-  font-weight: 600;
-  padding: 0;
-}
-
-.panel__section {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  opacity: 0.5;
-  padding: 14px 20px 0;
-}
-
-.empty {
-  padding: 56px 32px 64px;
-  text-align: center;
-  max-width: 30rem;
-  margin: 0 auto;
-}
-
-.empty__mark {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  margin: 0 auto 18px;
-  border-radius: 14px;
-  background: rgb(var(--v-theme-surface-variant));
-  color: rgb(var(--v-theme-on-surface-variant));
-}
-
-.empty__title {
-  font-size: 1rem;
-  font-weight: 600;
-  margin-bottom: 8px;
-}
-
-.empty__body {
-  font-size: 0.875rem;
-  line-height: 1.65;
-  color: rgb(var(--v-theme-on-surface));
-  opacity: 0.62;
+@media (max-width: 700px) {
+  .dash { padding: 16px 12px; gap: 12px; }
+  .dash__title { font-size: 1.25rem; }
+  .dash__tiles { gap: 6px; }
+  .dash__tools { gap: 2px; margin-left: auto; }
+  .dash__tools .v-btn { padding-inline: 8px; }
+  .panel__section { padding: 12px 12px 4px; }
 }
 
 .facts {

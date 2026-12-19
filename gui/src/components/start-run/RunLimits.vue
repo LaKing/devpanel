@@ -57,7 +57,7 @@ const { parameterData, runOptions, limitsChanged, budgetFields, argument, setNum
 .settings-grid--numbers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .setting { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 0.8125rem; }
 .setting input, .setting select { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid rgba(var(--v-theme-on-surface), 0.25); border-radius: 6px; color: rgb(var(--v-theme-on-surface)); background: rgb(var(--v-theme-surface)); }
-.setting small { opacity: 0.6; font-size: 0.6875rem; }
+.setting small { color: rgb(var(--v-theme-muted)); font-size: 0.6875rem; }
 @media (max-width: 480px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } .settings-grid--numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .advanced { margin-top: 10px; }
 .advanced__summary { cursor: pointer; font-size: 0.8125rem; opacity: 0.8; padding: 4px 0; }

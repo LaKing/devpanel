@@ -11,7 +11,7 @@ async function until (fn) {
 }
 
 export default async t => {
-  const stage = await startStage({ control: { delayMs: 600 } })
+  const stage = await startStage({ chromium: true, control: { delayMs: 600 } })
   const issue = await stage.createIssue('Pause and resume without repeating triage')
   const route = `/api/projects/${stage.project}/issues/${issue.id}/runs`
   const started = await stage.request(route, { method: 'POST', body: JSON.stringify({ playbook: 'implementation' }) })

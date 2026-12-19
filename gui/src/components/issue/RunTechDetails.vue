@@ -16,6 +16,14 @@ const { issue, run, shown, elapsed, budgets, BUDGET_NAME, preflight, timing, met
       <template v-if="run">
         <p class="kv"><span>Playbook</span>{{ run.playbook.id }} <span class="muted">({{ run.playbook.strategy }} v{{ run.playbook.strategyVersion }})</span></p>
         <p class="kv"><span>Status</span>{{ run.status }}<template v-if="run.blockedReason"> · <code>{{ run.blockedReason }}</code></template></p>
+        <p v-for="stop in run.stopRequests" :key="stop.at" class="kv"><span>Stop requested</span>{{ stop.actor }} · {{ stop.origin }} · {{ stop.at }}</p>
+        <template v-for="entry in run.resumeHistory" :key="entry.at">
+          <details v-if="entry.strategy">
+            <summary>Round {{ entry.strategy.targetRound + 1 }} · {{ entry.strategy.phase }} · {{ entry.actor }} · {{ entry.at }}</summary>
+            <p class="kv"><span>Change</span>{{ entry.strategy.change }}</p>
+            <p class="kv"><span>Test</span>{{ entry.strategy.test }}</p>
+          </details>
+        </template>
         <p v-if="run.result" class="kv"><span>Result</span>{{ run.resultLabel ?? run.result }}</p>
         <p class="kv"><span>Phase</span>{{ run.phase?.id ?? '—' }}<template v-if="run.phase && run.phase.round > 0"> · round {{ run.phase.round + 1 }}</template></p>
         <p v-if="timing" class="kv"><span>Agent time</span>{{ formatHms(timing.agentMs) }} in agents, of {{ elapsed }} total</p>
@@ -45,7 +53,8 @@ const { issue, run, shown, elapsed, budgets, BUDGET_NAME, preflight, timing, met
         </template>
         <template v-if="run.integrity?.status === 'quarantined'">
           <h3 class="block__sub">Integrity quarantine</h3>
-          <p class="muted">{{ run.integrity.latest?.reason }} · {{ run.integrity.latest?.role }} · turn {{ run.integrity.latest?.invocationId }}</p>
+          <p class="muted">{{ run.integrity.latest?.reason }} · <template v-if="run.integrity.latest?.attribution === 'concurrent-observation'">observed by </template>{{ run.integrity.latest?.role }} · turn {{ run.integrity.latest?.invocationId }}</p>
+          <p v-if="run.integrity.latest?.concurrentRoles" class="muted">The workspace was shared by {{ run.integrity.latest.concurrentRoles.join(', ') }}. The source of the change is unknown.</p>
           <pre class="mono-block">{{ (run.integrity.latest?.changes?.paths ?? []).map((e) => `${e.change}: ${e.path}`).join('\n') }}</pre>
         </template>
         <p v-if="run.journal?.recoveryRequired" class="error-text">{{ run.journal.message }} Only the readable event prefix is shown; the original journal and workspace are retained.</p>
@@ -137,7 +146,7 @@ const { issue, run, shown, elapsed, budgets, BUDGET_NAME, preflight, timing, met
 .budget__name { font-size: 0.75rem; opacity: 0.6; }
 .budget__figure { font-size: 0.75rem; font-variant-numeric: tabular-nums; opacity: 0.6; }
 .mono-block {
-  margin: 4px 0; padding: 8px 10px; border-radius: 6px; max-height: 14rem; overflow: auto;
+  margin: 4px 0; padding: 8px 10px; border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6875rem; line-height: 1.5;
   white-space: pre-wrap; overflow-wrap: anywhere;
   background: color-mix(in srgb, rgb(var(--v-theme-on-surface)) 5%, transparent);

@@ -8,16 +8,21 @@ import StructuredBody from './StructuredBody.vue'
  * JSON strings. The formatted view then keeps line breaks and shows JSON as a
  * tree (StructuredBody); Raw text is still the exact bytes.
  */
-const props = defineProps({ text: { type: String, default: '' }, compact: { type: Boolean, default: false }, structured: { type: Boolean, default: false } })
+const props = defineProps({
+  text: { type: String, default: '' },
+  compact: Boolean,
+  structured: Boolean,
+  prompt: Boolean
+})
 const raw = ref(false)
 watch(() => props.text, () => { raw.value = false })
 const rendered = computed(() => props.structured ? [] : markdownNodes(props.text))
 const Content = defineComponent({ setup: () => () => h('div', { class: 'markdown-content' },
-  props.structured ? [h(StructuredBody, { text: props.text })] : rendered.value) })
+  props.structured ? [h(StructuredBody, { text: props.text, diffs: props.prompt })] : rendered.value) })
 </script>
 
 <template>
-  <section class="markdown-view" :class="{ compact, structured }">
+  <section class="markdown-view" :class="{ compact, structured, 'markdown-view--prompt': prompt }">
     <div v-if="!compact" class="markdown-controls" role="group" aria-label="Text display">
       <button type="button" :aria-pressed="!raw" @click="raw = false">Formatted</button>
       <button type="button" :aria-pressed="raw" @click="raw = true">Raw text</button>
@@ -28,6 +33,19 @@ const Content = defineComponent({ setup: () => () => h('div', { class: 'markdown
 </template>
 
 <style scoped>
+/*! JetBrains Mono (Fontsource 5.3.0) © 2020 The JetBrains Mono Project Authors. SIL OFL 1.1, see /jetbrains-mono-OFL.txt */
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../styles/fonts/jetbrains-mono-latin-ext-400-normal.woff2') format('woff2');
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../styles/fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 .markdown-view { min-width: 0; }
 .markdown-controls { display: flex; justify-content: flex-end; gap: 2px; margin: 0 0 6px; }
 .markdown-controls button { font: inherit; font-size: 0.75rem; color: inherit; border-radius: 5px; padding: 5px 9px; opacity: 0.6; }
@@ -50,6 +68,11 @@ const Content = defineComponent({ setup: () => () => h('div', { class: 'markdown
 :deep(.markdown-content code) { font: 0.8125rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; background: rgba(var(--v-theme-on-surface), 0.06); padding: 0.1em 0.3em; border-radius: 4px; }
 :deep(.markdown-content pre) { padding: 12px; border-radius: 6px; overflow-x: auto; background: rgba(var(--v-theme-on-surface), 0.06); white-space: pre; overflow-wrap: normal; }
 :deep(.markdown-content pre code) { background: none; padding: 0; }
+.markdown-view--prompt :deep(.markdown-content pre) {
+  padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; overflow: visible;
+  font: 0.78125rem/1.36 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.markdown-view--prompt :deep(.markdown-content pre code) { font: inherit; font-variant-ligatures: none; }
 :deep(.markdown-content a) { color: rgb(var(--v-theme-primary)); text-decoration: underline; }
 :deep(.markdown-content hr) { border: 0; border-top: 1px solid rgba(var(--v-theme-on-surface), 0.2); margin: 1em 0; }
 :deep(.markdown-table) { max-width: 100%; overflow-x: auto; }

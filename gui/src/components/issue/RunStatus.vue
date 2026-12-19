@@ -51,7 +51,7 @@ const { run, playbookTitle, answerText, answerActor, answerSending, project, iss
          recorded as a step of its own and the run goes on from it. -->
     <div v-if="run.status === 'paused' && run.pause && !['manual', 'full-verification'].includes(run.pause.kind) && !run.journal?.recoveryRequired" class="answer" data-alert-action="answer" :class="{ 'alert-focus': alertTarget?.target === 'answer' && alertTarget.state === 'waiting' }">
       <!-- The consult panel's wording of the question for a person; an option fills the answer. -->
-      <QuestionBrief v-if="run.pause.brief" :brief="run.pause.brief" :consult="run.pause.consult" @choose="answerText = $event" />
+      <QuestionBrief v-if="run.pause.brief" :brief="run.pause.brief" :selectable="!run.pause.options?.length && !answerSending" :consult="run.pause.consult" @choose="answerText = $event" />
       <v-text-field v-if="!proxyUser" v-model="answerActor" label="Your name" density="compact"
                     variant="outlined" hide-details class="answer__actor" />
       <div v-if="run.pause.options" class="answer__options">
@@ -87,11 +87,11 @@ const { run, playbookTitle, answerText, answerActor, answerSending, project, iss
 .status--success { border-left-color: rgb(var(--v-theme-success)); }
 .status--warning { border-left-color: rgb(var(--v-theme-warning)); }
 .status--error { border-left-color: rgb(var(--v-theme-error)); }
-.status__top { display: flex; align-items: center; gap: 10px; }
+.status__top { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; align-items: center; gap: 10px; }
 .status__headline { font-size: 1.0625rem; font-weight: 650; line-height: 1.35; }
 .status__detail { margin-top: 8px; font-size: 0.875rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .status__cause {
-  margin-top: 8px; padding: 8px 10px; border-radius: 6px; max-height: 9rem; overflow: auto;
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; line-height: 1.5;
   white-space: pre-wrap; overflow-wrap: anywhere;
   background: color-mix(in srgb, rgb(var(--v-theme-on-surface)) 5%, transparent);
@@ -103,7 +103,7 @@ const { run, playbookTitle, answerText, answerActor, answerSending, project, iss
 .status__unmet li.is-clamped { display: -webkit-box; -webkit-line-clamp: 1; line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
 .status__more { margin-top: 6px; padding: 0; border: 0; background: none; color: rgb(var(--v-theme-primary)); font: inherit; font-size: 0.8125rem; cursor: pointer; }
 .status__next { margin-top: 6px; font-size: 0.8125rem; line-height: 1.5; opacity: 0.75; }
-.status__suggest { margin-top: 8px; font-size: 0.8125rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status__suggest { margin-top: 8px; font-size: 0.8125rem; line-height: 1.5; overflow-wrap: anywhere; }
 .status__suggest-why { opacity: 0.75; }
 
 

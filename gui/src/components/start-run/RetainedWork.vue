@@ -76,7 +76,7 @@ async function downloadRetained (runId, link) {
 </template>
 
 <style scoped>
-.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.55; margin: 10px 0 4px; }
+.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: rgb(var(--v-theme-muted)); margin: 10px 0 4px; }
 .row { display: flex; align-items: baseline; gap: 6px 8px; flex-wrap: wrap; font-size: 0.8125rem; padding: 2px 0; }
-.dim { opacity: 0.6; font-size: 0.75rem; }
+.dim { color: rgb(var(--v-theme-muted)); font-size: 0.75rem; }
 </style>

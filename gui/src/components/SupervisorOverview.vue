@@ -2,15 +2,17 @@
 import { formatHms, formatMTokens, supervisorUsage } from '@/format'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '@/api'
-import { connection, socket } from '@/socket'
+import { connection, followReads, socket } from '@/socket'
+import ScrollList from '@/components/ScrollList.vue'
 import MarkdownText from '@/components/MarkdownText.vue'
 
 const state = ref(null)
 const error = ref('')
-let poller, sequence = 0
+let poller, stopReads, sequence = 0, reading = false
 
 async function load () {
   const request = ++sequence
+  reading = true
   try {
     const next = await api.supervisor()
     if (request !== sequence) return
@@ -18,7 +20,7 @@ async function load () {
     error.value = ''
   } catch (err) {
     if (request === sequence) error.value = err.message
-  }
+  } finally { if (request === sequence) reading = false }
 }
 
 const latest = computed(() => state.value?.messages?.findLast(m => m.role === 'assistant' && m.protocol?.valid === true))
@@ -27,16 +29,15 @@ const statusColour = computed(() => ({
 })[state.value?.status])
 
 onMounted(() => {
-  load()
-  poller = setInterval(load, 5000)
+  stopReads = followReads(load)
+  poller = setInterval(() => { if (!reading) load() }, 5000)
   socket.on('supervisor:changed', load)
-  socket.on('connect', load)
 })
 onUnmounted(() => {
   sequence++
   clearInterval(poller)
   socket.off('supervisor:changed', load)
-  socket.off('connect', load)
+  stopReads?.()
 })
 defineExpose({ load })
 /* The supervisor's model calls, as cost is reported: time and tokens. */
@@ -65,10 +66,10 @@ const callUsage = computed(() => state.value?.chat?.usage ?? supervisorUsage(sta
       <p v-if="state.mission" class="supervisor-overview__mission">{{ state.mission }}</p>
       <p v-if="state.status === 'working'">Supervisor is thinking — awaiting a reply.</p>
       <p v-if="state.reason">{{ state.reason }}</p>
-      <div v-if="latest" class="supervisor-overview__update">
+      <ScrollList v-if="latest" class="supervisor-overview__update" label="Update">
         <span class="supervisor-overview__meta">Latest update</span>
         <MarkdownText :text="latest.text" compact />
-      </div>
+      </ScrollList>
     </template>
   </section>
 </template>
@@ -80,5 +81,5 @@ const callUsage = computed(() => state.value?.chat?.usage ?? supervisorUsage(sta
 .supervisor-overview p { margin-top: 7px; }
 .supervisor-overview__meta { font-size: 0.75rem; opacity: 0.65; }
 .supervisor-overview__mission { white-space: pre-wrap; }
-.supervisor-overview__update { margin-top: 12px; max-height: 240px; overflow: auto; }
+.supervisor-overview__update { margin-top: 12px; max-height: 240px; }
 </style>

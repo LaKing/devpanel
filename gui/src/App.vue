@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import ScrollList from '@/components/ScrollList.vue'
 import StatusChips from '@/components/StatusChips.vue'
 import { useRoute } from 'vue-router'
 import { useDisplay, useTheme } from 'vuetify'
@@ -17,9 +18,34 @@ const route = useRoute()
 
 // Open by default on a wide screen, closed on a phone.
 const drawer = ref(!display.mobile.value)
+const menuOpen = computed(() => display.mobile.value && drawer.value)
+const menuToggle = ref(null)
+const menuClose = ref(null)
+const main = ref(null)
+
+function focusMain () {
+  main.value?.$el.focus({ preventScroll: true })
+}
+
+// On a phone the drawer covers the page and comes before its toggle in
+// the tab order. Move focus inside and return it when the drawer closes.
+watch(menuOpen, open => {
+  if (open) menuClose.value?.$el.focus({ preventScroll: true })
+  else if (display.mobile.value) menuToggle.value?.$el.focus({ preventScroll: true })
+}, { flush: 'post' })
+
+function onNavClick (event) {
+  if (menuOpen.value && event.target.closest('a[href]') && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    drawer.value = false
+  }
+}
+
+watch(() => route.path, () => {
+  if (!menuOpen.value) focusMain()
+}, { flush: 'post' })
 
 // The navigation lists every <projects-root>/*-project. Reloading re-scans that directory.
-const { projects: navProjects, loading: projectsLoading, reload: rescanProjects } = useProjects()
+const { projects: navProjects, loading: projectsLoading, error: projectsError, reload: rescanProjects } = useProjects()
 
 function issueLabel (count) {
   if (!count) return undefined
@@ -40,7 +66,9 @@ const themeToggle = computed(() => ({
 
 function toggleTheme (event) {
   theme.setTransitionOrigin(event)
-  theme.toggle()
+  const next = isDark.value ? 'light' : 'dark'
+  theme.change(next)
+  try { localStorage.setItem('devpanel.theme', next) } catch { /* per-visit theme */ }
 }
 
 const hostname = computed(() => connection.host?.hostname ?? '—')
@@ -62,76 +90,87 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
     </v-main>
 
     <template v-else>
+    <a class="skip-main" href="#main" @click.prevent="focusMain">Skip to content</a>
     <v-navigation-drawer
+      id="navigation"
+      aria-label="Main navigation"
       v-model="drawer"
       :temporary="display.mobile.value"
+      :retain-focus="display.mobile.value"
+      @keydown.esc.stop.prevent="drawer = false"
+      @click="onNavClick"
       width="248"
       border="e"
       color="surface"
     >
-      <div class="brand">
-        <div class="brand__mark">
-          <v-icon icon="$brand" size="20" />
+      <ScrollList class="nav-list" label="Navigation">
+        <div class="brand">
+          <div class="brand__mark">
+            <v-icon icon="$brand" size="20" />
+          </div>
+          <div class="brand__text">
+            <div class="brand__name">devpanel</div>
+            <div class="brand__sub text-truncate" :title="proxyUser || undefined">{{ proxyUser || 'Control panel' }}</div>
+          </div>
+          <v-btn v-if="display.mobile.value" ref="menuClose" size="small" variant="text"
+                 icon="$close" aria-label="Close navigation" @click="drawer = false" />
         </div>
-        <div class="brand__text">
-          <div class="brand__name">devpanel<template v-if="proxyUser"> - {{ proxyUser }}</template></div>
-          <div class="brand__sub">control panel</div>
+
+        <v-divider />
+
+        <v-list nav role="group" aria-label="Workspace" tabindex="-1" class="pa-2 pb-0">
+          <v-list-item
+            tabindex="0"
+            to="/"
+            exact
+            prepend-icon="$dashboard"
+            title="Dashboard"
+            rounded="md"
+            color="primary"
+          />
+          <v-list-item tabindex="0" to="/supervisor" title="Supervisor" prepend-icon="$supervisor" rounded="md" color="primary" />
+          <v-list-item tabindex="0" to="/models" title="Model availability" prepend-icon="$availability" rounded="md" color="primary" />
+          <v-list-item tabindex="0" to="/playbooks" title="Playbooks" prepend-icon="$playbooks" rounded="md" color="primary" />
+          <v-list-item tabindex="0" to="/verification" title="Full verification" prepend-icon="$verification" rounded="md" color="primary" />
+        </v-list>
+
+        <div class="nav-heading">
+          <span class="nav-heading__label">Projects</span>
+          <v-btn
+            icon="$refresh"
+            size="x-small"
+            variant="text"
+            density="comfortable"
+            :loading="projectsLoading"
+            :aria-label="rescanLabel"
+            :title="rescanLabel"
+            @click="rescanProjects"
+          />
         </div>
-      </div>
 
-      <v-divider />
+        <p v-if="projectsError" class="nav-error" role="alert">{{ projectsError }}</p>
+        <v-list nav role="group" aria-label="Projects" tabindex="-1" class="px-2 pb-2">
+          <v-list-item
+            tabindex="0"
+            v-for="project in navProjects"
+            :key="project.id"
+            :to="`/projects/${project.id}`"
+            :active="activeProject === project.id"
+            :title="project.label"
+            :aria-label="[project.label, issueLabel(project.issueCount)].filter(Boolean).join(', ')"
+            prepend-icon="$folder"
+            rounded="md"
+            color="primary"
+            :class="{ 'nav-quiet': !project.issueCount && activeProject !== project.id }"
+          >
+            <template v-if="project.issueCount" #append>
+              <span class="nav-count" :title="issueLabel(project.issueCount)">{{ project.issueCount }}</span>
+            </template>
+          </v-list-item>
 
-      <v-list nav class="pa-2 pb-0">
-        <v-list-item
-          to="/"
-          exact
-          prepend-icon="$dashboard"
-          title="Dashboard"
-          rounded="md"
-          color="primary"
-        />
-        <v-list-item to="/supervisor" title="Supervisor" prepend-icon="$play" rounded="md" color="primary" />
-        <v-list-item to="/models" title="Model availability" prepend-icon="$availability" rounded="md" color="primary" />
-        <v-list-item to="/playbooks" title="Playbooks" prepend-icon="$playbooks" rounded="md" color="primary" />
-        <v-list-item to="/verification" title="Full verification" prepend-icon="$verification" rounded="md" color="primary" />
-      </v-list>
-
-      <div class="nav-heading">
-        <span class="nav-heading__label">Projects</span>
-        <v-btn
-          icon="$refresh"
-          size="x-small"
-          variant="text"
-          density="comfortable"
-          :loading="projectsLoading"
-          :aria-label="rescanLabel"
-          :title="rescanLabel"
-          @click="rescanProjects"
-        />
-      </div>
-
-      <v-list nav class="px-2 pb-2">
-        <v-list-item
-          v-for="project in navProjects"
-          :key="project.id"
-          :to="`/projects/${project.id}`"
-          :active="activeProject === project.id"
-          :title="project.label"
-          :subtitle="issueLabel(project.issueCount)"
-          prepend-icon="$projects"
-          rounded="md"
-          color="primary"
-          :class="{ 'nav-quiet': !project.issueCount && activeProject !== project.id }"
-        />
-
-        <v-list-item
-          v-if="!navProjects.length && !projectsLoading"
-          title="No projects found"
-          prepend-icon="$issues"
-          rounded="md"
-          class="nav-quiet"
-        />
-      </v-list>
+          <p v-if="!navProjects.length && !projectsLoading && !projectsError" class="nav-quiet pa-3">No projects found</p>
+        </v-list>
+      </ScrollList>
 
       <template #append>
         <v-divider />
@@ -147,13 +186,23 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
       </template>
     </v-navigation-drawer>
 
-    <v-app-bar flat border="b" height="60" color="surface">
+    <v-app-bar :inert="menuOpen" flat border="b" height="60" color="surface">
       <v-app-bar-nav-icon
+        ref="menuToggle"
         :aria-label="drawer ? 'Hide navigation' : 'Show navigation'"
+        :aria-expanded="drawer" aria-controls="navigation"
         @click="drawer = !drawer"
       />
 
-      <v-app-bar-title class="app-title">{{ $route.meta.title ?? 'devpanel' }}</v-app-bar-title>
+      <v-app-bar-title class="app-title">
+        <template v-if="activeProject">
+          <router-link :to="{ name: 'project-issues', params: { project: activeProject } }">{{ activeProject.replace(/-project$/, '') }}</router-link>
+          <span v-if="$route.name === 'issue'" class="app-title__detail"> / Issue</span>
+        </template>
+        <template v-else>
+          <v-icon icon="$server" size="16" class="mr-1" /> {{ hostname }}
+        </template>
+      </v-app-bar-title>
 
       <!-- The supervisor and the agents, at a glance; each chip opens the detail. -->
       <StatusChips v-if="isAuthenticated" class="app-status" />
@@ -187,7 +236,7 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
       />
     </v-app-bar>
 
-    <v-main class="app-main">
+    <v-main id="main" ref="main" tabindex="-1" :inert="menuOpen" class="app-main">
       <!-- The page is loaded from disk on every visit; the server is loaded once.
            When they diverge, a current page calls routes an older process has
            never heard of — so say so instead of letting it surface as a 404. -->
@@ -224,6 +273,19 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
 </template>
 
 <style scoped>
+.skip-main {
+  position: fixed;
+  inset: 8px auto auto 8px;
+  z-index: 1100;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: rgb(var(--v-theme-primary));
+  color: rgb(var(--v-theme-on-primary));
+}
+.skip-main:not(:focus) { transform: translateY(calc(-100% - 12px)); }
+#main:focus { outline: none; }
+.nav-list { height: 100%; }
+
 .brand {
   display: flex;
   align-items: center;
@@ -244,15 +306,16 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
 }
 
 .brand__name {
-  font-size: 0.9375rem;
-  font-weight: 650;
+  font-size: 1.0625rem;
+  font-weight: 700;
   letter-spacing: -0.01em;
   line-height: 1.2;
 }
 
+.brand__text { flex: 1; min-width: 0; }
 .brand__sub {
   font-size: 0.75rem;
-  opacity: 0.6;
+  color: rgb(var(--v-theme-muted));
   line-height: 1.3;
 }
 
@@ -262,10 +325,13 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
   margin-inline-start: 8px;
 }
 
+.app-title a { color: inherit; text-decoration: none; }
+.app-title a:hover { color: rgb(var(--v-theme-primary)); text-decoration: underline; }
+.app-title__detail { color: rgb(var(--v-theme-muted)); font-weight: 450; }
 .drawer-foot {
   padding: 12px 16px;
   font-size: 0.75rem;
-  opacity: 0.7;
+  color: rgb(var(--v-theme-muted));
   display: grid;
   gap: 4px;
 }
@@ -277,9 +343,7 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
   min-width: 0;
 }
 
-.drawer-foot__row--muted {
-  opacity: 0.75;
-}
+.drawer-foot__row--muted { font-variant-numeric: tabular-nums; }
 
 .app-main {
   background: rgb(var(--v-theme-background));
@@ -298,13 +362,28 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
   font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  opacity: 0.5;
+  color: rgb(var(--v-theme-muted));
 }
 
-/* Projects with nothing open recede, so the working set reads first. */
-.nav-quiet {
-  opacity: 0.55;
+.nav-error { color: rgb(var(--v-theme-error)); font-size: .8125rem; padding: 8px 16px; overflow-wrap: anywhere; }
+.nav-quiet { color: rgb(var(--v-theme-muted)); }
+.nav-count {
+  min-width: 1.5rem;
+  padding: 2px 6px;
+  margin-left: 4px;
+  text-align: center;
+  font-size: .75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgb(var(--v-theme-surface-variant));
+  border-radius: 6px;
 }
+:deep(.v-list-item__prepend > .v-icon ~ .v-list-item__spacer) { width: 12px; }
+:deep(.v-list-item__prepend .v-icon) { font-size: 20px; opacity: .8; }
+:deep(.v-list-item-title) { font-size: .875rem; white-space: normal; overflow-wrap: anywhere; }
+:deep(.v-list-item:not(.v-list-item--active, .nav-quiet)) { color: rgb(var(--v-theme-on-surface)); }
+:deep(.v-list-item--active .v-list-item-title) { font-weight: 650; }
+:deep(.v-list-item) { border-radius: 9px; padding-inline: 12px; }
 
 .appbar-actions {
   display: flex;
@@ -334,7 +413,8 @@ watch(isAuthenticated, (ok) => { if (ok) loadIdentity() }, { immediate: true })
 @media (max-width: 600px) {
   .app-title { display: none; }
   /* Room for 44px touch targets beside the chips on the narrowest phones. */
-  .app-status { margin-inline: 4px; }
+  .app-status { margin-inline: 0; }
+  :deep(.v-toolbar__content) { padding-inline: 2px; }
 }
 
 .stale-server { margin: 12px 16px 0; }

@@ -1,11 +1,12 @@
 <script setup>
+import PanelDialog from '@/components/PanelDialog.vue'
 import { inject } from 'vue'
 
 const { issue, actionError, actionNotice, liveRun, interruptedRuns, archiving, closeDialog, closeReason, archiveIssue, closeTitle, closeGone } = inject('issuePage')
 </script>
 
 <template>
-  <v-dialog v-model="closeDialog" max-width="520">
+  <PanelDialog :aria-label="closeTitle" v-model="closeDialog" max-width="520">
     <v-card class="pa-4">
       <h2 class="issue__dialog-title">{{ closeTitle }}</h2>
       <p v-if="liveRun" class="muted">Stop the active run and close this issue after execution finishes. Existing work and logs will be kept.</p>
@@ -20,11 +21,11 @@ const { issue, actionError, actionNotice, liveRun, interruptedRuns, archiving, c
         <v-btn color="warning" variant="tonal" size="small" :disabled="archiving || Boolean(closeGone)" :loading="archiving" @click="archiveIssue">Close issue</v-btn>
       </div>
     </v-card>
-  </v-dialog>
+  </PanelDialog>
 </template>
 
 <style scoped>
 .issue__dialog-title { font-size: 1rem; font-weight: 650; margin-bottom: 6px; }
 .issue__dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-.muted { font-size: 0.8125rem; opacity: 0.6; }
+.muted { font-size: 0.8125rem; color: rgb(var(--v-theme-muted)); }
 </style>

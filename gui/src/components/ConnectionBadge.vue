@@ -28,6 +28,8 @@ const detail = computed(() => {
     variant="tonal"
     size="small"
     class="connection-badge"
+    role="img"
+    :aria-label="view.label"
     :title="connection.error ? `Socket: ${connection.error}` : view.label"
   >
     <v-icon
@@ -46,7 +48,8 @@ const detail = computed(() => {
    keeps the detail for anyone who looks. */
 @media (max-width: 400px) {
   .connection-badge__detail { display: none; }
-  .connection-badge :deep(.v-icon--start) { margin-inline-end: 0; }
+  .connection-badge :deep(.v-icon--start) { margin-inline: 0; }
+  .connection-badge { flex: none; padding-inline: 6px; }
 }
 
 .connection-badge {

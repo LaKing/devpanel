@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { api } from '@/api'
+import { actorName } from '@/identity'
 import { offers } from '@/action-offers'
 import { stopsForClose } from '@/freshness'
 
@@ -59,7 +60,7 @@ export function useIssueClose (page) {
         return result
       }
       for (const id of stop) {
-        if (!(await step('Stop run', id, offerOn(offers.closeStop), () => api.stopRun(op.project, op.id, id, { wait: true }))).sent) return
+        if (!(await step('Stop run', id, offerOn(offers.closeStop), () => api.stopRun(op.project, op.id, id, { wait: true, actor: actorName(page.answerActor?.value) || undefined }))).sent) return
       }
       const deadline = Date.now() + 30000
       let currentRuns = await api.listRuns(op.project, op.id)

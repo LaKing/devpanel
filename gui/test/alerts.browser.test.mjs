@@ -66,6 +66,41 @@ export default async function (t) {
     browser = await openBrowser(`${stage.origin}/alerts/${gone}`, { token: stage.token })
     await browser.until(() => browser.has('no longer open'))
     t.ok('a supervisor question whose session ended reads no longer open', browser.has('no longer open'))
+
+    // Keep an old alert in flight while opening the next one. Its single
+    // pending question would redirect away if it still owned the page.
+    const slow = crypto.randomUUID()
+    const original = browser.window.fetch
+    let release
+    browser.window.fetch = (input, init) => {
+      if (!String(input).endsWith('/alerts/' + slow)) return original(input, init)
+      return new Promise(resolve => { release = resolve })
+    }
+    await browser.goto('/alerts/' + slow)
+    await browser.until(() => release, { label: 'outstanding alert request' })
+    t.eq('an alert in flight hides the previous links', browser.all('a.alert-view__link').length, 0)
+    await browser.goto('/alerts/' + alertId)
+    await browser.until(() => browser.has('handled by bea'))
+    release(Response.json({ createdAt: '2026-11-25T10:01:05.000Z', items: [
+      { key: 'late', kind: 'supervisor-question', state: 'waiting', link: '/supervisor' }
+    ] }))
+    await new Promise(resolve => setImmediate(resolve))
+    t.ok('a late answer leaves the current alert intact', browser.has('handled by bea'))
+    t.eq('a late pending question cannot redirect the operator', browser.window.location.pathname, '/alerts/' + alertId)
+    t.eq('the local sent time retains the recorded instant', browser.all('.alert-view time')[0]?.dateTime, '2026-11-25T10:01:05.000Z')
+
+    // A failed read can be retried on this page without reopening the push notification.
+    browser.window.fetch = (input, init) => {
+      if (!String(input).endsWith('/alerts/' + gone)) return original(input, init)
+      return Promise.resolve(Response.json({ error: 'Temporary alert failure' }, { status: 503 }))
+    }
+    await browser.goto('/alerts/' + gone)
+    await browser.until(() => browser.has('Temporary alert failure'))
+    t.eq('a failed read leaves no stale action', browser.all('a.alert-view__link').length, 0)
+    browser.window.fetch = original
+    browser.click(browser.find('button', 'Retry'))
+    await browser.until(() => browser.has('no longer open'))
+    t.ok('retry loads the requested alert and clears the error', !browser.has('Temporary alert failure'))
   } finally {
     browser.close()
     await stage.stop?.()

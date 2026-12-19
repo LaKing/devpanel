@@ -1,11 +1,12 @@
 <script setup>
+import PanelDialog from '@/components/PanelDialog.vue'
 import { inject } from 'vue'
 
 const { run, actionError, acceptCheckDialog, acceptCheckReason, acceptingCheck, acceptCheckResult, acceptCheckGone } = inject('issuePage')
 </script>
 
 <template>
-  <v-dialog v-model="acceptCheckDialog" max-width="560" scrollable>
+  <PanelDialog aria-label="Accept check result and deliver" v-model="acceptCheckDialog" max-width="560" scrollable>
     <v-card title="Accept check result and deliver">
       <v-card-text>
         <p class="mb-2">Every reviewer approved this version. These failures would no longer stop its delivery; the run will read as not verified, and normal delivery still applies.</p>
@@ -18,5 +19,5 @@ const { run, actionError, acceptCheckDialog, acceptCheckReason, acceptingCheck, 
       </v-card-text>
       <v-card-actions><v-spacer /><v-btn :disabled="acceptingCheck" @click="acceptCheckDialog = false">Cancel</v-btn><v-btn color="primary" :loading="acceptingCheck" :disabled="!acceptCheckReason.trim() || Boolean(acceptCheckGone)" @click="acceptCheckResult">Accept and deliver</v-btn></v-card-actions>
     </v-card>
-  </v-dialog>
+  </PanelDialog>
 </template>

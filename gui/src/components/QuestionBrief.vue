@@ -9,6 +9,9 @@ import { ref } from 'vue'
  * emits its label, which the caller puts into its answer field.
  */
 defineProps({
+  // For a closed question, only the original options can be submitted.
+  showQuestion: { type: Boolean, default: true },
+  selectable: { type: Boolean, default: true },
   brief: { type: Object, required: true },
   // What the panel did before a person was asked: { outcome, reason, positions }.
   consult: { type: Object, default: null }
@@ -19,11 +22,12 @@ const open = ref(false)
 
 <template>
   <div class="brief">
-    <p class="brief__question">{{ brief.question }}</p>
+    <p v-if="showQuestion" class="brief__question">{{ brief.question }}</p>
     <p v-if="brief.why" class="brief__why">{{ brief.why }}</p>
     <ul v-if="brief.options?.length" class="brief__options">
       <li v-for="option in brief.options" :key="option.label">
-        <v-btn size="x-small" variant="tonal" color="primary" @click="$emit('choose', option.label)">{{ option.label }}</v-btn>
+        <v-btn v-if="selectable" size="small" variant="tonal" color="primary" @click="$emit('choose', option.label)">{{ option.label }}</v-btn>
+        <strong v-else>{{ option.label }}</strong>
         <span>{{ option.consequence }}</span>
       </li>
     </ul>
@@ -46,11 +50,11 @@ const open = ref(false)
 </template>
 
 <style scoped>
-.brief { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(var(--v-theme-primary), 0.5); background: rgba(var(--v-theme-primary), 0.06); }
+.brief { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; line-height: 1.55; overflow-wrap: anywhere; border-radius: 8px; border: 1px solid rgba(var(--v-theme-primary), 0.5); background: rgba(var(--v-theme-primary), 0.06); }
 .brief__question { margin: 0; font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
 .brief__why, .brief__rec { margin: 0; overflow-wrap: anywhere; }
-.brief__options { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.brief__options li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.brief__toggle { align-self: flex-start; font-size: 0.75rem; opacity: 0.7; text-decoration: underline; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; }
+.brief__options { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.brief__options li { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; }
+.brief__toggle { align-self: flex-start; font-size: .8125rem; text-decoration: underline; text-underline-offset: 3px; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; color: rgb(var(--v-theme-primary)); }
 .brief__positions p { margin: 2px 0; font-size: 13px; overflow-wrap: anywhere; }
 </style>

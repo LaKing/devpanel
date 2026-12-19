@@ -1,5 +1,6 @@
 <script setup>
-import { provide } from 'vue'
+import PanelDialog from '@/components/PanelDialog.vue'
+import { provide, ref, watch } from 'vue'
 
 import DialogHeader from './DialogHeader.vue'
 import PlaybookPicker from './start-run/PlaybookPicker.vue'
@@ -37,19 +38,34 @@ Object.assign(dialog, useStartRunOptions(dialog))
 Object.assign(dialog, useStartRunLaunch(dialog))
 provide('startRun', dialog)
 const { open, step, starting, frozenOut, freshness, error } = dialog
+const stepTitle = ref(null)
+
+// Each step replaces the button that opened it. Keep keyboard navigation
+// inside the dialog and bring the top of the settings back into view.
+watch(step, value => {
+  const title = stepTitle.value
+  if (!open.value || !title) return
+  const body = title.parentElement
+  if (value === 'settings') {
+    body.scrollTop = 0
+    title.focus({ preventScroll: true })
+  } else {
+    body.querySelector('.pick--on')?.focus()
+  }
+}, { flush: 'post' })
 </script>
 
 <template>
-  <v-dialog v-model="open" max-width="1880" :persistent="starting" scrollable>
+  <PanelDialog aria-label="Run a playbook" v-model="open" :max-width="step === 'pick' ? 888 : 1880" :persistent="starting" scrollable>
     <v-card elevation="0">
       <DialogHeader title="Run a playbook" :busy="starting" @close="open = false" />
       <v-divider />
 
       <v-card-text class="body">
-        <p class="stepline">
+        <h3 ref="stepTitle" class="stepline" tabindex="-1">
           <span class="stepline__n">Step {{ step === 'pick' ? 1 : 2 }} of 2</span>
           <span>{{ step === 'pick' ? 'Choose a playbook' : 'Settings for this run' }}</span>
-        </p>
+        </h3>
 
         <!-- Step 1: a list rather than a dropdown — each option carries a title,
              a strategy and a resolution state, and one click on it is the
@@ -75,7 +91,8 @@ const { open, step, starting, frozenOut, freshness, error } = dialog
         </template>
 
         <v-alert v-if="frozenOut" type="warning" variant="tonal" density="compact" class="mt-4" data-test="start-frozen">
-          A full verification has closed admission to runs that write the checkout (cycle {{ freshness.issue()?.admissionFrozen?.cycleId ?? 'unknown' }}); this playbook writes it and would be held whole (in place, a release, links allowed, or turns that cannot be fenced here), so it cannot start until the cycle ends. A fenced run in its own worktree may start: only its drives and deliveries wait.
+          Full verification {{ freshness.issue()?.admissionFrozen?.cycleId ?? 'unknown' }} protects this checkout.
+          This playbook needs exclusive access or cannot run in isolation. Wait for the cycle to finish.
         </v-alert>
         <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mt-4">{{ error }}</v-alert>
         <StartHold />
@@ -84,7 +101,7 @@ const { open, step, starting, frozenOut, freshness, error } = dialog
       <v-divider />
       <StartActions />
     </v-card>
-  </v-dialog>
+  </PanelDialog>
 </template>
 
 <style scoped>
@@ -98,6 +115,6 @@ const { open, step, starting, frozenOut, freshness, error } = dialog
   .stage { grid-template-columns: minmax(0, 1fr); }
 }
 .body { padding: 16px 20px; }
-.stepline { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px; font-size: 0.8125rem; }
-.stepline__n { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.55; }
+.stepline { display: flex; flex-wrap: wrap; font-weight: 600; align-items: baseline; gap: 10px; margin: 0 0 8px; font-size: 0.8125rem; }
+.stepline__n { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: rgb(var(--v-theme-muted)); }
 </style>

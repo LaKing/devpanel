@@ -108,7 +108,7 @@ const { issue, run, project, issueId, shown, ended, deliveryLine, verificationTe
 .findings a { margin-left: 6px; }
 .tech > summary, .more > summary { cursor: pointer; font-size: 0.8125rem; font-weight: 550; opacity: 0.75; }
 .mono-block {
-  margin: 4px 0; padding: 8px 10px; border-radius: 6px; max-height: 14rem; overflow: auto;
+  margin: 4px 0; padding: 8px 10px; border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6875rem; line-height: 1.5;
   white-space: pre-wrap; overflow-wrap: anywhere;
   background: color-mix(in srgb, rgb(var(--v-theme-on-surface)) 5%, transparent);

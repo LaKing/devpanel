@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 import ProjectHeader from '@/components/project/ProjectHeader.vue'
 import ProjectNavigation from '@/components/project/ProjectNavigation.vue'
@@ -11,19 +11,21 @@ import NewIssueDialog from '@/components/project/NewIssueDialog.vue'
 import { useProjectIssues } from '@/composables/project-issues'
 import { useIssueDelete } from '@/composables/issue-delete'
 
-const { archived, issues, loading, loadError, project, projectLabel, checkoutOverlap, moduleLocks, verificationRuns, load } = useProjectIssues()
+const { archived, issues, loading, loadError, project, projectLabel, checkoutOverlap, moduleLocks, verificationRuns, load, reload } = useProjectIssues()
 const { deletingId, deleteError, remove } = useIssueDelete(project, load)
 const newIssue = ref(null)
+const filter = ref('')
+watch([project, archived], () => { filter.value = ''; deleteError.value = '' })
 </script>
 
 <template>
   <div class="issues">
-    <ProjectHeader :project="project" :project-label="projectLabel" />
+    <ProjectHeader v-model:filter="filter" :project="project" :project-label="projectLabel" />
 
     <ProjectNavigation :project="project" :archived="archived" :loading="loading"
-                       @reload="load" @new-issue="newIssue.openDialog()" />
+                       @reload="reload" @new-issue="newIssue.openDialog()" />
 
-    <ProjectVerificationRuns :verification-runs="verificationRuns" />
+    <ProjectVerificationRuns :key="`cycles-${project}`" :verification-runs="verificationRuns" />
 
     <CheckoutOverlap :checkout-overlap="checkoutOverlap" :project="project" />
 
@@ -34,10 +36,10 @@ const newIssue = ref(null)
       {{ deleteError }}
     </v-alert>
 
-    <ProjectIssueList :issues="issues" :loading="loading" :load-error="loadError" :archived="archived" :project="project"
+    <ProjectIssueList :key="project" :filter="filter" :issues="issues" :loading="loading" :load-error="loadError" :archived="archived" :project="project"
                       :project-label="projectLabel" :deleting-id="deletingId" @remove="remove" />
 
-    <NewIssueDialog ref="newIssue" :project="project" :project-label="projectLabel" />
+    <NewIssueDialog :key="`create-${project}`" ref="newIssue" :project="project" :project-label="projectLabel" />
   </div>
 </template>
 
@@ -53,5 +55,8 @@ const newIssue = ref(null)
 /* Pitfall: Vuetify's alert carries `flex: 1 1`. In this column it grew like the issue list beside it, so a one-line
    notice took half of the page's height. A notice is as tall as its text. */
 .issues > .v-alert { flex: none; }
+@media (max-width: 700px) {
+  .issues { padding: 8px 12px 12px; }
+}
 
 </style>

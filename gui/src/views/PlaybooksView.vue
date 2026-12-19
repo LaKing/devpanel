@@ -15,6 +15,9 @@ const report = ref(null)
 const error = ref('')
 const refusal = ref(null)
 const notice = ref('')
+const saved = ref('')
+const loading = ref(false)
+const filter = ref('')
 const busy = ref('')
 const actor = ref(rememberedActor())
 const draft = ref({})
@@ -23,13 +26,32 @@ const models = computed(() => report.value?.models ?? [])
 const model = (id) => models.value.find((m) => m.id === id) ?? null
 const fresh = (playbooks) => Object.fromEntries(playbooks.map((p) => [p.id, Object.fromEntries(p.seats.map((s) => [s.role, { model: s.model, effort: s.effort }]))]))
 
-function take (data) {
+// Reloading returns the entire catalogue, as does a single save. Rebase
+// only locally edited roles, and accept the saved card from the server.
+function take (data, savedId) {
+  const next = fresh(data.playbooks)
+  for (const p of report.value?.playbooks ?? []) {
+    if (p.id === savedId) continue
+    for (const seat of p.seats) {
+      if (next[p.id]?.[seat.role] && changedSeat(p, seat)) next[p.id][seat.role] = draft.value[p.id][seat.role]
+    }
+  }
   report.value = data
-  draft.value = fresh(data.playbooks)
+  draft.value = next
 }
 async function load () {
+  if (loading.value || busy.value) return
+  loading.value = true
+  notice.value = ''
   try { take(await api.playbookSeats()); error.value = '' } catch (err) { error.value = err.message }
+  finally { loading.value = false }
 }
+
+const visible = computed(() => {
+  const query = filter.value?.trim().toLowerCase()
+  return (report.value?.playbooks ?? []).filter(p => !query ||
+    [p.id, p.title, ...p.seats.flatMap(s => [s.model, s.role])].some(field => field?.toLowerCase().includes(query)))
+})
 
 const changedSeat = (playbook, seat) => {
   const d = draft.value[playbook.id]?.[seat.role]
@@ -67,7 +89,12 @@ function reset (playbook) {
 
 const said = (seat) => seat ? `${seat.model}${seat.effort ? ` at ${seat.effort}` : ''}` : 'empty'
 async function save (playbook) {
-  if (!actorName(actor.value)) { error.value = 'Your name is required: the change is recorded with it.'; return }
+  if (busy.value || loading.value || !dirty(playbook)) return
+  const name = actorName(actor.value)
+  if (!name) {
+    refusal.value = { id: playbook.id, message: 'Your name is required. Enter it above the playbooks.', detail: [] }
+    return
+  }
   const seats = {}
   for (const seat of playbook.seats) {
     if (!changedSeat(playbook, seat)) continue
@@ -78,8 +105,9 @@ async function save (playbook) {
   refusal.value = null
   notice.value = ''
   try {
-    const result = await api.savePlaybookSeats(playbook.id, seats, actorName(actor.value))
-    take(result)
+    const result = await api.savePlaybookSeats(playbook.id, seats, name)
+    take(result, playbook.id)
+    saved.value = playbook.id
     error.value = ''
     notice.value = `${playbook.title}: ${(result.changes ?? []).map((c) => `${c.role} ${said(c.from)} → ${said(c.to)}`).join('; ')}. ` +
       (result.removed ? 'These are the tracked defaults again, so the host copy was removed.' : `Saved to ${result.written}. ${playbook.kind === 'consultation' ? 'Questions put to the panel from now on get these seats.' : 'Runs started from now on get these seats.'}`)
@@ -98,29 +126,32 @@ onMounted(load)
         <h1 class="playbooks__title">Playbooks</h1>
         <p class="playbooks__subtitle">The seats each playbook starts a run with: the model and effort of every role.</p>
       </div>
-      <v-btn icon="$refresh" variant="text" density="comfortable" aria-label="Read the playbooks again" @click="load" />
+      <v-btn icon="$refresh" variant="text" density="comfortable" aria-label="Read the playbooks again" title="Reload playbooks and keep draft seats" :disabled="!!busy" :loading="loading" @click="load" />
     </header>
 
     <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mb-4">{{ error }}</v-alert>
-    <v-alert v-if="notice" type="success" variant="tonal" density="compact" class="mb-4" closable @click:close="notice = ''">{{ notice }}</v-alert>
     <v-alert v-if="report?.errors?.length" type="warning" variant="tonal" density="compact" class="mb-4">
       The configuration has {{ report.errors.length }} problem{{ report.errors.length === 1 ? '' : 's' }}: {{ report.errors.slice(0, 3).join(' · ') }}
     </v-alert>
 
     <p class="playbooks__note">
-      A change applies to runs started afterwards; a run in flight keeps the seats it was started with, and the start dialog can
-      still seat a single run differently. Saving writes this installation's own copy of the playbook and leaves the tracked
-      catalogue as it is. Each change starts a new configuration group in the run statistics.
+      Changes apply to future runs. Each save writes a local copy and starts a new group in run statistics.
+      You can still override the seats for a single run.
     </p>
-    <v-text-field v-if="!proxyUser" v-model="actor" label="Your name (recorded with a change)" density="compact" variant="outlined" class="playbooks__actor" hide-details />
+    <div class="playbooks__fields">
+      <v-text-field v-model="filter" clearable density="compact" hide-details label="Filter playbooks" placeholder="Playbook, role or model" />
+      <v-text-field v-if="!proxyUser" v-model="actor" label="Your name (recorded with a change)" density="compact" class="playbooks__actor" hide-details />
+    </div>
 
-    <v-card v-for="p in report?.playbooks ?? []" :key="p.id" variant="outlined" class="playbooks__card">
+    <p v-if="report?.playbooks.length && !visible.length" class="playbooks__muted" role="status">No matching playbooks.</p>
+    <v-card v-for="p in visible" :key="p.id" border elevation="0" class="playbooks__card">
       <div class="playbooks__card-head">
         <div>
           <h2 class="playbooks__name">{{ p.title }} <span class="playbooks__muted">{{ p.id }}</span></h2>
           <p v-if="p.description" class="playbooks__muted">{{ p.description }}</p>
         </div>
         <div class="playbooks__chips">
+          <v-chip v-if="dirty(p)" size="x-small" variant="tonal" color="warning">Unsaved</v-chip>
           <v-chip v-if="p.deprecated" size="x-small" variant="tonal" color="warning">deprecated</v-chip>
           <v-chip size="x-small" variant="tonal" :color="p.source === 'host' ? 'primary' : undefined" :title="p.source === 'host' ? 'This installation\'s own copy shadows the tracked playbook' : 'The tracked catalogue entry'">
             {{ p.source === 'host' ? 'host copy' : 'tracked default' }}
@@ -132,10 +163,6 @@ onMounted(load)
       <v-alert v-if="p.errors.length" :type="p.resolves ? 'info' : 'error'" variant="tonal" density="compact" class="mx-4 mb-2">
         {{ p.kind === 'consultation' ? (p.resolves ? 'The panel' : 'As it stands the panel cannot be asked') : p.kind === 'engine-only' && p.resolves ? 'It cannot be started yet' : p.resolves ? 'As it stands a run of this playbook needs more than its seats' : 'This playbook does not resolve' }}: {{ p.errors.join(' · ') }}
       </v-alert>
-      <v-alert v-if="refusal?.id === p.id" type="error" variant="tonal" density="compact" class="mx-4 mb-2">
-        Not saved: {{ refusal.message }}<span v-if="refusal.detail.length">: {{ refusal.detail.join(' · ') }}</span>
-      </v-alert>
-
       <!-- An engine-only playbook (server/config/load.mjs) has no seats to edit: its engine phases, read-only. -->
       <div v-if="p.kind === 'engine-only'" class="mx-4 mb-2" data-test="engine-only-phases">
         <p class="playbooks__muted">Engine-only: no seats and no models. Its phases are engine steps:</p>
@@ -155,21 +182,25 @@ onMounted(load)
               </div>
               <div class="playbooks__muted">{{ seat.description }}</div>
             </td>
-            <td class="playbooks__field">
-              <v-select v-model="draft[p.id][seat.role].model" :items="modelItems(seat)" :aria-label="`Model of ${seat.role} in ${p.title}`" density="compact" variant="outlined" hide-details @update:model-value="modelChanged(p, seat)" />
+            <td class="playbooks__field" data-label="Model">
+              <v-select v-model="draft[p.id][seat.role].model" :items="modelItems(seat)" :disabled="busy === p.id" :aria-label="`Model of ${seat.role} in ${p.title}`" density="compact" variant="outlined" hide-details @update:model-value="modelChanged(p, seat)" />
             </td>
-            <td class="playbooks__field playbooks__field--effort">
-              <v-select v-model="draft[p.id][seat.role].effort" :items="effortItems(draft[p.id][seat.role].model)" :aria-label="`Effort of ${seat.role} in ${p.title}`" :disabled="!model(draft[p.id][seat.role].model)?.efforts.length" density="compact" variant="outlined" hide-details />
+            <td class="playbooks__field playbooks__field--effort" data-label="Effort">
+              <v-select v-model="draft[p.id][seat.role].effort" :items="effortItems(draft[p.id][seat.role].model)" :aria-label="`Effort of ${seat.role} in ${p.title}`" :disabled="busy === p.id || !model(draft[p.id][seat.role].model)?.efforts.length" density="compact" variant="outlined" hide-details />
             </td>
           </tr>
         </tbody>
       </v-table>
 
+      <v-alert v-if="refusal?.id === p.id" type="error" variant="tonal" density="compact" class="mx-4 mt-2">
+        Not saved: {{ refusal.message }}<span v-if="refusal.detail.length"> · {{ refusal.detail.join(' · ') }}</span>
+      </v-alert>
+      <v-alert v-if="notice && saved === p.id && !dirty(p)" type="success" variant="tonal" density="compact" class="mx-4 mt-2" closable @click:close="notice = ''">{{ notice }}</v-alert>
       <div class="playbooks__actions">
         <span class="playbooks__muted playbooks__hash" :title="p.configHash ?? ''">configuration {{ p.configHash ? p.configHash.replace('sha256:', '').slice(0, 12) : 'unresolved' }}</span>
         <template v-if="p.kind !== 'engine-only'">
         <v-btn size="small" variant="text" :disabled="!dirty(p) || busy === p.id" @click="reset(p)">Discard changes</v-btn>
-        <v-btn size="small" color="primary" variant="flat" :disabled="!dirty(p)" :loading="busy === p.id" @click="save(p)">Save seats</v-btn>
+        <v-btn size="small" color="primary" variant="flat" :disabled="!dirty(p) || !!busy || loading" :loading="busy === p.id" @click="save(p)">Save seats</v-btn>
         </template>
       </div>
     </v-card>
@@ -178,27 +209,47 @@ onMounted(load)
 </template>
 
 <style scoped>
-.playbooks { max-width: 1100px; padding: 28px 24px 40px; }
+.playbooks { max-width: 1260px; padding: 24px; }
 .playbooks__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .playbooks__title { font-size: 1.5rem; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; }
-.playbooks__subtitle { margin-top: 5px; font-size: 0.875rem; color: rgb(var(--v-theme-on-surface)); opacity: 0.62; }
+.playbooks__subtitle { margin-top: 5px; font-size: 0.875rem; color: rgb(var(--v-theme-muted)); }
 .playbooks__note { font-size: 0.875rem; opacity: 0.8; margin-bottom: 16px; max-width: 80ch; }
-.playbooks__actor { max-width: 360px; margin-bottom: 16px; }
-.playbooks__card { margin-bottom: 20px; }
+.playbooks__fields { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+.playbooks__fields .v-input { flex: 1 1 18rem; min-width: 0; max-width: 24rem; }
+.playbooks__card { margin-bottom: 20px; container-type: inline-size; }
+.playbooks__card p { margin: 4px 0; }
+.playbooks__table :deep(.v-select__selection-text) { white-space: normal; overflow-wrap: anywhere; }
+.playbooks__table :deep(.v-field) { font-size: .875rem; }
 .playbooks__card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px 8px; }
 .playbooks__name { font-size: 1.125rem; font-weight: 600; }
 .playbooks__chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-.playbooks__muted { font-size: 0.8rem; font-weight: 400; opacity: 0.65; }
+.playbooks__muted { font-size: 0.8rem; font-weight: 400; color: rgb(var(--v-theme-muted)); }
 .playbooks__table { overflow-x: auto; }
 .playbooks__seat { min-width: 220px; max-width: 46ch; padding-top: 8px !important; padding-bottom: 8px !important; }
-.playbooks__role { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.playbooks__role { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
 .playbooks__field { min-width: 260px; }
 .playbooks__field--effort { min-width: 200px; width: 240px; }
 .playbooks__row--changed td { background: rgba(var(--v-theme-primary), 0.07); }
-.playbooks__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px 14px; }
+.playbooks__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px 14px; }
 .playbooks__hash { margin-right: auto; font-variant-numeric: tabular-nums; }
+@container (max-width: 800px) {
+  .playbooks__table thead { display: none; }
+  .playbooks__table :deep(table), .playbooks__table tbody { display: block; }
+  .playbooks__table tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    gap: 10px 12px;
+    padding: 14px 16px 16px;
+    border-top: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
+  }
+  .playbooks__table tr td { padding: 0 !important; height: auto; min-width: 0; max-width: none; width: auto; border: 0; background: none; }
+  .playbooks__seat { grid-column: 1 / -1; }
+  .playbooks__table .playbooks__row--changed { background: rgba(var(--v-theme-primary), .07); }
+  .playbooks__field::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: .75rem; color: rgb(var(--v-theme-muted)); }
+}
 @media (max-width: 700px) {
-  .playbooks { padding: 16px; }
+  .playbooks { padding: 16px 12px; }
+  .playbooks__fields .v-input { max-width: none; }
   .playbooks__card-head { flex-direction: column; }
 }
 </style>

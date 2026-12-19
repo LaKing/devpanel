@@ -1,4 +1,5 @@
 import { computed, ref, watch } from 'vue'
+import { selectedStep } from '@/run-step'
 import { wallClockUsedMinutes } from '@/wall-clock'
 import { formatHms, formatMTokens, formatMillis } from '@/format'
 
@@ -125,19 +126,12 @@ export function useIssueRunView (page) {
    */
   function pickTurn (r, current) {
     if (current === 'summary' || current === 'chat') return current
-    if (typeof current === 'string' && current.startsWith('live:')) {
-      const id = current.slice(5)
-      if (r.active.some((a) => a.invocationId === id)) return current
-      const recorded = r.timeline.find((t) => t.invocationId === id)
-      if (recorded) return recorded.number
-    } else if (current && r.timeline.some((t) => t.number === current)) return current
+    const step = selectedStep(r, current)
+    if (step) return step.live ? current : step.number
     if (r.active.length) return `live:${r.active[0].invocationId}`
     if (!LIVE.includes(r.status) && r.status !== 'paused') return 'summary'
     return r.timeline.at(-1)?.number ?? 'summary'
   }
-  const liveTurn = computed(() => typeof selectedTurn.value === 'string' && selectedTurn.value.startsWith('live:')
-    ? run.value?.active.find((a) => a.invocationId === selectedTurn.value.slice(5)) ?? null
-    : null)
 
   /* ---- what remains: residuals, follow-ups, disposition ---- */
   const orderedRisks = computed(() => [...(run.value?.closure?.residualRisks ?? [])].map((r, i) => ({ ...r, index: i })).sort((a, b) => (a.accepted === false ? 0 : 1) - (b.accepted === false ? 0 : 1)))
@@ -174,10 +168,15 @@ export function useIssueRunView (page) {
     const restarts = [m.rounds?.cycleRestarts ? `${m.rounds.cycleRestarts} restart${m.rounds.cycleRestarts === 1 ? '' : 's'}${m.rounds.restartsInferred ? ` (${m.rounds.restartsInferred} inferred)` : ''}` : null,
       m.rounds?.ignoredRestartRequests ? `${m.rounds.ignoredRestartRequests} ignored` : null].filter(Boolean)
     const t = m.time ?? {}
+    const waits = t.checkBreakdown ?? {}
     const time = [`${formatMillis(t.agentMs ?? 0)} agents`,
       t.operatorWaitMs ? `${formatMillis(t.operatorWaitMs)} waiting on operator` : null,
       t.suspendedMs ? `${formatMillis(t.suspendedMs)} suspended${t.basis === 'inferred' ? ' (inferred)' : ''}` : null,
       t.checksMs ? `${formatMillis(t.checksMs)} checks, ${formatMillis(t.waitingForChecksMs ?? 0)} of it with no agent working` : null,
+      waits.verificationWriteMs ? `${formatMillis(waits.verificationWriteMs)} waiting to write during full verification` : null,
+      waits.verificationDriveMs ? `${formatMillis(waits.verificationDriveMs)} waiting to test during full verification` : null,
+      waits.moduleLockMs ? `${formatMillis(waits.moduleLockMs)} waiting for module locks` : null,
+      waits.otherSlotMs ? `${formatMillis(waits.otherSlotMs)} waiting for staging capacity` : null,
       t.inconsistentMs ? `record inconsistent by ${formatMillis(t.inconsistentMs)}` : null].filter(Boolean).join(' · ')
     const f = m.findings
     return {
@@ -200,7 +199,7 @@ export function useIssueRunView (page) {
 
   const short = (f) => (f ? `${f.slice(0, 19)}…` : '—')
 
-  const selectedTurnData = computed(() =>
-    run.value?.timeline.find((t) => t.number === selectedTurn.value) ?? null)
-  return { elapsed, budgets, nextAction, canRecover, canResolveIntegrity, costText, explanation, statusOpen, statusIsLong, ended, nextStepForIssue, deliveryLine, verificationText, BUDGET_NAME, pickTurn, liveTurn, orderedRisks, openRisks, followUpFor, reportFindings, canStop, isStopping, isPreflighting, preflight, timing, metrics, runDate, runTitle, short, selectedTurnData }
+  const selectedTurnData = computed(() => selectedStep(run.value, selectedTurn.value))
+  const inspectingStep = computed(() => page.shown('run') && page.shown('detail') && Boolean(selectedTurnData.value))
+  return { inspectingStep, elapsed, budgets, nextAction, canRecover, canResolveIntegrity, costText, explanation, statusOpen, statusIsLong, ended, nextStepForIssue, deliveryLine, verificationText, BUDGET_NAME, pickTurn, orderedRisks, openRisks, followUpFor, reportFindings, canStop, isStopping, isPreflighting, preflight, timing, metrics, runDate, runTitle, short, selectedTurnData }
 }

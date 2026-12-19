@@ -105,13 +105,13 @@ const priorRuns = computed(() => props.priorRuns)
 }
 .setting { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 0.8125rem; }
 .setting input, .setting select { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid rgba(var(--v-theme-on-surface), 0.25); border-radius: 6px; color: rgb(var(--v-theme-on-surface)); background: rgb(var(--v-theme-surface)); }
-.setting small { opacity: 0.6; font-size: 0.6875rem; }
+.setting small { color: rgb(var(--v-theme-muted)); font-size: 0.6875rem; }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.95rem; }
 .check-row input { width: 16px; height: 16px; margin: 0; }
 /* A finger needs the box itself at 44px; flex: none keeps a long label from squeezing it. */
 @media (pointer: coarse) { .check-row input { flex: none; width: 44px; height: 44px; } }
-.setting--inactive { opacity: 0.55; }
+.setting--inactive { color: rgb(var(--v-theme-muted)); }
 @media (max-width: 480px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } }
-.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.55; margin: 10px 0 4px; }
+.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: rgb(var(--v-theme-muted)); margin: 10px 0 4px; }
 .settings-fields > .section:first-child { margin-top: 0; }
 </style>

@@ -2,7 +2,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { browserRequired, closeChromium, launchChromium } from './browser/chromium.mjs'
-import { startStage } from './browser/stage.mjs'
+import { startStage, waitForTurn } from './browser/stage.mjs'
+import { panelInteractions } from './browser/panel-interactions.mjs'
+import { stepReader } from './browser/step-reader.mjs'
 
 export const name = 'layout — clipping, overflow and focus, in a real browser'
 
@@ -40,7 +42,7 @@ const OVERFLOWS = `() => ({
 })`
 
 const CONTROLS = 'button, a[href], [role="button"], [role="tab"], input:not([type="hidden"]), select, textarea, summary'
-const IGNORED = '[aria-hidden="true"], [inert], .v-navigation-drawer:not(.v-navigation-drawer--active), .xterm'
+const IGNORED = '[aria-hidden="true"], [inert], .v-navigation-drawer:not(.v-navigation-drawer--active)'
 
 /**
  * Controls past either edge of the window, under `scope`. A box that scrolls
@@ -112,15 +114,17 @@ export default async function (t) {
     return
   }
 
-  // Paced so that "running" and "Stopping" are states a person could actually
-  // see: a turn that answers instantly never renders either.
-  const stage = await startStage({ control: { delayMs: 1500, hangOnAbortMs: 2000 } })
+  const stage = await startStage({ chromium: true })
   const context = await chrome.browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
 
   const problems = []
   page.on('pageerror', (e) => problems.push(String(e.message)))
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()) })
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return
+    const source = m.location().url?.split('?')[0]
+    problems.push(source ? m.text() + ' at ' + source : m.text())
+  })
   // The first load below has no token yet, and src/main.js asks GET /api/whoami
   // before mounting to learn whether a verified proxy login admits this browser
   // (src/identity.js: a 401 there means "no login yet"). That probe is designed,
@@ -198,6 +202,7 @@ export default async function (t) {
     // Back to the first step; the earlier choice is still marked there.
     await page.getByRole('button', { name: 'Change playbook', exact: true }).click()
     await page.waitForSelector('.pick--on:has-text("implementation")', { timeout: 5000 })
+    t.ok('back returns to the chosen playbook', await page.locator('.pick--on').evaluate(el => document.activeElement === el))
     t.ok('no start control on the choice step', await page.getByRole('button', { name: 'Start run', exact: true }).count() === 0)
 
     // The picker is a set of buttons, so it has to work from the keyboard.
@@ -219,16 +224,53 @@ export default async function (t) {
     await page.waitForSelector('.chosen__id', { timeout: 5000 }).catch(() => {})
     const selectedByKeyboard = await page.evaluate(() => document.querySelector('.chosen__id')?.textContent ?? null)
     t.eq('and selecting it from the keyboard works', selectedByKeyboard, lastId)
+    t.ok('the next step starts in view with keyboard focus', await page.locator('.stepline').evaluate(el =>
+      document.activeElement === el && el.parentElement.scrollTop === 0))
 
     await page.getByRole('button', { name: 'Close dialog', exact: true }).click()
     await page.waitForSelector('text=Participants', { state: 'hidden', timeout: 10000 })
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
     const focusEscaped = await page.evaluate(() =>
       !document.activeElement || !document.activeElement.closest('.v-dialog'))
     t.ok('closing the dialog does not leave focus inside it', focusEscaped)
   }
 
+  t.section('2b. a previous opening cannot replace a fresh playbook list')
+  {
+    const catalogue = '**/api/playbooks'
+    const open = page.getByRole('button', { name: 'Run a playbook', exact: true })
+    const close = page.getByRole('button', { name: 'Close dialog', exact: true })
+    let release
+    const held = new Promise(resolve => { release = resolve })
+    const delayed = async route => {
+      await held
+      await route.fulfill({ json: [{ id: 'expired-list', title: 'old list', ok: true }] })
+    }
+    await page.route(catalogue, delayed, { times: 1 })
+    try {
+      await Promise.all([page.waitForRequest(catalogue), open.click()])
+      await close.click()
+      await page.getByRole('dialog').waitFor({ state: 'hidden' })
+      await open.click()
+      const current = page.locator('.pick__id').filter({ hasText: /^implementation$/ })
+      await current.waitFor()
+      const reply = page.waitForResponse(catalogue)
+      release()
+      await (await reply).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      t.ok('the newer list survives the delayed reply', await current.isVisible() && !await page.getByText('expired-list').count())
+      await close.click()
+      await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    } finally {
+      release()
+      await page.unroute(catalogue, delayed)
+    }
+  }
+
   t.section('3. a live run, with long identifiers on screen')
   {
+    const marker = stage.controlFile + '.stop'
+    await stage.setControl({ stopBarrier: { marker } })
     await page.click('button:has-text("Run a playbook")')
     await page.waitForSelector('.pick', { timeout: 15000 })
     await page.click('.pick:has-text("implementation")')
@@ -253,14 +295,17 @@ export default async function (t) {
       stopBox && stopBox.width > 40 && stopBox.height > 20,
       stopBox && `${Math.round(stopBox.width)}×${Math.round(stopBox.height)}`)
 
-    await page.click('button:has-text("Stop run")')
-    await page.waitForSelector('text=Stopping', { timeout: 20000 })
-    const stopping = await page.locator('button:has-text("Stopping")').first()
-    t.ok('the stopping control is disabled, not merely greyed', await stopping.isDisabled())
+    await waitForTurn(marker)
+    try {
+      await page.click('button:has-text("Stop run")')
+      const stopping = page.locator('button:has-text("Stopping")').first()
+      await stopping.waitFor({ timeout: 20000 })
+      t.ok('the stopping control is disabled, not merely greyed', await stopping.isDisabled())
+    } finally { await fs.writeFile(marker + '.release', '') }
     await page.waitForSelector('text=cancelled', { timeout: 40000 })
   }
 
-  t.section('3a. sections hide, stay hidden and give their height to the rest')
+  t.section('3a. sections hide, stay hidden and reflow the document')
   {
     const sections = page.getByRole('group', { name: 'Sections', exact: true })
     const toggle = (name) => sections.getByRole('button', { name, exact: true })
@@ -270,11 +315,9 @@ export default async function (t) {
     const visible = (selector) => page.locator(selector).first().isVisible()
     const stored = (key) => page.evaluate((k) => localStorage.getItem(k), key)
     const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    const lock = () => page.evaluate(() => {
-      const el = document.querySelector('.issue')
-      const style = getComputedStyle(el)
-      return { height: parseFloat(style.height), expected: window.innerHeight - 60, overflow: style.overflowY }
-    })
+    const pageTop = selector => page.locator(selector).first().evaluate(el => el.getBoundingClientRect().top + scrollY)
+    const grows = selector => page.locator(selector).first().evaluate(el =>
+      el.scrollHeight <= el.clientHeight + 1 && !['auto', 'scroll'].includes(getComputedStyle(el).overflowY))
     const outcome = '.summary > section.block'
 
     // A fresh load: the folder, opened by itself while the issue had no run, is closed again.
@@ -285,20 +328,18 @@ export default async function (t) {
     await page.locator(outcome).waitFor()
     const before = {
       detail: await box('.workspace__detail'), head: await box('.head'), runbar: await box('.runbar'),
-      status: await box('.runcard > .status'), lock: await lock()
+      status: await box('.runcard > .status'), top: await pageTop('.workspace')
     }
 
     for (const name of ['Issue', 'Run picker', 'Status']) await toggle(name).click()
     await settle()
     t.ok('the issue card, run picker and status are hidden', await hidden('.head') && await hidden('.runbar') && await hidden('.runcard > .status'))
     t.eq('and their controls say so', [await pressed('Issue'), await pressed('Run picker'), await pressed('Status')], ['false', 'false', 'false'])
-    const freed = await box('.workspace__detail')
+    const freed = before.top - await pageTop('.workspace')
     const gain = before.head.height + before.runbar.height + before.status.height
-    t.ok('the step detail takes the height they freed', freed.height >= before.detail.height + gain - 2,
-      `${Math.round(before.detail.height)} → ${Math.round(freed.height)}px, ${Math.round(gain)}px freed`)
-    const locked = await lock()
-    t.ok('the page is still locked to the window', locked.overflow === 'hidden' && locked.overflow === before.lock.overflow &&
-      Math.abs(locked.height - before.lock.height) <= 1 && Math.abs(locked.height - locked.expected) <= 1, JSON.stringify(locked))
+    t.ok('the workspace moves up by the freed space', freed >= gain - 2,
+      `${Math.round(freed)}px higher, ${Math.round(gain)}px freed`)
+    t.ok('both cards fit their contents without a second viewport', await grows('.issue') && await grows('.runcard'))
 
     await toggle('Steps').click()
     await settle()
@@ -346,7 +387,7 @@ export default async function (t) {
     t.ok('and is on the page', await visible('.head') && await visible('.runbar') && await visible('.runcard > .status') &&
       await visible('.workspace__timeline') && await visible(outcome))
     const back = await box('.workspace__detail')
-    t.ok('the step detail is back to its height', Math.abs(back.height - before.detail.height) <= 2,
+    t.ok('the step detail is back to its natural height', Math.abs(back.height - before.detail.height) <= 2,
       `${Math.round(before.detail.height)} → ${Math.round(back.height)}px`)
     t.eq('and nothing is stored as hidden', await stored('devpanel.issue.hidden'), '[]')
 
@@ -378,31 +419,26 @@ export default async function (t) {
     t.ok('the issue card included', await visible('.head'))
     t.eq('and the folder opens by itself on an issue without runs, as before', await folder.getAttribute('aria-expanded'), 'true')
 
-    // Without a run the run card holds only the status: hiding it leaves the
-    // card nothing, and the issue card (with its folder) takes the height.
-    // Folded first: open, the folder already overruns the page and the run card has no height to give.
+    // Without a run only the status remains in the second card.
     await folder.click()
     await page.locator('.head__folder').waitFor({ state: 'hidden' })
     const noRun = { head: await box('.head'), runcard: await box('.runcard') }
     await toggle('Status').click()
     await settle()
     t.ok('hiding the only thing in the run card takes the card away', await hidden('.runcard'))
-    const grown = await box('.head')
-    const floor = await page.evaluate(() => {
-      const el = document.querySelector('.issue')
-      return el.getBoundingClientRect().bottom - parseFloat(getComputedStyle(el).paddingBottom)
-    })
-    t.ok('and the issue card takes its height, down to the bottom of the page',
-      grown.height >= noRun.head.height + noRun.runcard.height - 2 && Math.abs(grown.y + grown.height - floor) <= 2,
-      `${Math.round(noRun.head.height)} → ${Math.round(grown.height)}px, run card was ${Math.round(noRun.runcard.height)}px`)
+    const closed = await box('.head')
+    t.ok('the folded header stays at its natural height', Math.abs(closed.height - noRun.head.height) <= 2)
     await folder.click()
     await page.locator('.head__folder').waitFor()
-    const folded = await box('.head')
-    t.ok('the opened folder stays inside it', Math.abs(folded.y + folded.height - floor) <= 2 && await page.locator('.head').evaluate((el) => getComputedStyle(el).overflowY) === 'auto')
+    const open = await box('.head')
+    t.ok('opening the folder grows the whole page', open.height > closed.height && await grows('.head') && await grows('.issue'))
+    t.ok('the folder ends within the document', await page.locator('.head__folder').evaluate(el => {
+      el.scrollIntoView({ block: 'end' })
+      return el.getBoundingClientRect().bottom <= innerHeight + 1 && el.scrollTop === 0
+    }))
     await folder.click()
     await page.locator('.head__folder').waitFor({ state: 'hidden' })
-    const stillLocked = await lock()
-    t.ok('with the page still locked to the window', stillLocked.overflow === 'hidden' && Math.abs(stillLocked.height - stillLocked.expected) <= 1, JSON.stringify(stillLocked))
+    t.ok('the page fits the closed folder again', await grows('.issue'))
     await toggle('Status').click()
     await settle()
     const restored = { head: await box('.head'), runcard: await box('.runcard') }
@@ -653,7 +689,7 @@ export default async function (t) {
     // the server writes, and nothing packs it afterwards.
     await stage.setControl({ delayMs: 0, script: {} })
     const shelved = await stage.createIssue('Archived, not packed, on a phone')
-    await settled(shelved.id, await start(shelved.id), (r) => !LIVE.includes(r.status) && r.status !== 'paused')
+    const recorded = await settled(shelved.id, await start(shelved.id), (r) => !LIVE.includes(r.status) && r.status !== 'paused')
     await fs.writeFile(path.join(stage.issuesDir, p, shelved.id, '.archive.json'),
       JSON.stringify({ archivedAt: new Date().toISOString(), override: { reason: 'layout test' } }))
     const shelf = (await stage.request(`/api/projects/${p}/issues/${shelved.id}`)).body
@@ -911,7 +947,7 @@ export default async function (t) {
     }))
     t.ok('a mouse keeps the compact section toggles', !mouse.coarse && mouse.toggle < 44, JSON.stringify(mouse))
 
-    // Either side of the workspace stack (800), the height lock (1100) and the
+    // Either side of the workspace stack (800), the old height cutoff (1100) and the
     // drawer's own switch (1145).
     for (const state of ['running', 'ended']) {
       const seen = []
@@ -920,18 +956,50 @@ export default async function (t) {
         await visit(page, route(state))
         const over = await fits(page)
         const shape = await page.evaluate(() => {
-          const issue = getComputedStyle(document.querySelector('.issue'))
+          const issue = document.querySelector('.issue')
           return {
             columns: getComputedStyle(document.querySelector('.workspace')).gridTemplateColumns.split(' ').length,
-            overflow: issue.overflowY, height: parseFloat(issue.height), expected: window.innerHeight - 60
+            overflow: getComputedStyle(issue).overflowY, clipped: issue.scrollHeight > issue.clientHeight + 1
           }
         })
-        const locked = shape.overflow === 'hidden' && Math.abs(shape.height - shape.expected) <= 1
         if (over) seen.push(`${width}: ${over}`)
         if (shape.columns !== (width <= 800 ? 1 : 2)) seen.push(`${width}: ${shape.columns} columns`)
-        if (locked !== (width >= 1100)) seen.push(`${width}: ${locked ? 'locked' : 'not locked'} ${JSON.stringify(shape)}`)
+        if (shape.overflow !== 'visible' || shape.clipped) seen.push(`${width}: ${JSON.stringify(shape)}`)
       }
-      t.eq(`issue ${state}: stacks at 800, is locked from 1100, fits either side of 800, 1100 and 1145`, seen, [])
+      t.eq(`issue ${state}: stacks at 800, grows with the page and fits either side of 800, 1100 and 1145`, seen, [])
+    }
+
+    // A long recommended action once squeezed the size into a single
+    // character per line, leaving no room for the run on a desktop.
+    const issuePath = `/api/projects/${p}/issues/${issue.id}`
+    const record = (await stage.request(issuePath)).body
+    const sizing = {
+      size: 'major', recommendedPlaybook: 'plan-and-implement',
+      seats: [{ role: 'investigator', size: 'major', reason: 'Changes in related modules. '.repeat(24) }],
+      affectedModules: ['nested/' + 'a'.repeat(90)]
+    }
+    const sized = r => r.fulfill({ json: { ...record, sizing } })
+    await page.route(stage.origin + issuePath, sized)
+    try {
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await visit(page, route('ended'))
+      const block = page.locator('[data-testid=issue-sizing]')
+      const recommended = block.getByRole('button', { name: 'Start Plan and implement', exact: true })
+      await recommended.waitFor({ timeout: 5000 })
+      const size = await block.locator('.v-chip').boundingBox()
+      t.ok('the size label fits on one line beside a long recommendation', size.width > 56 && size.height < 32)
+      await block.locator('summary').click()
+      t.ok('long sizing notes and module paths leave the run accessible', await page.evaluate(() => {
+        const detail = document.querySelector('.sizing__detail')
+        const card = document.querySelector('.runcard')
+        const head = detail.closest('.head')
+        card.scrollIntoView({ block: 'end' })
+        return detail.open && detail.scrollWidth <= detail.clientWidth + 1 &&
+          head.scrollHeight <= head.clientHeight + 1 && card.scrollHeight <= card.clientHeight + 1 &&
+          card.getBoundingClientRect().bottom <= innerHeight + 1 && document.querySelector('.workspace').clientHeight >= 100
+      }))
+    } finally {
+      await page.unroute(stage.origin + issuePath, sized)
     }
 
     await dialogs(page, false)
@@ -950,6 +1018,8 @@ export default async function (t) {
       await sweep(tap, touchSignin, width, height, true)
     }
     await dialogs(tap, true)
+
+    await stepReader(t, page, tap, stage.origin + route('archived').path, recorded)
 
     await stage.request(`/api/projects/${p}/issues/${live.id}/runs/${liveRun}/stop`, { method: 'POST' })
     await settled(live.id, liveRun, (r) => !LIVE.includes(r.status))
@@ -992,7 +1062,7 @@ export default async function (t) {
       const key = url.searchParams.get('command')
       if (!key) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ commands, output: null }) })
       const after = Number(url.searchParams.get('after') ?? 0)
-      const text = key.endsWith('ready') ? '$ ready\n\n12/12 READY\n' : after === 0 ? '$ suite\n\nworker: PASS first\n' : `worker: PASS later-${++reads}\n`
+      const text = key.endsWith('ready') ? '$ ready\n\n12/12 READY\n' : after === 0 ? '$ suite\n\nworker: PASS first\n' + 'running\n'.repeat(90) : `worker: PASS later-${++reads}\n`
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ commands, output: { key, text: key.endsWith('ready') && after > 0 ? '' : text, next: after + Buffer.byteLength(text), running: !key.endsWith('ready'), truncated: false, restarted: false } }) })
     }
     await page.route('**/api/verification/latest', latest)
@@ -1005,12 +1075,26 @@ export default async function (t) {
     await page.waitForFunction(() => /worker: PASS later-\d+/.test(document.querySelector('[data-test="cycle-output"] pre')?.textContent ?? ''), null, { timeout: 15000 })
     const shown = await terminal.innerText()
     t.ok('it shows the running command from its first line and what was printed since', shown.includes('$ suite') && shown.includes('worker: PASS first') && /later-\d+/.test(shown), shown.slice(0, 200))
+    t.ok('a long command follows new output without a parallel scrollbar', await terminal.evaluate(el =>
+      getComputedStyle(el).scrollbarWidth === 'none' && el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1))
+    await page.getByRole('button', { name: 'Scroll Command output up' }).click()
+    const position = await terminal.evaluate(el => el.scrollTop)
+    const length = await terminal.evaluate(el => el.textContent.length)
+    await page.waitForFunction(n => document.querySelector('[data-test="cycle-output"] pre').textContent.length > n, length, { timeout: 10000 })
+    t.ok('paging up holds the reading position while output arrives', await terminal.evaluate((el, y) =>
+      el.scrollTop === y && y + el.clientHeight < el.scrollHeight - 40, position))
     await page.locator('[data-test="cycle-output"] .v-chip', { hasText: 'ready' }).click()
     await page.waitForFunction(() => (document.querySelector('[data-test="cycle-output"] pre')?.textContent ?? '').includes('12/12 READY'), null, { timeout: 10000 })
     t.ok('a finished command can be read by choosing it, which stops following', (await terminal.innerText()).includes('12/12 READY') && !(await terminal.innerText()).includes('worker: PASS'))
+    await page.getByRole('button', { name: 'Scroll Command output up' }).waitFor({ state: 'hidden', timeout: 5000 })
+    // Leave the live terminal before releasing its simulated output endpoint.
+    // Otherwise its poll continues during the following browser interactions.
+    await page.goto('about:blank')
     await page.unroute('**/api/verification/latest', latest)
     await page.unroute('**/api/verification/output*', output)
   }
+
+  await panelInteractions(t, chrome.browser, stage)
 
   t.section('9. the console stayed quiet')
   t.eq('no request was refused but the token-less identity probe',

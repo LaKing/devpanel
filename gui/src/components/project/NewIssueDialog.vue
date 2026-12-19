@@ -1,4 +1,5 @@
 <script setup>
+import PanelDialog from '@/components/PanelDialog.vue'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import DialogHeader from '@/components/DialogHeader.vue'
@@ -45,7 +46,7 @@ defineExpose({ openDialog })
 </script>
 
 <template>
-  <v-dialog v-model="dialog" max-width="720" :persistent="saving">
+  <PanelDialog :aria-label="`New issue in ${projectLabel}`" v-model="dialog" max-width="720" :persistent="saving">
     <v-card elevation="0">
       <DialogHeader :title="`New issue in ${projectLabel}`" :busy="saving" @close="dialog = false" />
 
@@ -87,7 +88,7 @@ defineExpose({ openDialog })
         >Open issue</v-btn>
       </v-card-actions>
     </v-card>
-  </v-dialog>
+  </PanelDialog>
 </template>
 
 <style scoped>

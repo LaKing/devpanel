@@ -44,8 +44,16 @@ const toggle = (id) => { open.value = { ...open.value, [id]: !open.value[id] } }
 
         <!-- The first entry: what the cycle would verify and pause, read before the freeze, then what it asked. -->
         <template v-else-if="phase.id === 'freeze'">
-          <template v-if="phase.detail.preview">
-            <div v-if="phase.detail.preview.error" class="cycle-run__muted">The preview could not be read: {{ phase.detail.preview.error }}</div>
+          <div v-if="phase.detail.preview?.state === 'reading'" data-test="cycle-preview-reading" role="status">
+            <template v-if="live && run.status !== 'stopping'">
+              Reading project scope and changes since {{ time(phase.detail.preview.readAt) }}.
+              The change list has a {{ Math.round(phase.detail.preview.changesMs / 1000) }} s limit.
+              This run has not frozen any project yet.
+            </template>
+            <template v-else>The preview was interrupted before the freeze.</template>
+          </div>
+          <div v-else-if="phase.detail.preview?.error" class="cycle-run__muted">{{ phase.detail.preview.error }}</div>
+          <template v-else-if="phase.detail.preview">
             <div class="cycle-run__muted">Read {{ time(phase.detail.preview.readAt) }}, before the freeze ({{ phase.detail.preview.basis }}).</div>
             <div><strong>Would pause:</strong> {{ (phase.detail.preview.wouldPause ?? []).map((r) => `${r.project}/${r.issueId} (${r.reason})`).join(', ') || 'none' }}</div>
             <div v-if="phase.detail.preview.mayContinue?.length"><strong>Decided at the freeze:</strong> {{ phase.detail.preview.mayContinue.map((r) => `${r.project}/${r.issueId}`).join(', ') }}</div>

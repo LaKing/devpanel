@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { formatStep } from '@/format'
 import { parseRows } from '@/live-log'
 import { useLiveStream } from '@/live-stream'
+import ScrollButtons from './ScrollButtons.vue'
 import LiveChunkPager from './LiveChunkPager.vue'
 
 /*
@@ -104,24 +105,25 @@ const LABEL = { text: 'says', tool: 'tool', result: 'result', error: 'error', th
     <div v-if="loading" class="live__dim">Loading…</div>
     <div v-else-if="!entries.length" class="live__dim">{{ live ? 'Nothing written yet.' : 'No output was recorded for this turn.' }}</div>
 
-    <div v-else ref="box" class="live__box" @scroll="onScroll">
-      <template v-if="raw">
+    <div v-else ref="box" class="live__box paged-viewport" tabindex="0" @scroll="onScroll">
+      <div v-if="raw">
         <div v-for="e in entries" :key="e.seq" class="row" :class="`row--${e.kind}`">
           <span class="row__at">{{ clockTime(e.at) }}</span>
           <span class="row__seat" :title="`Seat: ${role ?? 'unknown'}`">{{ role ?? 'unknown' }}</span>
           <span class="row__kind">{{ LABEL[e.kind] ?? e.kind }}</span>
           <span class="row__text">{{ e.text }}</span>
         </div>
-      </template>
-      <template v-else>
+      </div>
+      <div v-else>
         <div v-for="(r, i) in rows" :key="i" class="row" :class="`row--${r.kind}`">
           <span class="row__at">{{ clockTime(r.at) }}</span>
           <span class="row__seat" :title="`Seat: ${role ?? 'unknown'}`">{{ role ?? 'unknown' }}</span>
           <span class="row__kind">{{ LABEL[r.kind] ?? r.kind }}</span>
           <span class="row__text">{{ r.text }}<span v-if="r.partial" class="live__dim"> …</span></span>
         </div>
-      </template>
+      </div>
     </div>
+    <ScrollButtons :viewport="box" label="Runtime output" class="live__pages" />
     <LiveChunkPager :entries="sliced" :fetch-slice="fetchSlice" :invocation-id="invocationId" />
   </div>
 </template>
@@ -136,6 +138,8 @@ const LABEL = { text: 'says', tool: 'tool', result: 'result', error: 'error', th
 .live__dim { font-size: 0.75rem; opacity: 0.55; margin-left: 6px; }
 .live__note { font-size: 0.75rem; opacity: 0.55; margin: 4px 0 8px; }
 
+.live__pages { align-self: flex-end; margin-top: 4px; }
+.live :deep(.pager__text) { max-height: none; overflow: visible; }
 .live__box {
   max-height: 420px; overflow: auto; padding: 8px 10px;
   border-radius: 8px;

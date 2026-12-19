@@ -170,7 +170,7 @@ export function useRunActions (page) {
     stopRequested.value = true
     actionError.value = ''
     try {
-      await guard({ label: 'Stop run', offered: offerOn(offers.stop) }, (t) => api.stopRun(t.project, t.issueId, t.runId))
+      await guard({ label: 'Stop run', offered: offerOn(offers.stop) }, (t) => api.stopRun(t.project, t.issueId, t.runId, { actor: actorName(answerActor.value) || undefined }))
     } catch (err) {
       actionError.value = err.message
     } finally {

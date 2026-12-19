@@ -227,7 +227,7 @@ const cost = (usd) => (typeof usd === 'number' ? ` · $${usd.toFixed(usd < 0.01 
     </div>
 
     <footer class="cchat__compose">
-      <v-textarea v-model="text" rows="2" auto-grow max-rows="8" density="compact" variant="outlined" hide-details
+      <v-textarea v-model="text" rows="2" auto-grow density="compact" variant="outlined" hide-details
                   :label="`Message the ${role}`" @keydown.ctrl.enter="send('question')" />
       <div class="cchat__row">
         <v-text-field v-if="!proxyUser" v-model="actor" label="Your name" density="compact" variant="outlined" hide-details class="cchat__actor" />
@@ -249,9 +249,9 @@ const cost = (usd) => (typeof usd === 'number' ? ` · $${usd.toFixed(usd < 0.01 
 </template>
 
 <style scoped>
-.cchat { display: flex; flex-direction: column; gap: 8px; min-height: 0; height: 100%; }
+.cchat { display: flex; flex-direction: column; gap: 8px; }
 .cchat__head { display: flex; gap: 8px; align-items: baseline; }
-.cchat__log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; overflow-wrap: anywhere; }
+.cchat__log { display: flex; flex-direction: column; gap: 10px; padding-right: 4px; overflow-wrap: anywhere; }
 .cchat__item--turn, .cchat__item--live { border-left: 3px solid rgba(var(--v-theme-primary), 0.5); padding-left: 10px; }
 .cchat__meta { font-size: 12px; opacity: 0.7; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .cchat__text { white-space: pre-wrap; margin: 4px 0 0; font-size: 14px; }

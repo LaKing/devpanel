@@ -6,8 +6,7 @@ import { connection, socket } from '@/socket'
 import { createTracker, describe, displayedOrInflight, guardPass, judgeAction, pageCurrent, runGuard, runKey, startedEntries } from '@/freshness'
 import FreshnessIndicator from '@/components/FreshnessIndicator.vue'
 import FullVerificationCard from '@/components/FullVerificationCard.vue'
-import RunTimeline from '@/components/RunTimeline.vue'
-import LiveOutput from '@/components/LiveOutput.vue'
+import VerificationSteps from '@/components/VerificationSteps.vue'
 import CycleOutput from '@/components/CycleOutput.vue'
 
 /*
@@ -24,7 +23,6 @@ import CycleOutput from '@/components/CycleOutput.vue'
 const state = ref(null)
 /** The runs read with the record, tagged with the cycle they belong to. */
 const runSet = ref({ cycleId: null, byProject: {} })
-const selected = ref({})
 
 const freshState = reactive({})
 const tracker = createTracker(freshState)
@@ -33,6 +31,11 @@ const view = computed(() => describe(freshState, connection))
 let inflight = null
 
 const cycle = computed(() => state.value?.cycle ?? null)
+const hasRecord = computed(() => {
+  const c = cycle.value
+  return c && (c.date || c.frozenAt || c.seatsIdleAt || c.endedAt || c.error ||
+    c.waitingOn?.length || c.resumed?.length || c.heldForOperator?.length || c.refused?.length)
+})
 const started = computed(() => startedEntries(state.value))
 /** A run shown only under the cycle it was read for. */
 const runs = computed(() => (runSet.value.cycleId === (cycle.value?.id ?? null) ? runSet.value.byProject : {}))
@@ -72,7 +75,6 @@ async function load () {
     inflight = { ticket, runs: new Set(entries.map(runKey)) }
     const read = await Promise.all(entries.map((p) => api.getRun(p.project, p.issueId, p.runId).then((r) => [p.project, r], (err) => { throw new Error(`${p.project}: ${err.message}`) })))
     if (!tracker.isLatest(ticket)) return 'superseded'
-    if (state.value?.cycle?.id !== latest.cycle?.id) selected.value = {}
     state.value = latest
     runSet.value = { cycleId: latest.cycle?.id ?? null, byProject: Object.fromEntries(read) }
     tracker.succeed(ticket, { epoch: connection.epoch })
@@ -133,16 +135,6 @@ onUnmounted(() => { disposed = true; socket.off('run:event', onRunEvent); clearT
 watch(() => connection.verification?.seq, invalidate)
 watch(() => connection.epoch, invalidate)
 watch(() => connection.resumes, invalidate)
-
-/** The invocation a selected timeline entry names: a live one, or a recorded turn's. */
-function invocationOf (project) {
-  const run = runs.value[project]
-  const pick = selected.value[project]
-  if (!run || pick == null) return null
-  if (typeof pick === 'string' && pick.startsWith('live:')) return { id: pick.slice(5), live: true }
-  const turn = (run.timeline ?? []).find((t) => t.number === pick)
-  return turn?.invocationId ? { id: turn.invocationId, live: false } : null
-}
 </script>
 
 <template>
@@ -153,10 +145,10 @@ function invocationOf (project) {
     </div>
     <v-card elevation="0" border class="mb-4"><FullVerificationCard :latest="state" :guard="guard" :reload="load" /></v-card>
 
-    <v-card v-if="cycle" elevation="0" border class="mb-4">
+    <v-card v-if="hasRecord" elevation="0" border class="mb-4">
       <v-card-text class="verify__facts">
-        <div>Record: <code>issues/.verification/{{ cycle.date }}/cycle.json</code></div>
-        <div>Frozen {{ cycle.frozenAt ?? '—' }} · seats idle {{ cycle.seatsIdleAt ?? '—' }} · ended {{ cycle.endedAt ?? '—' }}</div>
+        <div v-if="cycle.date">Record: <code>issues/.verification/{{ cycle.date }}/cycle.json</code></div>
+        <div v-if="cycle.frozenAt || cycle.seatsIdleAt || cycle.endedAt">Frozen {{ cycle.frozenAt ?? '—' }} · seats idle {{ cycle.seatsIdleAt ?? '—' }} · ended {{ cycle.endedAt ?? '—' }}</div>
         <div v-if="cycle.waitingOn?.length">Waiting for: {{ cycle.waitingOn.map((w) => `${w.project}/${w.issueId}`).join(', ') }}</div>
         <div v-if="cycle.resumed?.length">Resumed: {{ cycle.resumed.map((r) => `${r.project}/${r.issueId}`).join(', ') }}</div>
         <div v-if="cycle.heldForOperator?.length">Left paused for an operator: {{ cycle.heldForOperator.map((r) => `${r.project}/${r.issueId}`).join(', ') }}</div>
@@ -238,11 +230,17 @@ function invocationOf (project) {
       <v-card-text v-if="p.mode === 'instance'">
         <p v-if="p.flaky?.length">Flaky (passed alone on the same instance): {{ p.flaky.map((f) => `${f.command}: ${f.test}`).join('; ') }}</p>
         <p v-else-if="p.rerun?.state === 'skipped'">No rerun of failed tests: {{ p.rerun.message }}</p>
+        <p v-if="p.browserDrive">
+          Browser checks · {{ p.browserDrive.mode }} · {{ p.browserDrive.result }}
+          <template v-if="p.browserDrive.durationMs != null"> · {{ Math.round(p.browserDrive.durationMs / 1000) }} s</template>
+          <template v-if="p.browserDrive.fallback"> · {{ p.browserDrive.fallback }}</template>
+        </p>
+        <p v-if="p.browserDrive?.error" class="text-error">{{ p.browserDrive.error }}</p>
         <CycleOutput :key="`${cycle.id}:${p.project}`" :project="p.project" :active="Boolean(state?.active)" />
       </v-card-text>
     </v-card>
 
-    <v-card v-for="p in started" :key="p.project" elevation="0" border class="mb-4">
+    <v-card v-for="p in started" :key="runKey(p)" elevation="0" border class="verify__run mb-4">
       <v-card-item>
         <v-card-title>{{ p.project }} · {{ p.stage }}</v-card-title>
         <v-card-subtitle>
@@ -257,17 +255,19 @@ function invocationOf (project) {
         <p v-else-if="p.check?.newFailures?.length">New failures: {{ p.check.newFailures.map((f) => `${f.command}: ${f.test}`).join('; ') }}</p>
         <p v-if="p.flaky?.length">Flaky (passed alone on the same instance): {{ p.flaky.map((f) => `${f.command}: ${f.test}`).join('; ') }}</p>
         <p v-else-if="p.rerun?.state === 'skipped'">No rerun of failed tests: {{ p.rerun.message }}</p>
-        <RunTimeline v-if="runs[p.project]?.timeline" :timeline="runs[p.project].timeline" :active="runs[p.project].active ?? []"
-                     :selected="selected[p.project] == null ? null : String(selected[p.project])" @select="selected = { ...selected, [p.project]: $event }" />
-        <LiveOutput v-if="invocationOf(p.project)" :key="invocationOf(p.project).id" :project="p.project" :issue-id="p.issueId" :run-id="p.runId"
-                    :invocation-id="invocationOf(p.project).id" :live="invocationOf(p.project).live" />
+        <VerificationSteps v-if="runs[p.project]?.timeline" :entry="p" :run="runs[p.project]" />
       </v-card-text>
     </v-card>
   </v-container>
 </template>
 
 <style scoped>
-.verify { padding: 28px 24px 40px; }
+.verify { padding: 24px; max-width: 1540px; }
+.verify__run { overflow: clip; }
+.verify__facts, .verify__repo { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 700px) {
+  .verify { padding: 16px 12px; }
+}
 .verify__head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; }
 .verify__title { font-size: 1.5rem; font-weight: 650; margin: 0; }
 .verify__facts { display: grid; gap: 4px; font-size: 0.875rem; }

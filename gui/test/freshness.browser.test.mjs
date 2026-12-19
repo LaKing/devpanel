@@ -53,7 +53,11 @@ export default async function (t) {
     // A local check that takes a while, and an implementation audit that states an owner hold: the run is
     // checked first and then waits for the owner (engine.owner-hold section 8 proves the order).
     await fs.mkdir(path.join(stage.configRoot, 'projects'), { recursive: true })
-    await fs.writeFile(path.join(stage.configRoot, `projects/${stage.project}.yaml`), YAML.stringify({ id: stage.project, checks: { requirement: 'required', commands: [{ id: 'slow', run: 'sleep 6' }] } }))
+    // Wait for this browser to see the running check. On a cold worker the
+    // first client build can take longer than the entire run under test.
+    const release = path.join(stage.issuesDir, 'release-check')
+    const wait = `while [ ! -f '${release}' ]; do sleep 0.05; done`
+    await fs.writeFile(path.join(stage.configRoot, `projects/${stage.project}.yaml`), YAML.stringify({ id: stage.project, checks: { requirement: 'required', commands: [{ id: 'slow', run: wait, timeoutSeconds: 90 }] } }))
     await stage.setControl({ delayMs: 300, script: { implHolds: [HOLD] } })
 
     const issue = await stage.createIssue('Freshness while a run is checked')
@@ -70,6 +74,7 @@ export default async function (t) {
     t.ok('the page shows the run being checked, and reads current', browser.has('Running: checking the candidate'))
     browser.setOffline(true)
     await browser.until(() => disconnected(browser), { label: 'the offline indicator' })
+    await fs.writeFile(release, 'ready')
     await until(async () => { const r = await stage.run(issue.id, runId); return r?.status === 'paused' && r.pause?.kind === 'owner-hold' }, 'the run to pause for the owner')
     t.ok('disconnected: the old result stays visible', browser.has('Running: checking the candidate'))
     t.eq('marked stale, with no answer form yet', [disconnected(browser), browser.has('Send answer and continue')], [true, false])
@@ -87,20 +92,25 @@ export default async function (t) {
     browser.setOffline(true)
     await browser.until(() => disconnected(browser), { label: 'offline again' })
     await stage.request(`${root}/runs/${runId}/answer`, { method: 'POST', body: JSON.stringify({ answer: 'Agreed elsewhere.', actor: 'owner', pauseId }) })
+    // Exercise a removed action, with a stable server view on reconnect. A
+    // second update during revalidation exercises a different refusal.
+    await until(async () => !['running', 'pending', 'preflighting', 'paused'].includes((await stage.run(issue.id, runId))?.status), 'the run to settle offline', 60000)
     browser.stall(new RegExp(`/runs/${runId}$`), 2500)
     browser.setOffline(false)
+    await browser.until(() => ['refreshing', 'behind'].includes(freshState(browser)), { timeout: 15000, label: 'a reconnected browser still showing the old action' })
+    // Let the guard's own request through. Only the reconnect refresh needs
+    // to be late, and the socket must be connected for a current answer.
+    browser.clearStalls()
     const answerBox = browser.window.document.querySelector('.answer textarea')
     if (answerBox) setValue(browser, answerBox, 'Agreed here.')
     const before = sent.length
     await browser.clickWhen(() => browser.find('button', 'Send answer and continue'))
     // On a timeout the notices on the page say what it answered instead.
     await browser.until(() => browser.has('is no longer offered'), { timeout: 15000, label: 'the refusal notice' }).catch((error) => { throw new Error(`${error.message}: ${browser.all('.v-alert').map((el) => el.textContent.trim()).join(' | ')}`) })
-    browser.clearStalls()
     t.eq('no answer was sent from the stale form', sent.slice(before).filter((r) => r.method === 'POST' && /\/answer$/.test(r.url)), [])
     t.ok('the page says what happened instead', browser.has('Nothing was sent.'))
 
     t.section('(b) a failed refresh offers Retry and clears only on success')
-    await until(async () => !['running', 'pending', 'preflighting', 'paused'].includes((await stage.run(issue.id, runId))?.status), 'the run to settle', 60000)
     await browser.until(() => freshState(browser) === 'current', { label: 'current before the failure' })
     let failNext = true
     const fetch = browser.window.fetch

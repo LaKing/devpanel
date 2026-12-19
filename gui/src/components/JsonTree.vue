@@ -123,7 +123,7 @@ const lines = computed(() => (typeof props.value === 'string' ? props.value.spli
 .jt__v--null { opacity: 0.5; font-style: italic; }
 /* A prose string reads as prose, in the page's type, not as a code value. */
 .jt__text {
-  margin: 2px 0 6px 18px; padding: 2px 0 2px 12px; max-height: 28rem; overflow: auto;
+  margin: 2px 0 6px 18px; padding: 2px 0 2px 12px;
   font: 0.8125rem/1.6 system-ui, sans-serif; border-left: 3px solid rgba(var(--v-theme-success), 0.45);
 }
 </style>

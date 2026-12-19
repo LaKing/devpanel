@@ -32,11 +32,11 @@ Object.assign(page, useRunActions(page))
 Object.assign(page, useRunDialogs(page))
 Object.assign(page, useRunIntegration(page))
 provide('issuePage', page)
-const { issue, runs, showStart, startPlaybook, project, issueId, projectLabel, issueVersion, supervisorQuestions, shown, toggleSection, pageSections, runFills, view, load, retry, onStarted } = page
+const { issue, runs, showStart, startPlaybook, project, issueId, projectLabel, issueVersion, supervisorQuestions, shown, toggleSection, pageSections, view, load, retry, onStarted } = page
 </script>
 
 <template>
-  <div :class="['issue', { 'issue--head-fills': !runFills }]">
+  <div class="issue">
     <StartRunDialog
       v-if="issue"
       v-model="showStart"
@@ -98,26 +98,23 @@ const { issue, runs, showStart, startPlaybook, project, issueId, projectLabel, i
 </template>
 
 <style scoped>
-/*
- * Two cards. The issue (title, decisions, folder) and the run (picker, status,
- * then steps beside the selected step). On wide screens the page is a fixed
- * height: the run card takes what the issue card leaves, and the step list
- * and the step detail scroll on their own. Narrow screens stack and scroll.
- */
 .issue { padding: 12px 20px 20px; display: flex; flex-direction: column; gap: 12px; }
 .card { flex: none; }
-.runcard { display: flex; flex-direction: column; min-height: 0; }
-@media (min-width: 1100px) {
-  .issue { height: calc(100dvh - 60px); overflow: hidden; }
-  .runcard { flex: 1; }
-  .issue--head-fills > .head { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-  .issue--head-fills > .runcard { flex: none; }
-}
-.issue__sections { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; font-size: 0.75rem; }
-.issue__sections-label { opacity: 0.6; }
+/* Clip rounded corners without creating a scroll container around sticky tabs. */
+.runcard { overflow: clip; }
+.issue :deep(.markdown-raw), .issue :deep(.markdown-content) { max-height: none; overflow: visible; }
+.issue__sections { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; font-size: 0.75rem; }
+.issue__sections-label { color: rgb(var(--v-theme-muted)); }
 .section-toggle { border: 0; background: none; padding: 2px 0; color: rgb(var(--v-theme-primary)); font: inherit; font-weight: 600; cursor: pointer; }
 .section-toggle[aria-pressed="false"] { color: inherit; opacity: 0.55; text-decoration: line-through; }
 .section-toggle:disabled { cursor: default; opacity: 0.35; }
 .issue__questions { display: flex; flex-direction: column; gap: 6px; }
 .issue__fresh { margin-left: auto; }
+@media (max-width: 700px) {
+  .issue { padding: 8px 12px 12px; gap: 8px; }
+  .issue__sections { gap: 2px 6px; }
+}
+.section-toggle { border-radius: 6px; padding: 3px 5px; }
+.section-toggle[aria-pressed="true"] { background: rgba(var(--v-theme-primary), .07); }
+.section-toggle:enabled:hover { background: rgba(var(--v-theme-primary), .15); }
 </style>

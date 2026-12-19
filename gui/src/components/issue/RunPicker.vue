@@ -1,7 +1,11 @@
 <script setup>
-import { inject } from 'vue'
+import { computed, inject } from 'vue'
 
 const { runs, selectedRunId, runStatus, pendingRunId, runTitle, chooseRun } = inject('issuePage')
+const position = computed(() => {
+  const index = runs.value.findIndex(r => r.runId === (pendingRunId.value ?? selectedRunId.value))
+  return index < 0 ? 'Select run' : `Run ${runs.value.length - index} of ${runs.value.length}`
+})
 </script>
 
 <template>
@@ -12,7 +16,7 @@ const { runs, selectedRunId, runStatus, pendingRunId, runTitle, chooseRun } = in
     :item-title="runTitle"
     item-value="runId"
     class="runs__select"
-    :label="`Run ${runs.length - runs.findIndex((r) => r.runId === selectedRunId)} of ${runs.length}`"
+    :label="position"
     density="compact"
     variant="outlined"
     hide-details
@@ -25,3 +29,7 @@ const { runs, selectedRunId, runStatus, pendingRunId, runTitle, chooseRun } = in
     </template>
   </v-select>
 </template>
+
+<style scoped>
+.runs__select :deep(.v-select__selection-text) { white-space: normal; overflow-wrap: anywhere; }
+</style>

@@ -1,5 +1,5 @@
 /*
- * Text that is part prose, part JSON — a prompt with the engine's context
+ * Text that mixes prose, patches and JSON — a prompt with the engine's context
  * sections, a response that ends in a fenced result — split so each part can
  * be shown for what it is.
  *
@@ -42,11 +42,33 @@ export function embeddedJson (text) {
   return parsed.ok && parsed.value !== null && typeof parsed.value === 'object' ? parsed.value : undefined
 }
 
+// The engine inserts unquoted Git patches in revision.diff. A copied patch
+// may start at the file pair instead. A lone list marker is never enough.
+function startsPatch (text, line, next) {
+  if (/^diff --git \S.* \S/.test(line)) return true
+  return /^--- (?:a\/|\/dev\/null)/.test(line) &&
+    (text.startsWith('+++ b/', next) || text.startsWith('+++ /dev/null', next))
+}
+
+// Even an empty source line has a prefix in a hunk. Stop before a blank
+// separator, a truncation notice or the next section, keeping all whitespace.
+function patchEnd (text, start) {
+  let i = start
+  while (i < text.length) {
+    const nl = text.indexOf('\n', i)
+    const line = text.slice(i, nl < 0 ? text.length : nl)
+    if (!/^(?:[ +\\-]|@@ |diff --git |index |Binary files )/.test(line) &&
+        !/^(?:(?:new file|deleted file|old|new) mode |(?:dis)?similarity index |(?:copy|rename) (?:from|to) )/.test(line)) break
+    i = nl < 0 ? text.length : nl + 1
+  }
+  return i
+}
+
 /**
- * [{ type: 'markdown', text } | { type: 'json', value, source }] in order.
+ * Markdown, optional literal diffs and parsed JSON, in order.
  * Joining every segment's source gives back the input's content.
  */
-export function segments (source) {
+export function segments (source, { diffs = false } = {}) {
   const text = String(source ?? '')
   const out = []
   let prose = ''
@@ -81,6 +103,14 @@ export function segments (source) {
         prose += text.slice(i, after)
       }
       i = after
+      continue
+    }
+
+    if (diffs && startsPatch(text, line, next)) {
+      flush()
+      const end = patchEnd(text, next)
+      out.push({ type: 'diff', text: text.slice(i, end) })
+      i = end
       continue
     }
 

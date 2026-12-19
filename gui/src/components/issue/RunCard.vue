@@ -6,11 +6,11 @@ import RunControls from '@/components/issue/RunControls.vue'
 import RunStatus from '@/components/issue/RunStatus.vue'
 import RunWorkspace from '@/components/issue/RunWorkspace.vue'
 
-const { run, RUN_COLOUR, shown, workspaceColumns, runEmpty, alertTarget, elapsed, costText } = inject('issuePage')
+const { run, RUN_COLOUR, shown, runEmpty, alertTarget, elapsed, costText } = inject('issuePage')
 </script>
 
 <template>
-  <v-card v-show="shown('run') && !runEmpty" elevation="0" border :class="['card', 'runcard', { 'runcard--status-fills': run && !workspaceColumns }]">
+  <v-card v-show="shown('run') && !runEmpty" elevation="0" border class="card runcard">
     <!-- ------------------------------------------- where this stands -->
     <NoRunStatus />
 
@@ -44,18 +44,10 @@ const { run, RUN_COLOUR, shown, workspaceColumns, runEmpty, alertTarget, elapsed
 </template>
 
 <style scoped>
-@media (min-width: 1100px) {
-  /* The steps get the height; a long status scrolls in its own box. */
-  .runcard > .status { flex: none; max-height: min(30vh, 240px); overflow-y: auto; }
-  /* Hidden sections give their height to what is shown: the status, when the
-     steps and the detail are both hidden; the issue card, when the run card
-     has nothing left that uses height. */
-  .runcard--status-fills > .status { flex: 1; max-height: none; }
-}
 /* ---- run bar: which run, how it stands, what can be done */
 .runbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 12px 16px 10px; }
 .runbar .runs__select { flex: 0 1 26rem; min-width: min(100%, 16rem); }
-.runbar__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 0.8125rem; min-width: 0; }
-.runbar__meta > span { opacity: 0.7; }
-.runbar__id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6875rem; opacity: 0.5; overflow-wrap: anywhere; }
+.runbar__meta { flex: 1 1 18rem; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 0.8125rem; min-width: 0; }
+.runbar__meta > span:not(.v-chip) { color: rgb(var(--v-theme-muted)); }
+.runbar__id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6875rem; color: rgb(var(--v-theme-muted)); overflow-wrap: anywhere; }
 </style>

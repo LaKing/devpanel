@@ -71,9 +71,9 @@ const scheduleLabel = (d) => SCHEDULE_LABELS[d] ?? d
 @media (max-width: 1100px) {
   .stage__preview { grid-column: 1 / -1; padding-left: 0; border-left: 0; margin-top: 16px; }
 }
-.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.55; margin: 10px 0 4px; }
+.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: rgb(var(--v-theme-muted)); margin: 10px 0 4px; }
 .row { display: flex; align-items: baseline; gap: 6px 8px; flex-wrap: wrap; font-size: 0.8125rem; padding: 2px 0; }
 .row__role { min-width: 5.5rem; font-weight: 550; }
-.dim { opacity: 0.6; font-size: 0.75rem; }
-.muted { font-size: 0.8125rem; opacity: 0.6; }
+.dim { color: rgb(var(--v-theme-muted)); font-size: 0.75rem; }
+.muted { font-size: 0.8125rem; color: rgb(var(--v-theme-muted)); }
 </style>

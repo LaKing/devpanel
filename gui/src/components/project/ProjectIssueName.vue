@@ -2,7 +2,7 @@
 import { tagsFor } from '@/composables/issue-tags'
 
 // The list's name cell: its place in the provenance tree, the name and the tags.
-defineProps({ item: { type: Object, required: true }, collapsed: { type: Set, required: true } })
+defineProps({ project: { type: String, required: true }, item: { type: Object, required: true }, collapsed: { type: Set, required: true } })
 const emit = defineEmits(['toggle'])
 </script>
 
@@ -14,7 +14,7 @@ const emit = defineEmits(['toggle'])
          :aria-expanded="!collapsed.has(item.row.key)" @click.stop="emit('toggle', item.row)" />
   <span v-else class="issues__toggle-space" />
   <div class="issues__node-body">
-  <span class="issues__name">{{ item.name }}</span>
+  <router-link class="issues__name" :to="{ name: 'issue', params: { project: item.project ?? project, id: item.id } }" @click.stop>{{ item.name }}</router-link>
   <v-chip
     v-if="!item.hasMetadata && !item.row.ghost"
     size="x-small"
@@ -41,13 +41,23 @@ const emit = defineEmits(['toggle'])
 .issues__tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .issues__tags .v-chip { font-size: 0.6875rem; }
 /* Provenance depth as indentation; the toggle column keeps names aligned whether or not a row has children. */
-.issues__node { display: flex; align-items: flex-start; gap: 2px; padding-left: calc(var(--depth, 0) * 22px); }
+.issues__node { display: flex; align-items: flex-start; gap: 2px; padding-left: min(30%, calc(var(--depth, 0) * 22px)); }
 .issues__node-body { min-width: 0; }
-.issues__toggle { margin-top: -1px; transition: transform 0.12s; }
+.issues__toggle { width: 24px; height: 24px; margin-top: -1px; transition: transform 0.12s; }
+.issues__toggle :deep(.v-icon) { font-size: 18px; }
 .issues__toggle--open { transform: rotate(90deg); }
 .issues__toggle-space { flex: none; width: 24px; }
 
 .issues__name {
-  font-weight: 550;
+  font-weight: 600;
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.issues__name:hover { color: rgb(var(--v-theme-primary)); text-decoration: underline; }
+.issues__tags .v-chip { height: auto; min-height: 20px; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 599px) {
+  .issues__toggle-space { display: none; }
+  .issues__node { text-align: left; }
 }
 </style>

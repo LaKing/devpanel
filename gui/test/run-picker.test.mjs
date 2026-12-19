@@ -1,7 +1,13 @@
 import { startStage } from './browser/stage.mjs'
-import { launchChromium } from './browser/chromium.mjs'
+import { launchChromium, browserRequired } from './browser/chromium.mjs'
 export default async function (t) {
- const stage=await startStage({control:{script:{fitVerdict:false}}})
+ const chrome=await launchChromium()
+ if(!chrome.ok){
+  if(browserRequired)t.ok('Chromium available',false,chrome.reason)
+  else t.skip('run picker in Chromium',chrome.reason)
+  return
+ }
+ const stage=await startStage({chromium:true,control:{script:{fitVerdict:false}}})
  const issue=await stage.createIssue('Run picker')
  for(let i=0;i<2;i++) {
   const res=await stage.request(`/api/projects/${stage.project}/issues/${issue.id}/runs`,{method:'POST',body:JSON.stringify({playbook:'implementation'})})
@@ -9,7 +15,6 @@ export default async function (t) {
   const end=Date.now()+15000
   while((await stage.run(issue.id,res.body.runId)).status!=='completed') {if(Date.now()>end)throw Error('timeout');await new Promise(r=>setTimeout(r,50))}
  }
- const chrome=await launchChromium();if(!chrome.ok){t.skip('run picker in Chromium',chrome.reason);await stage.stop();return}
  const context=await chrome.browser.newContext();const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message))
  try {
  await page.goto(stage.origin);await page.evaluate(token=>sessionStorage.setItem('devpanel.token',token),stage.token)

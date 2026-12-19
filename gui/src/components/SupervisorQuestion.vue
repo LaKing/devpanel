@@ -1,5 +1,5 @@
 <script setup>
-import { inject, ref } from 'vue'
+import { inject, ref, watch } from 'vue'
 
 import { api } from '@/api'
 import { createSeq } from '@/freshness'
@@ -22,12 +22,19 @@ const error = ref('')
 const freshness = inject('issueFreshness', null)
 const seq = createSeq()
 
+// Attention rows carry the original question as headline. The supervisor
+// and issue views receive question instead. Validate the text and all choices.
+const wording = q => q.question ?? q.headline
+const signature = q => JSON.stringify([wording(q), q.options ?? []])
+watch(() => signature(props.question), () => { text.value = ''; error.value = '' })
+
 async function send (choice = null) {
+  if (sending.value) return
   const answer = (choice ?? text.value).trim()
   if (!answer || !actorName(actor.value)) { error.value = 'An answer and your name are both required.'; return }
   sending.value = true
   const id = props.question.id ?? props.question.questionId
-  const shown = props.question.question
+  const shown = signature(props.question)
   const name = actorName(actor.value)
   const stillOpen = (open) => open.find((q) => (q.id ?? q.questionId) === id) ?? null
   try {
@@ -41,7 +48,7 @@ async function send (choice = null) {
         verify: (open) => {
           const still = stillOpen(open)
           if (!still) return 'This question was answered or withdrawn meanwhile. Nothing was sent.'
-          return still.question === shown || 'The question changed since it was shown; read it again. Nothing was sent.'
+          return signature(still) === shown || 'The question changed since it was shown; read it again. Nothing was sent.'
         }
       }, () => api.answerSupervisorQuestion(id, answer, name))
       if (r.sent) { text.value = ''; error.value = '' }
@@ -49,7 +56,7 @@ async function send (choice = null) {
       return
     }
     const still = stillOpen(await api.supervisorQuestions())
-    if (!still || still.question !== shown) {
+    if (!still || signature(still) !== shown) {
       error.value = still ? 'The question changed since it was shown; read it again. Nothing was sent.' : 'This question was answered or withdrawn meanwhile. Nothing was sent.'
       emit('answered')
       return
@@ -67,20 +74,24 @@ async function send (choice = null) {
       <strong>The supervisor asks</strong>
       <RouterLink v-if="question.project && question.issueId" :to="`/projects/${question.project}/${question.issueId}`">{{ question.issueId }}</RouterLink>
       <span v-else-if="question.project" class="muted">{{ question.project }}</span>
-      <time class="muted">{{ new Date(question.at ?? question.since).toLocaleString() }}</time>
+      <time v-if="question.at || question.since" class="muted">{{ new Date(question.at ?? question.since).toLocaleString() }}</time>
     </div>
     <!-- The consult panel's wording for a person first; the supervisor's own stays below it. -->
-    <QuestionBrief v-if="question.brief" :brief="question.brief" :consult="question.consult" @choose="question.options ? null : (text = $event)" />
-    <p v-if="question.brief" class="muted squestion__own">In the supervisor's words:</p>
-    <p class="squestion__text">{{ question.question ?? question.headline }}</p>
-    <div class="squestion__row">
-      <v-text-field v-if="!proxyUser" v-model="actor" label="Your name" density="compact" variant="outlined" hide-details class="squestion__actor" />
-      <template v-if="question.options">
+    <QuestionBrief v-if="question.brief" :brief="question.brief" :consult="question.consult"
+                   :show-question="!compact" :selectable="!question.options?.length && !sending" @choose="text = $event" />
+    <details v-if="question.brief" class="squestion__own">
+      <summary>In the supervisor's words</summary>
+      <p class="squestion__text">{{ wording(question) }}</p>
+    </details>
+    <p v-else-if="!compact" class="squestion__text">{{ wording(question) }}</p>
+    <div v-if="!proxyUser || question.options?.length" class="squestion__row">
+      <v-text-field v-if="!proxyUser" v-model="actor" :disabled="sending" label="Your name" density="compact" variant="outlined" hide-details class="squestion__actor" />
+      <template v-if="question.options?.length">
         <v-btn v-for="option in question.options" :key="option" size="small" variant="tonal" color="primary" :loading="sending" @click="send(option)">{{ option }}</v-btn>
       </template>
     </div>
-    <div v-if="!question.options" class="squestion__row">
-      <v-textarea v-model="text" label="Answer" rows="1" auto-grow density="compact" variant="outlined" hide-details />
+    <div v-if="!question.options?.length" class="squestion__row">
+      <v-textarea v-model="text" :disabled="sending" label="Answer" rows="1" auto-grow density="compact" variant="outlined" hide-details />
       <v-btn size="small" variant="flat" color="primary" :loading="sending" @click="send()">Answer</v-btn>
     </div>
     <p v-if="error" class="squestion__error" role="alert">{{ error }}</p>
@@ -88,11 +99,15 @@ async function send (choice = null) {
 </template>
 
 <style scoped>
-.squestion { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(var(--v-theme-primary), 0.5); background: rgba(var(--v-theme-primary), 0.06); }
-.squestion__head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
-.squestion__own { margin: 0; font-size: 12px; }
+.squestion { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 10px; border: thin solid rgba(var(--v-theme-primary), .22); background: rgba(var(--v-theme-primary), .035); font-size: .875rem; overflow-wrap: anywhere; }
+.squestion__head { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; font-size: .8125rem; }
+.squestion__head time { margin-left: auto; color: rgb(var(--v-theme-muted)); }
+.squestion__own { font-size: .8125rem; }
+.squestion__own summary { color: rgb(var(--v-theme-primary)); }
+.squestion :deep(.brief) { background: none; padding: 0; border: 0; }
 .squestion__text { white-space: pre-wrap; margin: 0; overflow-wrap: anywhere; }
 .squestion__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .squestion__actor { max-width: 200px; }
+.squestion__row .v-textarea { flex: 1 1 12rem; min-width: 0; }
 .squestion__error { color: rgb(var(--v-theme-error)); font-size: 13px; margin: 0; }
 </style>

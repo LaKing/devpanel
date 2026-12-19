@@ -44,6 +44,27 @@ export const socket = io({
   auth: (cb) => cb({ token: authToken.value })
 })
 
+// A cold page can mount just before the socket handshake completes. Read
+// once on that first connection, with an HTTP fallback if it is slow or
+// unavailable. A later reconnect always resynchronizes the page.
+export function followReads (read, reconnect = read) {
+  let fallback
+  let started = false
+  function connected () {
+    clearTimeout(fallback)
+    if (started) return reconnect()
+    started = true
+    return read()
+  }
+  socket.on('connect', connected)
+  if (state.epoch === 0 && state.status === 'connecting') fallback = setTimeout(connected, 150)
+  else connected()
+  return () => {
+    clearTimeout(fallback)
+    socket.off('connect', connected)
+  }
+}
+
 function connectWithToken () {
   if (!authToken.value && !hasProxyLogin.value) { socket.disconnect(); return }
   socket.disconnect()

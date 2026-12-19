@@ -1,11 +1,12 @@
 <script setup>
+import PanelDialog from '@/components/PanelDialog.vue'
 import { inject } from 'vue'
 
 const { integrityDialog, integrityState, integrityReason, integrityBusy, integrityError, resolveIntegrity, INTEGRITY_ACTIONS, integrityGone } = inject('issuePage')
 </script>
 
 <template>
-  <v-dialog v-model="integrityDialog" max-width="720" scrollable>
+  <PanelDialog aria-label="Changes the integrity check held back" v-model="integrityDialog" max-width="720" scrollable>
     <v-card>
       <v-card-title>Changes the integrity check held back</v-card-title>
       <v-card-text>
@@ -31,11 +32,11 @@ const { integrityDialog, integrityState, integrityReason, integrityBusy, integri
         </template>
       </v-card-actions>
     </v-card>
-  </v-dialog>
+  </PanelDialog>
 </template>
 
 <style scoped>
-.muted { font-size: 0.8125rem; opacity: 0.6; }
+.muted { font-size: 0.8125rem; color: rgb(var(--v-theme-muted)); }
 /* Up to three long dispositions beside Cancel: on a phone they wrap rather than run off the card. */
 .integrity__actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .integrity__paths { max-height: 240px; overflow: auto; font-size: 0.75rem; padding: 8px; background: rgb(var(--v-theme-surface-variant)); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }

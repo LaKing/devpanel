@@ -1,4 +1,5 @@
 <script setup>
+import PanelDialog from '@/components/PanelDialog.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import DialogHeader from '@/components/DialogHeader.vue'
@@ -190,7 +191,7 @@ function lastLabel (action) {
     </v-btn>
     <span v-if="listError" class="actions__error" :title="listError">actions unavailable</span>
 
-    <v-dialog v-model="dialog" max-width="880" scrollable :persistent="running">
+    <PanelDialog :aria-label="operation?.label || operation?.action || 'Project action'" v-model="dialog" max-width="880" scrollable :persistent="running">
       <v-card class="actions__card">
         <DialogHeader :title="operation ? `${operation.label || operation.action} · ${project.replace(/-project$/, '')}` : 'Project action'" :busy="false" @close="dialog = false" />
         <v-card-text class="actions__body">
@@ -219,12 +220,14 @@ function lastLabel (action) {
           <v-btn variant="text" :disabled="running" @click="dialog = false">Close</v-btn>
         </v-card-actions>
       </v-card>
-    </v-dialog>
+    </PanelDialog>
   </span>
 </template>
 
 <style scoped>
-.actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.actions { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.actions > .v-btn { max-width: 100%; white-space: normal; height: auto; padding-block: 8px; }
+.actions > .v-btn :deep(.v-btn__content) { min-width: 0; overflow-wrap: anywhere; }
 .actions__error { font-size: 0.75rem; color: rgb(var(--v-theme-warning)); }
 .actions__card { display: flex; flex-direction: column; max-height: 85vh; }
 .actions__body { display: flex; flex-direction: column; min-height: 0; padding: 0 20px 8px; }

@@ -1,8 +1,10 @@
 import path from 'node:path'
+import fs from 'node:fs/promises'
 
 import { openBrowser } from './browser/harness.mjs'
-import { startStage } from './browser/stage.mjs'
+import { startStage, waitForTurn } from './browser/stage.mjs'
 import { patch, occupySeat } from './helpers.mjs'
+import { blocking } from './fakes/fixture.mjs'
 
 export const name = 'end to end — a person selects, previews, starts and stops a playbook'
 
@@ -86,9 +88,11 @@ export default async function (t) {
   const ledgerAfterPreview = await readFile(stage.ledger, 'utf8').catch(() => '')
   t.eq('nothing was invoked to produce it', ledgerAfterPreview, '')
 
-  // Slow the runtime down, so the run is observable while it is running and so
-  // that "stopping" lasts long enough to be a state a person could see.
-  await stage.setControl({ delayMs: 1500, hangOnAbortMs: 2500 })
+  // Let the first turn finish unattended. Hold the author until the browser
+  // sees the turn and requests a stop, then release the fake after observing
+  // Stopping. A slow page load must not put the click between turns.
+  const firstStop = stage.controlFile + '.first-stop'
+  await stage.setControl({ delayMs: 1500, stopBarrier: { step: 'implement', marker: firstStop } })
 
   await browser.clickWhen(() => browser.find('button', 'Start run'), { label: 'Start run' })
   await browser.until(() => !browser.has('Starting invokes real agents'), { label: 'the dialog to close' })
@@ -134,6 +138,7 @@ export default async function (t) {
 
   // --------------------------------------------------------- 4. a new browser
   t.section('4. a browser that arrives mid-run reconstructs the run')
+  await waitForTurn(firstStop)
   const second = await openBrowser(page(issue.id), { token: stage.token })
   await second.until(() => second.has(listed.runId), { label: 'the run to be found again' })
 
@@ -165,6 +170,7 @@ export default async function (t) {
     const repeated = await stage.request(
       `/api/projects/${stage.project}/issues/${issue.id}/runs/${listed.runId}/stop`, { method: 'POST' })
     t.eq('a repeated stop is accepted', repeated.status, 200)
+    await fs.writeFile(firstStop + '.release', '')
 
     await second.until(() => second.has('cancelled'), { label: 'the run to settle', timeout: 20000 })
     t.ok('it settles as cancelled', second.has('cancelled'))
@@ -177,7 +183,8 @@ export default async function (t) {
   t.section('6. a connection lost while stopping does not lose the run')
   {
     const other = await stage.createIssue('Lost while stopping')
-    await stage.setControl({ delayMs: 1500, hangOnAbortMs: 2500 })
+    const lostStop = stage.controlFile + '.lost-stop'
+    await stage.setControl({ stopBarrier: { marker: lostStop } })
 
     const view = await openBrowser(page(other.id), { token: stage.token })
     await view.until(() => view.has('Lost while stopping'), { label: 'the issue page' })
@@ -188,6 +195,7 @@ export default async function (t) {
     await view.until(() => view.has('running'), { label: 'a live run', timeout: 20000 })
 
     const [live] = await stage.runs(other.id)
+    await waitForTurn(lostStop)
     await view.until(() => Boolean(view.find('button', 'Stop run')), { label: 'a stop control' })
     await view.clickWhen(() => view.find('button', 'Stop run'), { label: 'Stop run' })
     await view.until(() => view.has('Stopping'), { label: 'the stopping state' })
@@ -203,6 +211,7 @@ export default async function (t) {
     t.ok('and does not pretend the run ended', !view.has('cancelled'))
 
     // Meanwhile, the run settles on the server regardless of who is watching.
+    await fs.writeFile(lostStop + '.release', '')
     const settled = await (async () => {
       const deadline = Date.now() + 25000
       for (;;) {
@@ -401,7 +410,7 @@ export default async function (t) {
   t.section('7e. every turn shows how long the agent took')
   {
     const timed = await stage.createIssue('Timed turns')
-    await stage.setControl({ delayMs: 400 })
+    await stage.setControl({ delayMs: 400, script: { implReviews: [[blocking('auditor-1-fix')], []] } })
 
     await stage.request(`/api/projects/${stage.project}/issues/${timed.id}/runs`, {
       method: 'POST', body: JSON.stringify({ playbook: 'implementation' })
@@ -432,6 +441,12 @@ export default async function (t) {
     await view.until(() => view.has('in agents'), { label: 'the run summary' })
 
     const shown = flat(view.text())
+    const later = detail.timeline.filter(x => x.stepId === 'implement' && x.round > 0)
+    t.eq('only the additional writing turn contributes to the review follow-up', detail.metrics.rounds.followUp,
+      [{ phase: 'implement-review', rounds: 1, authorMs: later[0]?.timing.durationMs, untimed: 0 }])
+    const panel = flat(view.all('.follow-up')[0]?.textContent ?? '')
+    t.ok('the extra round and author time are visible together', /Coding · 1 extra round\s*\d\d:\d\d:\d\d/.test(panel), panel)
+    t.ok('a review finding alone is not a failed check', !panel.includes('Failed checks'))
     t.ok('the summary reports time spent in agents', /\d\d:\d\d:\d\d in agents/.test(shown),
       shown.match(/[^ ]+ in agents/)?.[0])
 

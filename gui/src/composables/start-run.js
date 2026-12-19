@@ -101,14 +101,18 @@ export function useStartRun (props, emit) {
     }
   }
 
-  watch(open, async (isOpen) => {
+  watch(open, async (isOpen, _previous, onCleanup) => {
     if (!isOpen) {
       // Nothing in flight may land on the next opening.
       tracker.invalidate()
+      previewing.value = false
       return
     }
     // Every opening starts at the choice, with nothing previewed: the first step
     // is the operator's, not a default the page made for them.
+    let current = true
+    onCleanup(() => { current = false })
+    playbooks.value = []
     step.value = 'pick'
     startShown = freshness?.startIdentity() ?? null
     chosen.value = null
@@ -121,11 +125,16 @@ export function useStartRun (props, emit) {
     error.value = ''
     loading.value = true
     try {
-      playbooks.value = await api.listPlaybooks()
+      // Closing and reopening can leave two catalogues in flight. A late
+      // reply must not replace the new choice or open an old recommendation.
+      const list = await api.listPlaybooks()
+      if (!current) return
+      playbooks.value = list
     } catch (e) {
-      error.value = e.message
+      if (current) error.value = e.message
+      return
     } finally {
-      loading.value = false
+      if (current) loading.value = false
     }
     // Opened from a recommendation: straight to that playbook's settings.
     if (props.initialPlaybook && playbooks.value.some((p) => p.id === props.initialPlaybook)) pick(props.initialPlaybook)

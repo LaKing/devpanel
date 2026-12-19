@@ -129,12 +129,21 @@ export function useRunDialogs (page) {
   }
   const resumeDialog = ref(false)
   const resumeBudgets = ref({})
+  const resumeStrategy = ref({ change: '', test: '' })
+  const strategyMissing = computed(() => {
+    const { change, test } = resumeStrategy.value
+    return Boolean(run.value?.resumeRequirement) && (!change.trim() || !test.trim() || change.trim() === test.trim())
+  })
+  let resumeContext
+  const contextOf = () => run.value?.resumeRequirement ?? null
   const acceptShortWallClock = ref(false)
   const resumeClock = computed(() => wallClockAt(run.value?.wallClock, resumeBudgets.value.wallClockMinutes))
   function openResume () {
     const limits = run.value.budgets?.limits ?? {}
     const used = run.value.budgets?.used ?? {}
     acceptShortWallClock.value = false
+    resumeStrategy.value = { change: '', test: '' }
+    resumeContext = contextOf()
     resumeBudgets.value = limits.wallClockMinutes ? { wallClockMinutes: wallClockPrefill(run.value.wallClock, { resume: true }) } : {}
     for (const key of ['maxSteps', 'maxTokens']) {
       if (limits[key]) resumeBudgets.value[key] = Math.max(limits[key], (used[key === 'maxSteps' ? 'steps' : 'tokens'] ?? 0) + 1)
@@ -147,13 +156,16 @@ export function useRunDialogs (page) {
   }
   let resumeRunId = null
   async function resumeRun () {
+    if (strategyMissing.value) return
     resuming.value = true
     actionError.value = ''
     try {
       const budgets = { ...resumeBudgets.value }
       const acceptShort = resumeClock.value?.short === true && acceptShortWallClock.value
-      const r = await guard({ label: 'Resume run', runId: resumeRunId, offered: offerOn(offers.continuation('resume')) },
-        (t) => api.resumeRun(t.project, t.issueId, t.runId, budgets, actorName(answerActor.value) || undefined, acceptShort))
+      const strategy = resumeContext ? { ...resumeStrategy.value } : undefined
+      const r = await guard({ label: 'Resume run', runId: resumeRunId, offered: offerOn(offers.continuation('resume')),
+        before: resumeContext, identity: contextOf },
+        (t) => api.resumeRun(t.project, t.issueId, t.runId, budgets, actorName(answerActor.value) || undefined, acceptShort, strategy))
       if (!r.sent) { actionError.value = r.notice; return }
       resumeDialog.value = false
       await load()
@@ -164,5 +176,5 @@ export function useRunDialogs (page) {
   const resumeGone = goneIn(resumeDialog, () => resumeRunId, offers.continuation('resume'), 'Resume run')
   const cleanupGone = goneIn(cleanupDialog, () => cleanupRunId, offers.acknowledgeCleanup, 'Acknowledge cleanup')
   const integrityGone = goneIn(integrityDialog, () => integrityRunId, offers.continuation('resolve-integrity'), 'Resolve integrity')
-  return { canAcceptCheck, acceptCheckDialog, acceptCheckReason, acceptingCheck, acceptCheckIdentity, openAcceptCheck, acceptCheckResult, canAcknowledgeCleanup, cleanupDialog, cleanupReason, cleanupBusy, cleanupError, openCleanupOf, openCleanupDialog, acknowledgeCleanup, integrityDialog, integrityState, integrityReason, integrityBusy, integrityError, integritySeq, openIntegrity, resolveIntegrity, INTEGRITY_ACTIONS, resumeDialog, resumeBudgets, acceptShortWallClock, resumeClock, openResume, resumeRun, acceptCheckGone, resumeGone, cleanupGone, integrityGone }
+  return { canAcceptCheck, acceptCheckDialog, acceptCheckReason, acceptingCheck, acceptCheckIdentity, openAcceptCheck, acceptCheckResult, canAcknowledgeCleanup, cleanupDialog, cleanupReason, cleanupBusy, cleanupError, openCleanupOf, openCleanupDialog, acknowledgeCleanup, integrityDialog, integrityState, integrityReason, integrityBusy, integrityError, integritySeq, openIntegrity, resolveIntegrity, INTEGRITY_ACTIONS, resumeDialog, resumeBudgets, resumeStrategy, strategyMissing, acceptShortWallClock, resumeClock, openResume, resumeRun, acceptCheckGone, resumeGone, cleanupGone, integrityGone }
 }

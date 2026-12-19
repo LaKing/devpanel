@@ -195,13 +195,48 @@ export function formatEvent (event, { cols = 0 } = {}) {
  */
 export const MAX_PARTIAL = 64 * 1024
 
-/** The last `max` characters of `text`, cut at a line start when one is near (the plain-text terminal's bound). */
-export function keepTail (text, max) {
-  if (text.length <= max) return text
-  const cut = text.length - max
-  const nl = text.indexOf('\n', cut)
-  return text.slice(nl >= 0 && nl - cut < 4096 ? nl + 1 : cut)
+// Only interpret the text attributes used by the CLI formatter. All text,
+// including markup in tool output, stays in Vue text nodes. The browser
+// wraps and selects it like the other tabs, without a terminal viewport.
+const attributes = { 1: 'bold', 2: 'dim', 3: 'italic', 4: 'underline', 9: 'strike' }
+const colours = { 30: 'black', 31: 'red', 32: 'green', 33: 'yellow', 34: 'blue', 35: 'magenta', 36: 'cyan', 37: 'white', 90: 'grey' }
+
+export function createTranscript (options) {
+  const renderer = createRenderer(options)
+  const active = new Set()
+  let colour = ''
+  let pending = ''
+  return (entries) => {
+    let source = pending
+    for (const entry of entries) source += renderer.write(entry)
+    // An escape can straddle raw stdout chunks. Bound an unfinished code.
+    pending = source.match(/\x1b(?:\[[0-9;?]{0,64})?$/)?.[0] ?? ''
+    if (pending) source = source.slice(0, -pending.length)
+    const parts = []
+    let start = 0
+    function append (end) {
+      if (end > start) parts.push({ text: source.slice(start, end).replace(/\r\n/g, '\n'), classes: [...active, colour].join(' ').trim() })
+    }
+    for (const match of source.matchAll(/\x1b\[([0-9;?]*)([A-Za-z])/g)) {
+      append(match.index)
+      start = match.index + match[0].length
+      if (match[2] !== 'm') continue
+      for (const code of match[1].split(';').map(Number)) {
+        if (code === 0) { active.clear(); colour = '' }
+        if (attributes[code]) active.add(attributes[code])
+        if (colours[code]) colour = colours[code]
+        if (code === 39) colour = ''
+        if (code === 22) { active.delete('bold'); active.delete('dim') }
+        if (code === 23) active.delete('italic')
+        if (code === 24) active.delete('underline')
+        if (code === 29) active.delete('strike')
+      }
+    }
+    append(source.length)
+    return parts
+  }
 }
+
 export function createRenderer ({ raw = false, cols = 0 } = {}) {
   let partial = ''
   const line = (text) => {

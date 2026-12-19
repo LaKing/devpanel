@@ -66,7 +66,11 @@ export async function launchChromium () {
     : process.env
 
   try {
-    const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'], env })
+    // Test the space and hit areas actually occupied by native scrollbars.
+    const browser = await chromium.launch({
+      ignoreDefaultArgs: ['--hide-scrollbars'],
+      args: ['--no-sandbox', '--disable-dev-shm-usage'], env
+    })
     // Launching is not rendering: without fontconfig the browser starts, then
     // aborts (Skia FATAL) the first time it lays out text, and a suite died
     // mid-way with "Target page, context or browser has been closed".

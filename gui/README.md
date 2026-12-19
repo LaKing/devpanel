@@ -21,8 +21,8 @@ The GUI build mode refuses root to avoid root-owned `node_modules/`. The
 `--service` and `--sandbox` modes require root. The repository-level `install.sh`
 defaults to sandbox setup and is also intended to run as root.
 
-In dev mode open the **Vite** port (5173), not the API port — Vite proxies `/api`
-and `/socket.io` through to the backend, and it is the one that hot-reloads.
+In development, open the **Vite** port (5173) for HMR. Vite proxies `/api`
+and `/socket.io` to the backend.
 
 ### Environment
 
@@ -415,7 +415,7 @@ them, so deleting `001` by hand does not make the next step collide with `002`.
 | `GET /api/projects/:project/issues/:id` | one issue with its steps and files |
 | `GET /api/projects/:project/issues/:id/family` | `{parent, children, dependsOn, dependsOnReason, blocks}`, each member `{project, id, name, disposition, archived, packed, settled, run}` (packed issues included; an unreadable one `missing: true`). Provenance and order stay separate: a parent is not a prerequisite |
 | `POST /api/projects/:project/issues/:id/steps` | add the next step — `{ name }` |
-| `GET /api/projects/:project/issues/:id/runs/:runId` | one run in full; `actions` lists what the run's state admits now, from the functions that admit them (`supportedActions` is the same list under its older name; a listed action can still be refused for what only the call shows: the workspace changed, a budget, a busy project); `metrics` (`runtime/run-metrics.mjs`) holds `time` (`agentMs`, `operatorWaitMs`, `suspendedMs`, `checksMs` = the union of every recorded check run's own interval with overlap counted once, `waitingForChecksMs` = check time while no seat turn ran, a turn still in flight included, `otherMs` without it), `rounds` (`byPhase[phase].roundExecutions` = rounds per loop), `findings` (`blockingByRound` = one row per review with its `phase`, `cycle`, `round`, `blocking` and `blockingSlugs`), `closureReturns` and `regressionsAfterApproval` (checks that failed, inherited failures included, or whose baseline comparison named new failures, on a revision already approved when they began; `regressionsBasis` says whether an older record made it partly inferred); `landed` is the manual landing record, or null |
+| `GET /api/projects/:project/issues/:id/runs/:runId` | one run in full; `actions` lists what the run's state admits now, from the functions that admit them (`supportedActions` is the same list under its older name; a listed action can still be refused for what only the call shows: the workspace changed, a budget, a busy project); `metrics` (`runtime/run-metrics.mjs`) holds `time` (`agentMs`, `operatorWaitMs`, `suspendedMs`, `checksMs` = the union of every recorded check run's own interval with overlap counted once, `waitingForChecksMs` = check time while no seat turn ran, a turn still in flight included, `otherMs` without it), `rounds` (`byPhase[phase].roundExecutions` = rounds per loop, `followUp` = additional planning and coding rounds per phase with recorded writer time in `authorMs` and the number of unmeasured turns in `untimed`. Each restart has its own initial round. Restatements within a later round add time only), `findings` (`blockingByRound` = one row per review with its `phase`, `cycle`, `round`, `blocking` and `blockingSlugs`), `closureReturns` and `regressionsAfterApproval` (checks that failed, inherited failures included, or whose baseline comparison named new failures, on a revision already approved when they began; `regressionsBasis` says whether an older record made it partly inferred); `landed` is the manual landing record, or null |
 | `GET /api/projects/:project/issues/:id/runs/:runId/live/:invocationId` | the runtime's raw output for one turn. `?after=<seq>` continues and returns the whole rest, `{invocationId, entries, next, live}`, as before. Bounded reads, used by viewers, are opt-in: `limit` (at most 1000) with `after`, `tail=<n>`, or `before=<seq>`. Each returns one page of at most 1000 entries and 512 KiB serialized, plus `first`, `last`, `more` and `earlier`. An entry that cannot fit a page alone comes clipped (`sliced`), and `entry=<seq>&offset=<n>` reads its text in bounded slices. `GET /api/supervisor/live/:invocationId` takes the same parameters |
 | `GET /api/projects/:project/checkout-overlap` | the project page's notice: the checkout's uncommitted paths that a live run is also touching, as a `path-overlap.mjs` reading (`state`, `basis: path-overlap`, `overlaps` naming each run and its files); a path under a link is not counted (a checkout that commits its links dereferenced lists every linked file as deleted; the owning project's page shows those); reads, blocks nothing |
 | `GET /api/projects/:project/staging-pending` | delivered runs no successful staging release (a Deployment run in the staging environment) has covered: `{configured, pending, indeterminate, liveRuns, releases, batch}` (`server/staging-coverage.mjs`, docs/staging-deployment.md "What a release covers"); reads, starts nothing |
@@ -827,6 +827,11 @@ false, remedy, detail }`, where `error` already reads as the message plus its
 remedy. Whether the checkout is *clean* is not judged there — that stays the base
 policy's decision at provisioning time (`DIRTY_BASE`).
 
+A start that sends the preview's `configHash` is refused `409` when the configuration resolves to another hash now. The
+preview also answers `configInputs` (the name of each input of that hash, with its own hash: the playbook, the project
+configuration, each seat's model, each prompt, the run settings); a start that sends it back too is told which of them
+changed, appeared or went. Without it the refusal names both hashes.
+
 A run that triage judged unable to finish without its owner is not paused: it
 ends `completed`/`unresolved` with `ownerInput` (questions or a proposed split),
 and `POST …/runs/:runId/owner-input {actor, answers:{Q1:…}|split:'accept'|'decline', note?}`
@@ -852,6 +857,23 @@ run refuses one with 409. For a worker an instruction is information for its tur
 the coordinator's effects can restart or reset anything. Both arrive as `run:event {type:'chat'}`. The chat shows the
 coordinator's turns with their streamed reasoning: Claude seats request thinking
 summaries and Codex seats request reasoning summaries.
+
+**Claude tool denials.** The timeline and turn details show the counts from
+the CLI result when available. For older runs and interrupted turns, run this
+read-only command from the repository root.
+
+```bash
+node gui/tools/claude-denials.mjs "$RUN_DIR" "$OTHER_RUN_DIR"
+```
+
+Give one or more unpacked run directories. The command reads the Claude ledger
+and the matching live logs. It prints one JSON record per run without commands
+or arguments. It counts each tool id once per invocation, including refusals
+that also appear in the final result. `bashReasons` groups the CLI messages.
+`otherToolErrors` counts failed tool results without a denial. Compare the
+Bash percentage against Bash calls and the overall percentage against all tool
+calls. Missing logs, unreadable output lines or unmatched denials suppress the
+percentages. A turn without a final result only contributes its recorded events.
 
 A runtime that exits badly is classified (`GET …/runs/:runId` → `failures[]`,
 `failure`): rate limits and transient faults are retried after a bounded wait,
@@ -902,7 +924,7 @@ token; the service worker has no fetch handler. State is `issues/.notifications/
 
 ## Full verification
 
-`GET /api/verification/latest` returns `{schedule, active, frozen, deliveries, cycle, changes}`:
+`GET /api/verification/latest` returns `{afterDeliveries, active, frozen, deliveries, cycle, changes, reminder}`:
 `cycle` is the cycle in progress, else the latest `issues/.verification/<date>/cycle.json`,
 as written (`server/full-verification.mjs`; docs/execution-contract.md "Full verification
 freeze"). `changes` is what changed since the last verification, read from the cycle's
@@ -913,8 +935,10 @@ sections}` (or `{checkout, error}`) with `sections` in this order: `delivered` (
 delivered, each `{project, issueId, issueName, runId, at, commits}`, `commits` empty while
 uncommitted), `by-hand` (commits `{sha, author, authoredAt, subject, handPaths}`, `mixed` with its
 `runs` when it also carries deliveries) and `uncommitted` (`{paths, total}`). `afterDeliveries` is the number of
-deliveries per stage after which the engine starts a cycle itself (0: never; the timing is then people's and the
-top-level supervisor's).
+deliveries per stage after which the engine starts a cycle itself (0, the default: never; a person starts it).
+`reminder` is `{days, dueAt, due, last: {id, startedAt, verdict}}`: when the next cycle is due
+(`fullVerification.remindAfterDays` after the last one that ran to its end began) and whether it is now; null when
+reminders are off or no cycle ever ended. A due one is an item of kind `verification-due` in `GET /api/attention`.
 
 Every cycle is a Full verification playbook run (`server/full-verification-run.mjs`); these are the entrances, and each
 starts that run:
@@ -924,13 +948,11 @@ starts that run:
   the cycle's record names the run (`cycle.run`) and `trigger: 'hand'`. Refused 409 `FULL_VERIFICATION_RUNNING` while a
   cycle or a Full verification run is live or being started, 503 `FULL_VERIFICATION_SCOPE_UNREADABLE` (the cycle's own
   refusal) when the projects to verify cannot be decided, before anything is reserved.
-- The delivery check, after `afterDeliveries` deliveries per stage (`trigger: 'deliveries'`).
-- The top-level supervisor's `preview_verification {}` and then `start_verification {previewId}` (`trigger: 'supervisor'`;
-  docs/top-level-supervisor.md "Starting a full verification cycle").
+- Only where `afterDeliveries` is set above 0: the delivery check (`trigger: 'deliveries'`).
 - An issue's start dialog or `POST /api/projects/:project/issues/:id/runs` with `playbook: 'full-verification'`
   (`trigger: 'playbook'`), held on that issue.
 
-The first three hold the run in the day's cycle home, id `verification-<date>-cycle` (`issues/<project>/.verification-<date>-cycle/`,
+The first two hold the run in the day's cycle home, id `verification-<date>-cycle` (`issues/<project>/.verification-<date>-cycle/`,
 `issues.js` `ensureCycleHome`), in the first project of the cycle's scope (else the first project). It is not an issue:
 the issue lists never show it, but `GET /api/projects/:project/issues/:id` and every run route read it by that id (`getRunHolder`),
 so the dashboard's run link opens. The socket event `verification:changed` names the cycle and its state; the
@@ -996,7 +1018,23 @@ Run controls: **Pause run** finishes and saves the current turn, then waits.
 shows total budget allowances, starting from the run's own limit (a run from before the wall-clock rule keeps seven days); previously spent usage is
 retained. Decision pauses continue through **Record answer and continue**.
 The endpoints are `POST /api/projects/:project/issues/:id/runs/:runId/pause`
-and `POST …/resume` (optional body: `{ "budgets": { "wallClockMinutes": 480 }, "acceptShortWallClock": true }`; the flag accepts less wall clock than the run's mean round, execution-contract.md "What the wall clock counts").
+and `POST …/resume`. Optional fields include `budgets` and `acceptShortWallClock`.
+The latter allows resuming with less time than the mean round. When the run's
+`resumeRequirement` is present, include the two answers shown in the Resume dialog.
+
+```json
+{
+  "strategy": {
+    "change": "Follow the pre-change dependency graph when a provider disappears.",
+    "test": "Delete the provider and verify that the CLI selects the unchanged consumer."
+  }
+}
+```
+
+A missing answer returns HTTP 422 with `RESUME_STRATEGY_REQUIRED`. Raising a
+budget alone cannot reopen stalled reviews. Technical details lists the granted
+strategies and who requested each stop. The panel uses the proxy identity when
+available, then the supplied actor, and otherwise records `operator`.
 **Continue playbook** (`src/components/ContinueRun.vue`) is offered on a code run
 stopped at closure (`closure-conditions-unmet`, `refreshed-checks-failed`) with its
 candidate retained: `POST …/continue` `{ "instruction": "…", "actor": "…",

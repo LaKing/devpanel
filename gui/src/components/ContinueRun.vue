@@ -1,4 +1,5 @@
 <script setup>
+import PanelDialog from '@/components/PanelDialog.vue'
 import { computed, inject, ref } from 'vue'
 import { api } from '@/api'
 import { offers } from '@/action-offers'
@@ -70,7 +71,7 @@ async function submit () {
 
 <template>
   <v-btn size="small" variant="flat" color="primary" prepend-icon="$play" @click="show">Continue playbook</v-btn>
-  <v-dialog v-model="open" max-width="620">
+  <PanelDialog aria-label="Continue this run" v-model="open" max-width="620">
     <v-card title="Continue this run">
       <v-card-text>
         <p class="mb-4">
@@ -93,5 +94,5 @@ async function submit () {
         <v-btn color="primary" :loading="busy" @click="submit">Continue</v-btn>
       </v-card-actions>
     </v-card>
-  </v-dialog>
+  </PanelDialog>
 </template>

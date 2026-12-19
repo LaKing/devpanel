@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 
 import { api } from '@/api'
-import { socket } from '@/socket'
+import { followReads, socket } from '@/socket'
 
 /*
  * What the panel is doing, for the app bar: live runs and their agents, what
@@ -14,9 +14,13 @@ import { socket } from '@/socket'
  * reading: a missed poll is not evidence that everything stopped.
  */
 
-export const panel = reactive({ runs: [], attention: [], supervisor: null, loaded: false, error: '' })
+const empty = () => ({ runs: [], attention: [], supervisor: null, read: {}, errors: {} })
+export const panel = reactive(empty())
+let generation = 0
+let reading = false
 
 let users = 0
+let stopReads
 let poller = null
 let pending = null
 // A server that predates /api/supervisor/status (not yet restarted) is read
@@ -40,31 +44,43 @@ async function supervisorStatus () {
     calls: s.calls ?? 0, starts: s.starts ?? 0, limits: s.limits ?? {}, costUsd: s.costUsd ?? 0, cost: s.cost ?? null, ownedRuns: (s.ownedRuns ?? []).length, last: last ? { text: String(last.text ?? '').slice(0, 280), at: last.at } : null }
 }
 
-async function load () {
-  const [runs, attention, supervisor] = await Promise.allSettled([api.listAgents(), api.listAttention(), supervisorStatus()])
-  if (runs.status === 'fulfilled') panel.runs = runs.value
-  if (attention.status === 'fulfilled') panel.attention = attention.value
-  if (supervisor.status === 'fulfilled') panel.supervisor = supervisor.value
-  const failed = [runs, attention, supervisor].find((r) => r.status === 'rejected')
-  panel.error = failed ? failed.reason?.message ?? 'refresh failed' : ''
-  panel.loaded = true
+// Share the app bar's agent and attention requests with the dashboard. Each
+// result renders as it arrives, even if a different endpoint is slow or down.
+export async function refreshPanel () {
+  if (!users) return
+  const ticket = ++generation
+  reading = true
+  clearTimeout(pending)
+  const read = async (key, request) => {
+    try {
+      const result = await request()
+      if (ticket !== generation) return
+      panel[key] = result
+      delete panel.errors[key]
+    } catch (e) {
+      if (ticket === generation) panel.errors[key] = e.message || 'Refresh failed'
+    } finally {
+      if (ticket === generation) panel.read[key] = true
+    }
+  }
+  await Promise.all([read('runs', api.listAgents), read('attention', api.listAttention), read('supervisor', supervisorStatus)])
+  if (ticket === generation) reading = false
 }
 
 function onChange (payload) {
   if (payload?.type === 'live' || payload?.type === 'activity') return
   clearTimeout(pending)
-  pending = setTimeout(load, 300)
+  pending = setTimeout(refreshPanel, 300)
 }
 
 /** Start following (counted); returns the function that stops. */
 export function followPanel () {
   if (users++ === 0) {
-    load()
-    poller = setInterval(load, 10_000)
+    stopReads = followReads(refreshPanel)
+    poller = setInterval(() => { if (!reading) refreshPanel() }, 10_000)
     socket.on('run:event', onChange)
     socket.on('issues:changed', onChange)
     socket.on('supervisor:changed', onChange)
-    socket.on('connect', load)
   }
   return () => {
     if (--users > 0) return
@@ -73,6 +89,11 @@ export function followPanel () {
     socket.off('run:event', onChange)
     socket.off('issues:changed', onChange)
     socket.off('supervisor:changed', onChange)
-    socket.off('connect', load)
+    stopReads()
+    generation++
+    reading = false
+    lastFull = 0
+    fullSupervisor = false
+    Object.assign(panel, empty())
   }
 }

@@ -52,12 +52,21 @@ export default async function (t) {
     net.once(LATEST, async () => new Response(JSON.stringify({ error: 'broken on purpose' }), { status: 500, headers: { 'Content-Type': 'application/json' } }))
     browser.setOffline(true)
     await browser.until(() => ['offline', 'connecting'].includes(freshState(browser)), { label: 'offline' })
+    const projects = /\/api\/projects$/
+    const beforeConnect = net.sent.length
+    net.once(projects, async () => Response.json([{ id: 'reconnected-project', label: 'Reconnected', issueCount: 7 }]))
     browser.setOffline(false)
     await browser.until(() => freshState(browser) === 'failed', { label: 'the failed refresh' })
     t.ok('Retry is offered', Boolean(browser.window.document.querySelector('[data-test="freshness-retry"]')))
     await browser.clickWhen(() => browser.window.document.querySelector('[data-test="freshness-retry"]'))
     await browser.until(() => freshState(browser) === 'current', { label: 'current after Retry' })
     t.ok('reconnecting read the record again', net.sent.filter((r) => LATEST.test(r.url)).length >= 3)
+
+    t.eq('reconnect refreshes the drawer once even outside the project page',
+      net.sent.slice(beforeConnect).filter(r => projects.test(r.url)).length, 1)
+    const folder = '#navigation a[href="/projects/reconnected-project"] .nav-count'
+    await browser.until(() => browser.all(folder).length > 0, { label: 'updated project list' })
+    t.eq('the new issue count is shown in navigation', browser.all(folder)[0].textContent, '7')
 
     t.section('a tab coming back refreshes')
     const reads = net.sent.filter((r) => LATEST.test(r.url)).length

@@ -218,7 +218,10 @@ const shown = computed(() => (showAll.value ? list.value : list.value.slice(0, 5
             <span class="assess__pct">{{ pct(x.confidence) }}</span>
           </span>
         </div>
-        <div v-else class="assess__fail" :title="a.failure">Failed: {{ a.failure && a.failure.length > 200 ? `${a.failure.slice(0, 200)}…` : a.failure }}</div>
+        <details v-else-if="a.failure?.length > 200" class="assess__fail">
+          <summary>Failed · Show error</summary>{{ a.failure }}
+        </details>
+        <div v-else class="assess__fail">Failed: {{ a.failure }}</div>
         <div v-if="a.proposals.length" class="assess__proposals">
           <span v-for="p in a.proposals" :key="p.id" class="assess__proposal">
             {{ p.title }}
@@ -239,12 +242,12 @@ const shown = computed(() => (showAll.value ? list.value : list.value.slice(0, 5
 .assess__controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .assess__title { font-weight: 700; margin-right: 2px; }
 .assess__select {
-  font: inherit; font-size: 0.8125rem; padding: 5px 8px; border-radius: 6px; background: transparent; color: inherit; max-width: 22rem;
+  font: inherit; font-size: 0.8125rem; padding: 5px 8px; border-radius: 6px; background: transparent; color: inherit; max-width: min(100%, 22rem); min-width: 0;
   border: 1px solid rgba(var(--v-theme-on-surface), 0.25);
 }
 .assess__select option { background: rgb(var(--v-theme-surface)); }
 .assess__select--effort { max-width: 8rem; }
-.assess__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 14rem; overflow-y: auto; }
+.assess__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .assess__row { display: grid; grid-template-columns: minmax(11rem, 16rem) minmax(0, 1fr); gap: 2px 12px; align-items: baseline; padding: 6px 0; border-top: 1px dashed rgba(var(--v-theme-on-surface), 0.1); }
 .assess__row:first-child { border-top: 0; }
 .assess__who { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
@@ -263,6 +266,11 @@ const shown = computed(() => (showAll.value ? list.value : list.value.slice(0, 5
 .assess__none { opacity: 0.6; }
 .assess__fail { color: rgb(var(--v-theme-warning)); }
 .assess__proposals { display: flex; flex-wrap: wrap; gap: 6px 16px; }
-.assess__proposal { display: inline-flex; align-items: center; gap: 6px; }
+.assess__proposal { display: inline-flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 6px; }
 .assess__error { color: rgb(var(--v-theme-error)); margin: 0; }
+@media (max-width: 650px) {
+  .assess__row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .assess__row > .assess__proposals, .assess__row > .assess__fail { grid-column: 1; }
+  .assess__none { margin-block: 4px; }
+}
 </style>

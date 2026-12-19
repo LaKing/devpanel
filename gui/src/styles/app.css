@@ -6,7 +6,13 @@
 html {
   overflow-y: auto;
   scrollbar-gutter: stable;
+  scroll-padding-top: 68px;
 }
+
+/* These secondary panes have page buttons next to them. Keep native
+   scrolling while the main pane owns the visible vertical track. */
+.paged-viewport { scrollbar-width: none; }
+.paged-viewport::-webkit-scrollbar { display: none; }
 
 /*
  * Painted here as well as by Vuetify's own root element. A transparent body
@@ -25,8 +31,65 @@ body {
 }
 
 h1, h2, h3 {
+  margin: 0;
   font-weight: 650;
 }
+
+a { color: rgb(var(--v-theme-primary)); text-underline-offset: .18em; }
+/* A details element has an anonymous content box. Descendants that
+   inherited content-box used to exceed 100% by their horizontal padding. */
+details::details-content { box-sizing: border-box; }
+:where(details) *, :where(details) ::before, :where(details) ::after { box-sizing: border-box; }
+summary { cursor: pointer; }
+summary:hover { color: rgb(var(--v-theme-primary)); }
+
+.v-application, .v-overlay-container { font-family: inherit; }
+.v-card { min-width: 0; }
+.v-card--variant-elevated.border { box-shadow: 0 2px 6px rgba(6, 17, 36, .08); }
+.v-card-title, .v-card-subtitle, .v-alert__content {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.v-card-title { font-size: 1.0625rem; font-weight: 650; line-height: 1.4; }
+.v-card-subtitle { opacity: 1; color: rgb(var(--v-theme-muted)); }
+.v-card-actions { flex-wrap: wrap; gap: 6px; }
+
+/* Dynamic choices, names and translated text may span more than one line.
+   Keep the icon, tab and button-group geometry owned by Vuetify. */
+.v-btn:not(.v-btn--icon) { font-family: inherit; font-size: var(--v-btn-size, .875rem); font-weight: 550; letter-spacing: 0; }
+.v-btn--size-x-small:not(.v-btn--icon) { --v-btn-size: .75rem; --v-btn-height: 26px; }
+.v-btn--size-small:not(.v-btn--icon) { --v-btn-size: .8125rem; --v-btn-height: 32px; }
+.v-btn:not(.v-btn--icon, .v-tab, .v-btn-group .v-btn) {
+  height: auto;
+  min-height: var(--v-btn-height, 36px);
+  padding-block: 4px;
+  white-space: normal;
+  line-height: 1.4;
+}
+.v-btn__content { min-width: 0; overflow-wrap: anywhere; }
+.v-btn:not(.v-btn--icon, .v-tab, .v-btn-group .v-btn) .v-btn__content {
+  white-space: normal;
+  text-align: center;
+}
+.v-chip--size-x-small { font-size: .6875rem; }
+.v-main .v-chip, .v-dialog .v-chip {
+  height: auto;
+  min-height: var(--v-chip-height, 20px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.v-chip__content { min-width: 0; }
+.v-main, .v-dialog { overflow-wrap: anywhere; }
+.v-alert { min-width: 0; }
+.v-list-item-title { line-height: 1.4; }
+.v-list-item-subtitle { color: rgb(var(--v-theme-muted)); opacity: 1; }
+.v-table th { font-weight: 600; }
+.v-dialog .v-card-text { line-height: 1.55; }
+.v-messages__message { line-height: 1.45; }
+.v-dialog .v-card-actions { padding: 10px 16px; }
+.v-select__content .v-list-item-title { white-space: normal; overflow-wrap: anywhere; }
+.v-select__content .v-list-item-subtitle { overflow-wrap: anywhere; }
+
 
 /* Keep keyboard focus obvious against both surfaces. */
 :focus-visible {
@@ -42,6 +105,7 @@ h1, h2, h3 {
  */
 @media (pointer: coarse) {
   button, [role="button"], [role="tab"], select, summary, a[href], .v-btn,
+  .v-btn:not(.v-btn--icon, .v-tab, .v-btn-group .v-btn),
   input:not([type="hidden"], [type="checkbox"], [type="radio"]):not(.v-field *) {
     min-height: 44px;
   }

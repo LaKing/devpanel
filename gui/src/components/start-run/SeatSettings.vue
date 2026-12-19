@@ -56,7 +56,7 @@ const { engineOnly, parameterData, starting, seats, models, runOptions, chosenMo
 .seat { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .seat__role { font-size: 0.8125rem; font-weight: 550; }
 .seat__fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; }
-.seat__note { opacity: 0.6; font-size: 0.6875rem; }
+.seat__note { color: rgb(var(--v-theme-muted)); font-size: 0.6875rem; }
 /* Inside a column: seats stack, intent and base stack, limits go three across. */
 .seats { grid-template-columns: minmax(0, 1fr); }
 .setting { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 0.8125rem; }
@@ -64,8 +64,8 @@ const { engineOnly, parameterData, starting, seats, models, runOptions, chosenMo
 .settings-actions { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin: 16px 0 0; }
 .settings-actions .dim { flex-basis: 100%; }
 @media (max-width: 480px) { .seat__fields { grid-template-columns: minmax(0, 1fr); } }
-.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.55; margin: 10px 0 4px; }
+.section { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: rgb(var(--v-theme-muted)); margin: 10px 0 4px; }
 .settings-fields > .section:first-child { margin-top: 0; }
-.dim { opacity: 0.6; font-size: 0.75rem; }
-.muted { font-size: 0.8125rem; opacity: 0.6; }
+.dim { color: rgb(var(--v-theme-muted)); font-size: 0.75rem; }
+.muted { font-size: 0.8125rem; color: rgb(var(--v-theme-muted)); }
 </style>

@@ -184,7 +184,8 @@ function onOpen (step) {
   color: rgb(var(--v-theme-on-surface-variant));
   padding: 12px 14px;
   border-radius: 8px;
-  max-height: 24rem;
-  overflow-y: auto;
 }
+/* The issue card (or the page on mobile) scrolls the complete attachment. */
+.file__markdown :deep(.markdown-content),
+.file__markdown :deep(.markdown-raw) { max-height: none; overflow: visible; }
 </style>

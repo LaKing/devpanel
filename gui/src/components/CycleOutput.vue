@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import ScrollButtons from './ScrollButtons.vue'
 import { api } from '@/api'
 
 /*
@@ -77,15 +78,16 @@ watch(follow, (on) => { if (on) poll() })
     <div class="cycle-output__bar">
       <v-chip v-for="c in commands" :key="c.key" size="small" :variant="c.key === chosen ? 'flat' : 'tonal'" :color="c.running ? 'primary' : undefined"
               :title="`${c.key} · ${c.bytes} bytes · ${c.changedAt}`" @click="choose(c.key, true)">
-        {{ c.rerun ? `${c.key.split('/')[0].replace('full-verification-', '')}: ` : '' }}{{ c.id }}<span v-if="c.running"> · running</span>
+        {{ c.browser ? 'Browser · ' : c.partition === 'others' ? 'Other threads · ' : '' }}{{ c.rerun ? `${c.key.split('/')[0].replace('full-verification-', '')}: ` : '' }}{{ c.id }}<span v-if="c.running"> · running</span>
       </v-chip>
       <span v-if="!commands.length" class="cycle-output__muted">No command of this drive has printed anything yet.</span>
       <v-spacer />
+      <ScrollButtons :viewport="pane" label="Command output" />
       <v-switch v-model="follow" label="Follow" density="compact" hide-details color="primary" class="cycle-output__follow" />
     </div>
     <v-alert v-if="error" type="warning" variant="tonal" density="compact" class="mb-2">{{ error }}</v-alert>
     <div v-if="clipped" class="cycle-output__muted">Showing the last {{ Math.round(KEEP / 1000) }} kB; the whole log is in the entry's directory on the host.</div>
-    <pre v-if="chosen" ref="pane" class="cycle-output__pane" tabindex="0" :aria-label="`Output of ${current?.id ?? 'the command'} in the drive of ${project}`">{{ text || (current?.running ? 'Waiting for the first output…' : '') }}</pre>
+    <pre v-if="chosen" ref="pane" class="cycle-output__pane paged-viewport" tabindex="0" :aria-label="`Output of ${current?.id ?? 'the command'} in the drive of ${project}`"><span>{{ text || (current?.running ? 'Waiting for the first output…' : '') }}</span></pre>
   </div>
 </template>
 
@@ -93,6 +95,7 @@ watch(follow, (on) => { if (on) poll() })
 .cycle-output__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
 .cycle-output__follow { flex: none; }
 .cycle-output__muted { font-size: 0.8rem; opacity: 0.65; }
+.cycle-output__pane > span { display: block; }
 .cycle-output__pane {
   height: 420px;
   overflow: auto;

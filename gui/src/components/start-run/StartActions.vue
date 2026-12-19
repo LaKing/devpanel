@@ -21,5 +21,5 @@ const { step, open, starting, startable, start } = inject('startRun')
 
 <style scoped>
 .actions { padding: 12px 16px; gap: 8px; }
-.warn { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; opacity: 0.7; max-width: 26rem; }
+.warn { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; color: rgb(var(--v-theme-muted)); max-width: 26rem; }
 </style>

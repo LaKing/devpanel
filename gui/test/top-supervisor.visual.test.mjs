@@ -6,7 +6,7 @@ import { launchChromium, browserRequired } from './browser/chromium.mjs'
 export default async function(t){
  const chrome=await launchChromium()
  if(!chrome.ok){if(browserRequired)t.ok('Chromium available',false,chrome.reason);else t.skip('Supervisor controls in Chromium',chrome.reason);return}
- const stage=await startStage()
+ const stage=await startStage({chromium:true})
  const modelFile=path.join(stage.configRoot,'roster/opus-5.yaml')
  const model=YAML.parse(await fs.readFile(modelFile,'utf8'));model.harness='claude';model.verification.status='verified';await fs.writeFile(modelFile,YAML.stringify(model))
  const unverifiedFile=path.join(stage.configRoot,'roster/gpt-5.6-luna.yaml')

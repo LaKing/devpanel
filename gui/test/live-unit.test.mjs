@@ -1,5 +1,5 @@
 import { createLiveFollow, createSlicer } from '../src/live-follow.js'
-import { createRenderer, keepTail, MAX_PARTIAL } from '../src/terminal-format.js'
+import { createRenderer, createTranscript, MAX_PARTIAL } from '../src/terminal-format.js'
 import { pageLive } from '../server/runtime/store.mjs'
 import { disconnectGap, trackReads } from './live-transport-steps.mjs'
 
@@ -252,7 +252,10 @@ export default async function (t) {
     let maxHeld = 0
     for (let i = 0; i < 200; i++) { r.write({ seq: i + 1, kind: 'stdout', text: 'y'.repeat(32 * 1024) }); maxHeld = Math.max(maxHeld, r.pendingBytes()) }
     t.ok('a newline-free stream never holds more than MAX_PARTIAL in the renderer', maxHeld <= MAX_PARTIAL + 32 * 1024 && r.pendingBytes() <= MAX_PARTIAL, `${maxHeld}`)
-    t.eq('the plain-text terminal keeps at most its bound', keepTail('z'.repeat(3 * 1024 * 1024), 2 * 1024 * 1024).length <= 2 * 1024 * 1024, true)
+    const render = createTranscript({ raw: true })
+    const chunk = text => render([{ kind: 'stdout', text }]).map(part => part.text).join('')
+    t.eq('an unfinished control code cannot buffer a newline-free stream', chunk('\x1b[' + '1'.repeat(65536)).length, 65538)
+    t.eq('the next render returns only the new chunk', chunk('new'), 'new')
   }
 
   // ---- regressions from the implementation review (report 017), each its probe scenario

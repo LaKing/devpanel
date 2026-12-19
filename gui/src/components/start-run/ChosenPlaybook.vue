@@ -26,8 +26,8 @@ const { chosen, selected, pickSub, previewMatches, blockers, noGreenStaging, sta
 
 <style scoped>
 .chosen { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 4px 12px; border: 1px solid rgb(var(--v-theme-primary)); border-radius: 9px; background: rgb(var(--v-theme-surface-variant)); }
-.chosen__body { flex: 1; min-width: 0; }
+.chosen__body { flex: 1 1 11rem; min-width: 0; }
 .chosen__id { display: block; font-size: 0.875rem; font-weight: 550; }
-.chosen__sub { display: block; font-size: 0.75rem; opacity: 0.58; }
+.chosen__sub { display: block; font-size: 0.75rem; color: rgb(var(--v-theme-muted)); }
 .errs { margin: 6px 0 0 1rem; font-size: 0.75rem; }
 </style>

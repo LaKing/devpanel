@@ -95,10 +95,6 @@ const { issue, loading, openStart, project, issueId, projectLabel, liveRun, canS
 </template>
 
 <style scoped>
-@media (min-width: 1100px) {
-  .head__folder { max-height: 40vh; overflow-y: auto; }
-  .issue--head-fills .head__folder { max-height: none; }
-}
 /* ---- header */
 .head { padding: 10px 16px 12px; }
 .head__top { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 10px 20px; }
@@ -119,7 +115,7 @@ const { issue, loading, openStart, project, issueId, projectLabel, liveRun, canS
 .issue__titles { flex: 1 1 20rem; min-width: 0; }
 .issue__title { font-size: 1.1875rem; font-weight: 650; letter-spacing: -0.02em; line-height: 1.25; overflow-wrap: anywhere; }
 .issue__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 4px; font-size: 0.8125rem; }
-.issue__meta > span { opacity: 0.6; }
+.issue__meta > span { color: rgb(var(--v-theme-muted)); }
 .issue__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .issue__location { margin: 2px 0 4px; }
 </style>

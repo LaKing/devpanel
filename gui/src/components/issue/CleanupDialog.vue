@@ -1,11 +1,12 @@
 <script setup>
+import PanelDialog from '@/components/PanelDialog.vue'
 import { inject } from 'vue'
 
 const { run, cleanupDialog, cleanupReason, cleanupBusy, cleanupError, acknowledgeCleanup, cleanupGone } = inject('issuePage')
 </script>
 
 <template>
-  <v-dialog v-model="cleanupDialog" max-width="560">
+  <PanelDialog aria-label="Acknowledge cleanup" v-model="cleanupDialog" max-width="560">
     <v-card title="Acknowledge cleanup">
       <v-card-text>
         <p class="mb-2">{{ run?.explanation?.detail }}</p>
@@ -17,9 +18,9 @@ const { run, cleanupDialog, cleanupReason, cleanupBusy, cleanupError, acknowledg
       </v-card-text>
       <v-card-actions><v-spacer /><v-btn :disabled="cleanupBusy" @click="cleanupDialog = false">Cancel</v-btn><v-btn color="primary" :loading="cleanupBusy" :disabled="!cleanupReason.trim() || Boolean(cleanupGone)" @click="acknowledgeCleanup">Acknowledge</v-btn></v-card-actions>
     </v-card>
-  </v-dialog>
+  </PanelDialog>
 </template>
 
 <style scoped>
-.muted { font-size: 0.8125rem; opacity: 0.6; }
+.muted { font-size: 0.8125rem; color: rgb(var(--v-theme-muted)); }
 </style>
