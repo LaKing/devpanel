@@ -5,6 +5,7 @@ import path from 'node:path'
 import { hashFiles } from './hash-files.mjs'
 import { orderedReads } from './ordered-reads.mjs'
 import { systemClock } from './clock.mjs'
+import { collectionMatcher } from './modules-tier.mjs'
 
 /*
  * Revision fingerprint: the identity of a candidate.
@@ -95,6 +96,7 @@ async function readDirectory (root, excludes, { prefix, out }, strict, projectio
     if (excludes.includes(entry.name)) continue
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name
     if (projection.exclude?.(rel)) continue
+    if (!entry.isDirectory() && projection.results?.(rel)) continue
     if (entry.isFile() && projection.stubs?.has(rel)) continue
     // Delivery reads the same materialized source composition as the candidate.
     // This traversal is read-only; delivery routes changes to bound Git owners.
@@ -165,7 +167,9 @@ export async function fingerprint (dir, {
   if (baseline.modesError) throw new Error(`cannot fingerprint against a baseline whose recorded modes are unreadable: ${baseline.modesError}`)
   const seenGit = { nestedGit: [] }
   const stubs = projection.stubs ? await fenceStubSet(dir, projection.stubs, baseline) : undefined
-  const present = await walk(dir, excludes, '', strict, { ...projection, stubs }, seenGit)
+  // A result file the base tracks is the project's own source; any other is never the candidate's (candidateProjection).
+  const results = projection.results ? (rel) => projection.results(rel) && !baseline.has(rel) : undefined
+  const present = await walk(dir, excludes, '', strict, { ...projection, stubs, results }, seenGit)
   const found = new Set(present.map((p) => p.rel))
   // Tracked paths under exclusions (a committed node_modules can be tens of
   // thousands): stat them in parallel, keep their order.
@@ -271,12 +275,56 @@ export function workspaceProjection (workspace) {
   const patterns = workspace?.isolation === 'in-place' ? (workspace.base?.excludes ?? []) : []
   const mounts = workspace?.toolingMounts ?? []
   const stubs = workspace?.fenceStubs ?? []
-  if (!patterns.length && !mounts.length && !stubs.length) return {}
+  // An in-place run works in the live checkout, where the panel itself writes stored results (stored-results.mjs).
+  const live = workspace?.liveResults === true && workspace.isolation === 'in-place' ? workspace.resultCollections ?? [] : []
+  if (!patterns.length && !mounts.length && !stubs.length && !live.length) return {}
   return {
+    ...(live.length ? { results: (rel) => isResultPath(rel, live) } : {}),
     ...(stubs.length ? { stubs } : {}),
     ...(patterns.length || mounts.length ? { exclude: (rel) => mounts.some((t) => rel === t || rel.startsWith(t + '/')) || patterns.some((pattern) => path.matchesGlob(rel, pattern)) } : {})
   }
 }
+
+/** The framework's stored selftest result of a module, `<collection>/<module>/testresults.json` (stored-results.mjs). */
+export const RESULT_FILE = 'testresults.json'
+
+/** Whether a path is a module's stored result under the declared collections. */
+export function isResultPath (rel, collections) {
+  if (!collections?.length || !rel.endsWith(`/${RESULT_FILE}`)) return false
+  const parts = rel.split('/')
+  return parts.length === 3 && collectionMatcher(collections)(parts[0])
+}
+
+/**
+ * What a CANDIDATE's fingerprints leave out: everything workspaceProjection does, and every stored selftest
+ * result the base does not track. A seat can write one into the worktree, and its word must never reach what
+ * runs, what is reported or what is delivered. Integrity captures keep workspaceProjection: they compare whole
+ * trees across restarts, and a path left out later would read as a change.
+ */
+export function candidateProjection (workspace) {
+  const collections = workspace?.resultCollections
+  return { ...workspaceProjection(workspace), ...(collections?.length ? { results: (rel) => isResultPath(rel, collections) } : {}) }
+}
+
+/** The stored results that lie in a tree without being tracked by its base: what candidateProjection leaves out there. */
+export async function strayResults (root, collections, baseline = new Map()) {
+  const isCollection = collectionMatcher(collections ?? [])
+  const out = []
+  for (const c of collections?.length ? await fs.readdir(root, { withFileTypes: true }).catch(() => []) : []) {
+    if (!isCollection(c.name)) continue
+    for (const m of await fs.readdir(path.join(root, c.name)).catch(() => [])) {
+      const rel = `${c.name}/${m}/${RESULT_FILE}`
+      if (!baseline.has(rel) && await fs.lstat(path.join(root, rel)).then(() => true, () => false)) out.push(rel)
+    }
+  }
+  return out
+}
+
+/** The stored results among a change set's paths that the base does not track: a delivery naming one is refused. */
+export const resultPathsOf = (paths, collections, baseline = new Map()) => paths.filter((rel) => isResultPath(rel, collections) && !baseline.has(rel))
+
+/** The collections that rule reads for a run: its workspace's, or (a run older code started) its recorded base's. */
+export const resultCollectionsOf = (run) => run?.workspace?.resultCollections ?? run?.modules?.base?.collections ?? null
 
 /**
  * Symlinks under `dir` whose target resolves outside `dir`. These are the

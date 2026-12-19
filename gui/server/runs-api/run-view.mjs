@@ -108,6 +108,8 @@ export function runMeasures ({ run, snapshot, outputs, counted, active, liveChec
       : null,
     phase: run.phase,
     active,
+    // Another run tests the module content this run's check needs (stored-results.mjs).
+    contentWait: run.contentWait ?? null,
     participants: Object.fromEntries(Object.entries(run.participants).map(([role, p]) => [role, {
       role,
       model: p.model,

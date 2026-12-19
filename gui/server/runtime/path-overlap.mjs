@@ -4,7 +4,7 @@ import path from 'node:path'
 import { projectPath as projectDir } from '../project-path.mjs'
 import { candidatePaths } from './diff.mjs'
 import { planOfRun } from './engine.mjs'
-import { escapingLinks, workspaceProjection } from './fingerprint.mjs'
+import { escapingLinks, candidateProjection, resultCollectionsOf } from './fingerprint.mjs'
 import { splitPatch } from './patch-check.mjs'
 import { priorRuns, stepText } from './prior-runs.mjs'
 import { readRegularFile } from './persistence.mjs'
@@ -133,15 +133,15 @@ async function patchPaths (file, runId, gaps) {
 }
 
 const readWorktree = async (workspace) => {
-  const exclude = workspaceProjection(workspace).exclude
+  const { exclude, results } = candidateProjection(workspace)
   const paths = await candidatePaths(workspace.path, { baseCommit: workspace.baseCommit ?? null, gitDir: workspace.gitDir ?? null, fenceStubs: workspace.fenceStubs })
-  return exclude ? paths.filter((p) => !exclude(p)) : paths
+  return paths.filter((p) => !exclude?.(p) && !results?.(p))
 }
 
 /** The paths an earlier run's candidate changes: retained worktree, delivered patch, then its latest check's patch. */
 export async function revisionPaths (issuePath, run, gaps) {
   if (!Array.isArray(run.revisions) || !run.revisions.length) return []
-  const ws = run.workspace ?? {}
+  const ws = { ...run.workspace, resultCollections: resultCollectionsOf(run) }
   if (ws.isolation === 'in-place') return run.delivery?.changedPaths ?? []
   if (ws.path && ws.state !== 'removed' && await fs.stat(ws.path).catch(() => null)) {
     const paths = await readWorktree(ws).catch((error) => { gaps.push(`the retained worktree of run ${run.runId} could not be read: ${error.message}`); return [] })
@@ -218,7 +218,7 @@ async function touchedBy (root, issuePath, run, roots) {
     const destination = await liveDestination(root, run, rel, roots)
     files.set(destination, [...new Set([...(files.get(destination) ?? []), via])])
   }
-  const ws = run.workspace ?? {}
+  const ws = { ...run.workspace, resultCollections: resultCollectionsOf(run) }
   let reason = null
   if (!ws.path) reason = 'it has no workspace yet'
   else if (ws.state === 'removed') reason = 'its workspace was removed'

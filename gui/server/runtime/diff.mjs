@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { worktreeGitArgs, engineGitEnv } from './engine-git.mjs'
-import { fenceStubSet } from './fingerprint.mjs'
+import { fenceStubSet, isResultPath } from './fingerprint.mjs'
 import { splitPatch } from './patch-check.mjs'
 import { writeAtomic } from './persistence.mjs'
 
@@ -47,7 +47,7 @@ const git = async (dir, args, { maxBuffer = 64 * 1024 * 1024, gitDir = null, tim
  *
  * @returns {{ text: string, files: number, truncated: boolean, bytes: number }}
  */
-export async function candidateDiff (workspacePath, { baseCommit = null, maxBytes = DEFAULT_DIFF_LIMIT, gitDir = null, fenceStubs = [], index = null } = {}) {
+export async function candidateDiff (workspacePath, { baseCommit = null, maxBytes = DEFAULT_DIFF_LIMIT, gitDir = null, fenceStubs = [], resultCollections = null, index = null } = {}) {
   if (!workspacePath) return { text: '', files: 0, truncated: false, bytes: 0 }
   const base = baseCommit ?? 'HEAD'
   const parts = []
@@ -59,7 +59,7 @@ export async function candidateDiff (workspacePath, { baseCommit = null, maxByte
   // The scope is the fingerprint's, not .gitignore's: a file the writer adds
   // AND ignores is still delivered, so the reviewer sees it, marked (audit I10).
   const list = async (extra) => (await git(workspacePath, ['ls-files', '--others', '-z', ...extra], { gitDir, index })).split('\0').filter(Boolean)
-  const untracked = (await withoutFenceStubs(workspacePath, await list(FINGERPRINT_EXCLUDES.map((e) => `--exclude=${e}`)), fenceStubs)).sort()
+  const untracked = (await withoutFenceStubs(workspacePath, await list(FINGERPRINT_EXCLUDES.map((e) => `--exclude=${e}`)), fenceStubs)).filter((file) => !isResultPath(file, resultCollections)).sort()
   const notIgnored = new Set(await list(['--exclude-standard']))
   for (const file of untracked) {
     files += 1

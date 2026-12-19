@@ -1,6 +1,6 @@
 import { isSuiteLevel } from './baseline-failures/selftest-report.mjs'
 export { commandOutput, outputParts, failureFingerprints, failureIdentities, compareFailures } from './baseline-failures/output.mjs'
-export { SELFTEST_REPORT, isSelftestReport, selftestReport, isSuiteLevel, selftestStates, failedSelftests, skippedSelftests, passedSelftests, readReport, unfinishedSuites, compareSelftestReports } from './baseline-failures/selftest-report.mjs'
+export { SELFTEST_REPORT, isSelftestReport, selftestReport, isSuiteLevel, selftestEntries, selftestStates, failedSelftests, skippedSelftests, passedSelftests, readReport, unfinishedSuites, compareSelftestReports } from './baseline-failures/selftest-report.mjs'
 
 /*
  * Inherited check failures (execution-contract.md "Inherited check failures").
@@ -149,7 +149,9 @@ export function gateReason (check, run) {
     const modules = failedModulesWords(check)
     if (modules) parts.push(modules)
     if (check.modules?.selftestFailures?.length) parts.push(`the selftest report names failed tests: ${named(check.modules.selftestFailures)}`)
-    if (testedNothing(check)) parts.push('the drive tested nothing: no module or core directory was affected, so no selftest ran and no report was read')
+    if (check.modules?.reportUnreadable?.some((r) => r.allReused)) parts.push('the drive tested nothing: every module was reused and no test ran, the tree-wide ones included')
+    else if (check.modules?.reportUnreadable?.some((r) => r.noTestRan)) parts.push('the drive tested nothing: the selftest report shows no test that ran')
+    else if (testedNothing(check)) parts.push('the drive tested nothing: no module or core directory was affected, so no selftest ran and no report was read')
     else if (check.modules?.reportUnreadable?.length) parts.push(`selftest report unreadable: ${check.modules.reportUnreadable.map((r) => `${r.command} (${r.error})`).join(', ')}`)
     return parts.join('; ') + ' (the modules tier has no base: every failure blocks)'
   }

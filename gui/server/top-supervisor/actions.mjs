@@ -103,6 +103,8 @@ export function actionsPart (ts) {
         // from the preview to the reservation. Absent, the run is unpriced and
         // draws on that allowance instead — never on an average of past runs.
         ts.state.previews[previewId] = { project: a.project, issueId: a.issueId, playbook: a.playbook, runOptions, configHash: result.configHash, maxCostUsd: result.limits?.budgets?.maxCostUsd ?? null,
+          // The modules under check this preview listed, recorded on the run as what the start was shown.
+          ...(result.modulesCoverage?.scope ? { modulesScope: result.modulesCoverage.scope } : {}),
           ...(result.releasePlan ? { release: { mode: result.releasePlan.mode, environment: result.releasePlan.environment, releaseId: result.releasePlan.releaseId ?? null, releaseIdSource: result.releasePlan.releaseIdSource ?? null } } : {}) }
         return { ...result, runOptions, previewId }
       }

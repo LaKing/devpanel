@@ -1,5 +1,6 @@
 import { ignoredWords } from './selftest-history.mjs'
 import { failedModuleTests, testedNothing } from './baseline-failures.mjs'
+import { briefScope } from './modules-tier.mjs'
 import { instanceWords } from './instance-drive.mjs'
 
 /** Model-facing evidence summary. Full manifests/logs stay in the retained check artifact. */
@@ -12,7 +13,7 @@ export function checkSummary (check, fullEvidence = null) {
     // A smoke result answers whether the revision boots; only the full drive counts for closure.
     ...(check.tier ? { tier: check.tier, tierNote: check.tier === 'smoke' ? 'Smoke tier: boot and lint only. A failure returns the revision to the author; a pass does not stand in for the full drive, which runs on the approved revision and is what closure counts.'
       : check.tier === 'targeted' ? 'Targeted tier: the named tests and browser scenarios in `targeted`, with their setup commands. A failure returns the revision to the author. Closure reads the wider drive of the approved revision.'
-        : check.tier === 'modules' ? `Modules tier: lint, the candidate loaded into ${check.stageInstance ? 'the run\'s own stage instance (created from the candidate on the run\'s first drive)' : 'the stage instance'}, and the selftests of the affected modules and core directories. Every failure blocks (no base comparison); this is the result closure counts.`
+        : check.tier === 'modules' ? `Modules tier: lint, the candidate loaded into ${check.stageInstance ? 'the run\'s own stage instance (created from the candidate on the run\'s first drive)' : 'the stage instance'}, and the selftests of the affected modules and core directories. Every failure blocks (no base comparison); this is the result closure counts.${check.modules?.extra ? ' The modules in `modules.extra` ran apart: a failure there blocks only with the verdict caused, and incomplete coverage there is no pass.' : ''}`
           : 'Full drive: the result closure counts.' } : {}),
     ...(check.targeted ? { targeted: check.targeted } : {}),
     ...(check.targetedDeclined ? { targetedDeclined: check.targetedDeclined } : {}),
@@ -48,7 +49,8 @@ export function checkSummary (check, fullEvidence = null) {
     // Earlier attempts on the same revision (the engine's retry of a failure).
     // `flaky` means this pass followed a failure of identical bytes.
     ...(check.attempts?.length ? { attempts: check.attempts, flaky: check.flaky === true,
-      retryNote: check.selftestReproduced ? 'The new selftest failures were named again by a second drive of this same revision: they reproduce. Each attempt\'s newFailures lists them.'
+      retryNote: check.attempts[0].storedResults ? `The first drive passed, but its stored-results answer proved nothing (${check.attempts[0].storedResults.reason}); this drive ran without stored results and its own report is the evidence.`
+        : check.selftestReproduced ? 'The new selftest failures were named again by a second drive of this same revision: they reproduce. Each attempt\'s newFailures lists them.'
         : check.flaky && check.attempts.some(a => a.newFailures?.length) ? 'A second drive of this same revision no longer names the new selftest failures the first one did (attempts[].newFailures): they are unstable, not reproduced; name them as a residual risk if they touch what this change does.'
         : check.flaky ? 'An earlier attempt on this same revision failed and the retry passed: the failure is not reproducible, but the instability is real; name it as a residual risk if the failing commands touch what this change does.'
         : check.attempts.some(a => a.result !== 'failed') ? 'The failure stands: a retry on this same revision could not run (see its error), so it neither confirms nor clears the failure.'
@@ -81,6 +83,13 @@ function modulesSummary (check) {
     ...(check.modules.reportUnreadable?.length ? { reportUnreadable: check.modules.reportUnreadable } : {}),
     // No module or core directory was affected: no selftest ran, so the gate cannot pass (baseline-failures testedNothing).
     ...(testedNothing(check) ? { testedNothing: true } : {}),
+    // The modules under check with their reasons, what changed since the start was shown them, the stored results
+    // the drive used (stored-results.mjs) and the modules that ran apart (engine/stored-drive.mjs).
+    ...(check.modules.scope ? { scope: briefScope(check.modules.scope) } : {}), ...(check.modules.sincePreview ? { sincePreview: check.modules.sincePreview } : {}),
+    ...(check.stored?.tested ? { stored: check.stored, storedNote: 'A reused module was not tested in this drive: the framework took its stored result. `tests` counts tests by name, `threadRuns` the runs of a test on each of its threads: two units, never to be compared.' } : {}),
+    ...(check.modules.extra ? { extra: check.modules.extra } : {}),
+    // The hook subscribers in other projects, each project's in a drive of its own (engine/revision-modules.mjs).
+    ...(check.subscribers?.length ? { subscribers: check.subscribers.map(({ prepared, ...s }) => s) } : {}),
     note: check.tier === 'targeted' ? 'The failed entries name the selections of each failed command. See the command verdicts for the individual failures and address them together.'
       : `Modules tier: a test or browser command that fails on its own exit does not stop the others, so \`failed\` lists EVERY failing module of this drive${read.failed.length ? ' — answer all of them in one revision, not only the first' : ''}. \`notRun\` holds commands that did not run because an earlier one timed out, was killed or could not be reached: their outcome is unknown, not a pass.${read.failed.some((f) => f.undetermined) ? ' An `undetermined` entry is one command that tested several filters: read `selftestFailures` and its log for which.' : ''}`
   } }

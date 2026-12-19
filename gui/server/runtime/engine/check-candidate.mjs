@@ -3,7 +3,7 @@ import { earlierDrives, retryNewSelftestFailures, sameFailureEarlier } from '../
 import { openStability } from '../selftest-history.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { fingerprint, workspaceProjection } from '../fingerprint.mjs'
+import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import * as store from '../store.mjs'
 import { runChecks, compareWithBaseline } from '../checks.mjs'
 import { DiagnosticRefusal, freezePatch } from '../diagnostic-drive.mjs'
@@ -20,9 +20,10 @@ export class EngineCheckCandidate {
    * The check runner on one candidate (base commit + baseline + a worktree
    * holding it), with the failed-check retry and the base comparison. Shared
    * by the revision checks and a reconciled candidate's revalidation (which
-   * passes no `history`: another base, so no earlier revision speaks for it).
+   * passes no `history`: another base, so no earlier revision speaks for it, and
+   * its own `record`, which is no revision of the run before it is accepted).
    */
-  async checkCandidate ({ target, revision: current, fingerprint: fp, baseCommit, baseline, workspacePath, history = [], keep = null, continueFrom = null }) {
+  async checkCandidate ({ target, revision: current, fingerprint: fp, baseCommit, baseline, workspacePath, history = [], keep = null, continueFrom = null, record = this.run.revisions.findLast((r) => r.fingerprint === current) }) {
     const common = {
       target,
       baseCommit,
@@ -45,20 +46,27 @@ export class EngineCheckCandidate {
     // drives the candidate (a failure retried as any check's), and a failed test in its
     // reports blocks the revision (execution-contract.md "The modules tier").
     if (isModulesTarget(target)) {
-      const first = await runChecks({ ...common, revision: current, fingerprint: fp })
-      // Tests that ran and failed are the answer for these bytes: no second drive (failedInTests).
-      const inTests = failedInTests(target, first) && !this.controller.signal.aborted
-      const retrySkipped = inTests ? { reason: 'tests-failed', commands: first.commands.filter((c) => c.required !== false && !c.passed).map((c) => ({ command: c.id })) }
-        // Nor after a dependency install the stage itself reported failed: a retry would restart its base instance again (dependency-sync.mjs).
-        : syncFailedForGood(first) && !this.controller.signal.aborted ? { reason: 'dependency-sync-failed', commands: [{ command: SYNC_ID }] } : null
-      if (retrySkipped) await this.persist({ type: 'checks-retry-skipped', revision: current, ...retrySkipped })
-      const result = retrySkipped ? { ...first, retrySkipped } : await this.retryFailedCheck(first, { common, revision: current, fingerprint: fp, target, earlier: [], base: null })
+      const drive = async (driven) => {
+        const first = await runChecks({ ...common, target: driven, revision: current, fingerprint: fp })
+        // Tests that ran and failed are the answer for these bytes: no second drive (failedInTests).
+        const inTests = failedInTests(driven, first) && !this.controller.signal.aborted
+        const retrySkipped = inTests ? { reason: 'tests-failed', commands: first.commands.filter((c) => c.required !== false && !c.passed).map((c) => ({ command: c.id })) }
+          // Nor after a dependency install the stage itself reported failed: a retry would restart its base instance again (dependency-sync.mjs).
+          : syncFailedForGood(first) && !this.controller.signal.aborted ? { reason: 'dependency-sync-failed', commands: [{ command: SYNC_ID }] } : null
+        if (retrySkipped) await this.persist({ type: 'checks-retry-skipped', revision: current, ...retrySkipped })
+        return retrySkipped ? { ...first, retrySkipped } : this.retryFailedCheck(first, { common: { ...common, target: driven }, revision: current, fingerprint: fp, target: driven, earlier: [], base: null })
+      }
+      // Failures and their retry first; only then whether the stored-results answer can stand (stored-drive.mjs).
+      const { result, read } = await this.driveWithAnswer(target, drive, { revision: current })
       const browserOnly = target.tier === 'targeted' && !target.commands.some((c) => c.id === `${target.modules.test.id}-1`)
-      const { failures, unreadable } = browserOnly ? { failures: [], unreadable: [] } : await modulesSelftestFailures({ runDir: common.runDir, target, check: result })
+      const { failures, unreadable } = browserOnly ? { failures: [], unreadable: [] } : read
       // Tagged before any caller gates it (maybeRunChecks, reconcile): gatingResult reads the tier.
       Object.assign(result, { tier: target.tier, modules: { selftestFailures: failures, ...(unreadable.length ? { reportUnreadable: unreadable } : {}) } })
       for (const d of this.noteStageInstance(result)) await this.persist({ type: 'stage-instance-disturbed', revision: current, ...d })
-      if (target.tier === 'modules') await this.subscriberChecks(result, { revision: current, common })
+      if (target.tier === 'modules') {
+        await this.subscriberChecks(result, { revision: current, common, record })
+        await this.extraChecks(result, { target, revision: current, common, record, fingerprint: fp })
+      }
       return result
     }
     // The baseline: the same target (of a tier: the same tier) on the base
@@ -271,7 +279,7 @@ export class EngineCheckCandidate {
     if (request.tier === 'smoke' && !configured.tiers) return refuse('no-smoke-tier', 'this check target has no smoke tier')
     if (tier === 'modules' && !configured.modules) return refuse('no-target', 'this project declares no testDrive.modules, so the modules tier has nothing to drive')
     const baseline = this.baseline ?? new Map()
-    const fp = await fingerprint(ws.path, { baseCommit: ws.baseCommit, baseline, clock: this.clock, projection: workspaceProjection(ws) })
+    const fp = await fingerprint(ws.path, { baseCommit: ws.baseCommit, baseline, clock: this.clock, projection: candidateProjection(ws) })
     if (!current || fp.fingerprint !== current) return refuse('workspace-moved', 'the worktree is no longer the revision this request was made on')
     const patchFile = path.join(runDir, record.dir, 'variant.patch')
     const scratchDir = this.snapshot.tactic ? path.join(ws.scratchPath, step.role) : ws.scratchPath
@@ -284,7 +292,8 @@ export class EngineCheckCandidate {
     drives.push(record)
     await this.persist({ type: 'diagnostic-drive-started', n, ofRevision: current, ...(record.tier ? { tier } : {}) })
     await this.hook('beforeDiagnosticDrive')
-    const target = modules ? this.modulesDriveFor(configured, fp, selection, dirName).target : tierTarget(configured, configured.tiers ? tier : null)
+    const stored = modules ? await this.storedFor(configured) : null
+    const target = modules ? this.modulesDriveFor(configured, fp, selection, dirName, stored?.supported ? (selection ? this.namedDrive(stored, 'diagnostic', selection.tests) : { ...stored, kind: 'diagnostic', mode: 'plain' }) : null).target : tierTarget(configured, configured.tiers ? tier : null)
     let result
     try {
       result = await this.whileChecking(() => runChecks({ target, revision: current, fingerprint: fp, baseCommit: ws.baseCommit, baseline, workspacePath: ws.path, gitDir: ws.gitDir ?? null, runDir, clock: this.clock, signal: this.controller.signal, platform: this.platform, runId: this.runId, onDriveWait: (wait) => this.noteDriveWait(wait), driveGate: this.gateForDrives(), beforeCycleWait: (token) => this.releaseHeld('full-verification-wait', { hosts: this.cycleWaitHosts(token) }), onRemovalPending: (entry) => this.keepPendingRemoval(entry), writeGate: this.writeGate('check-reconstruction'), dirName, variant: { patchFile } }))

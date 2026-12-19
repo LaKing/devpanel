@@ -15,7 +15,9 @@ import { discardInstance, withStageInstance } from './stage-instance.mjs'
 import { runCommandsLocally, externalise } from './commands.mjs'
 import { runCommandsOverSsh } from './ssh.mjs'
 import { compareCandidate } from './compare.mjs'
+import { openStored } from '../stored-results.mjs'
 import { NL } from './basics.mjs'
+import { moduleChecksums, revisionFiles } from '../modules-tier.mjs'
 
 export async function runChecks ({
   target,
@@ -66,6 +68,8 @@ export async function runChecks ({
   resolved = null,
   // A removal this drive could not confirm before a full verification wait, handed back to the run's record (engine.keepPendingRemoval).
   onRemovalPending = null,
+  // The collections whose modules' checksums the result states (`moduleChecksums`): the bytes a reading was of.
+  collections = null,
   // The full verification's write gate (engine.writeGate): the candidate's patch and reconstruction worktree are written into
   // the repository that owns the workspace, a source a cycle may snapshot for a legacy linked worktree.
   writeGate = null,
@@ -126,6 +130,7 @@ export async function runChecks ({
   const rebuilt = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-check-'))
   const materialized = { method: target.kind === 'ssh' ? (target.materialize ?? 'archive') : 'reconstruction', verified: false, detail: null }
   result.materialization = materialized
+  let stored = null
   try {
     let patch
     if (prepared) await fs.cp(prepared.tree, rebuilt, { recursive: true, verbatimSymlinks: true })
@@ -171,16 +176,19 @@ export async function runChecks ({
     }
     // The bytes this drive tests, the same for a candidate and a base of one tree (selftest-history.mjs).
     result.treeIdentity = treeIdentity(check.entries)
+    if (collections) result.moduleChecksums = moduleChecksums(revisionFiles(check.entries), collections)
+    // A tier whose framework stores results: what its test command claims, is given and answers (stored-results.mjs).
+    if (target.stored) stored = await openStored({ stored: target.stored, entries: check.entries, target, result, dir, runDir, runId, clock, signal, platform, onWait: onDriveWait })
 
     // 2. Commands, in the isolated candidate, or on the target host.
     // A tier on a stage instance (instance-drive.mjs) runs between taking the instance and settling what the drive left of it.
     const instanced = { target, result, runId, runDir, clock, signal, onWait: onDriveWait, driveTiming, entries: changedEntries, onInstanceHeld, onInstanceReady, gate: driveGate, beforeCycleWait: releaseHeld }
     if (target.kind === 'local') {
-      await withStageInstance({ ...instanced, host: LOCAL_HOST }, (driven, afterStep) => runCommandsLocally({ target: driven, afterStep, cwd: rebuilt, dir, result, clock, signal, platform, runId, onDriveWait }))
+      await withStageInstance({ ...instanced, host: LOCAL_HOST }, (driven, afterStep) => runCommandsLocally({ stored, target: driven, afterStep, cwd: rebuilt, dir, result, clock, signal, platform, runId, onDriveWait }))
     } else {
       const drive = await holdDriveSlot({ target, result, clock, runId, signal, onWait: onDriveWait, ...driveTiming, gate: target.stageInstance ? null : driveGate, beforeCycleWait: releaseHeld, resolved })
       try {
-        await withStageInstance({ ...instanced, host: drive.host, connection: drive.connection }, (driven, afterStep) => runCommandsOverSsh({ afterStep, connection: drive.connection, host: drive.host, target: driven, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries: check.entries, keep, continueFrom, runId, onDriveWait }))
+        await withStageInstance({ ...instanced, host: drive.host, connection: drive.connection }, (driven, afterStep) => runCommandsOverSsh({ stored, afterStep, connection: drive.connection, host: drive.host, target: driven, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries: check.entries, keep, continueFrom, runId, onDriveWait }))
       } finally {
         await drive.release()
       }
@@ -220,6 +228,8 @@ export async function runChecks ({
       result.retrySkipped = { reason: 'held-instance-not-removed' }
     }
   } finally {
+    // However the drive ended: what failed or was cut short is voided, and then the claims go.
+    if (stored) await stored.conclude().catch((error) => { result.stored = { ...result.stored, error: error.message } })
     // A composed tree (prepared) was never registered: only its directory goes, no Git command touches the repository.
     // The reconstruction's removal writes the repository that owns the workspace: asked again, without waiting. A cycle
     // that snapshots it refuses at once, and the registration is left for a later prune (only the directory goes): never

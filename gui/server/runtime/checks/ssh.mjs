@@ -13,7 +13,7 @@ import { discardInstance, runBusy } from './stage-instance.mjs'
 import { compareCandidate } from './compare.mjs'
 import { runOne, runCommandSet, judge, settleReported } from './commands.mjs'
 
-export async function runCommandsOverSsh ({ connection, host, target, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries, keep = null, continueFrom = null, runId = null, onDriveWait = null, afterStep = null }) {
+export async function runCommandsOverSsh ({ connection, host, target, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries, keep = null, continueFrom = null, runId = null, onDriveWait = null, afterStep = null, stored = null }) {
   // Pinned to the host whose slot this drive holds: every invocation below uses it.
   const { command: SSH, args: sshArgs } = connection
   // A directory that is ours alone: named for the revision AND a fresh random
@@ -24,6 +24,7 @@ export async function runCommandsOverSsh ({ connection, host, target, rebuilt, d
   // SSH account alone: candidate code can neither forge nor erase it (R8-4).
   let control = controlDir(remoteDir)
   const structured = confinementLevel(target) === 'structured'
+  let storedFile = null   // the stored results' file, once sent (put, below)
   // The unit user and home: the project's, else the host settings'. A candidate
   // command without them is refused here, before anything is sent.
   const confinement = withConfinementDefaults(target.confinement ?? {})
@@ -43,7 +44,7 @@ export async function runCommandsOverSsh ({ connection, host, target, rebuilt, d
   }
   const cleanup = async () => {
     try {
-      const removed = await runProcess({ command: SSH, args: [...sshArgs, `rm -rf ${shellQuote(remoteDir)} ${shellQuote(control)} ${shellQuote(remoteDir + '.tar')}`], signal: AbortSignal.timeout(30000) })
+      const removed = await runProcess({ command: SSH, args: [...sshArgs, `rm -rf ${shellQuote(remoteDir)} ${shellQuote(control)} ${shellQuote(remoteDir + '.tar')}${storedFile ? ` ${shellQuote(storedFile)}` : ''}`], signal: AbortSignal.timeout(30000) })
       materialized.cleanup = { passed: removed.code === 0 && !removed.cancelled, exitCode: removed.code, stderr: removed.stderr?.slice(0, 2000), remoteDir, archive: remoteDir + '.tar' }
     } catch (error) {
       materialized.cleanup = { passed: false, error: error.message, remoteDir, archive: remoteDir + '.tar' }
@@ -172,12 +173,22 @@ export async function runCommandsOverSsh ({ connection, host, target, rebuilt, d
       ? { level: 'remote-unconfined', reason: `confinement probe failed: ${failed.join(', ')} (see its log)`, probe: probe.map(p => ({ id: p.id, passed: p.passed, log: p.log })) }
       : { level: 'remote-enforced', user, probe: probe.map(p => ({ id: p.id, passed: p.passed, log: p.log })) }
   }
+  const once = (c) => runOne({ command: c, cwd: null, dir, clock, signal, spawn: remoteSpawn })
+  // Beside the candidate, never in it: the directory was proved to hold the revision and nothing else. Its name is one
+  // no command can know, and it is made new (`set -C`), so nothing placed there before can lead it elsewhere.
+  const put = async (text) => {
+    const file = `${remoteDir}.${crypto.randomBytes(6).toString('hex')}.results.json`
+    const sent = await runProcess({ command: SSH, args: [...sshArgs, `umask 022 && set -C && cat > ${shellQuote(file)}`], stdin: text, signal })
+    if (sent.code !== 0 || sent.cancelled) throw new Error(`they could not be sent to the stage: ${sent.stderr?.slice(0, 300) || `exit ${sent.code}`}`)
+    return (storedFile = file)
+  }
+  const test = (c) => stored?.covers(c) ? stored.run(c, once, put) : once(c)
   try {
     // A continued drive walks the same declared order under the same skip rules
     // and only does not execute what the smoke ran, so comparison and gating
     // read the records a fresh drive with these outcomes would leave: a smoke
     // command a fresh drive would have skipped reads as not run.
-    await runCommandSet({ commands: target.commands, result, signal, afterStep, run: (command) => carried?.get(command.id) ?? instanceStep(command, (c) => runBusy(c, () => runOne({ command: c, cwd: null, dir, clock, signal, spawn: remoteSpawn }), { clock, signal, onWait: onDriveWait, host, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host, signal }) })
+    await runCommandSet({ commands: target.commands, result, signal, afterStep, run: (command) => carried?.get(command.id) ?? instanceStep(command, (c) => runBusy(c, () => test(c), { clock, signal, onWait: onDriveWait, host, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host, signal }) })
   } finally {
     if (carried) {
       const { instance, smoke, plan } = continueFrom

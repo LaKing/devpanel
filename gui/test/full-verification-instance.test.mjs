@@ -3,14 +3,16 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { createFullVerification, derivedVerdict, driveIdOf } from '../server/full-verification.mjs'
+import { createFullVerification, derivedVerdict, driveIdOf, redIssueReport } from '../server/full-verification.mjs'
 import { manualClock } from '../server/runtime/clock.mjs'
+import { runProcess } from '../server/runtime/process.mjs'
 import { cycleInstanceName, driveCommands, INSTANCE_NAME, instanceName } from '../server/runtime/instance-drive.mjs'
 import { deliveryCounts } from '../server/verification-trigger.mjs'
 import { createSupervisor, supportedActions } from '../server/supervisor.mjs'
 import { readVerificationFile, VERIFICATION_PAGE_CHARS } from '../server/runtime/check-log.mjs'
 import { engineFixture } from './fakes/fixture.mjs'
 import { startCycleByHand } from './helpers.mjs'
+import { identityIn, installFramework, recordOf, writeModules } from './fakes/stored-framework.mjs'
 
 // The fixtures' stage hosts are aliases no ssh configuration resolves: each cycle pins them as named (no connection is made).
 const fakeResolve = async (ssh) => ({ host: String(ssh?.hostRef ?? '').replace(/^ssh-config:/, ''), pinned: null })
@@ -959,6 +961,49 @@ export default async function (t) {
       const threw = (cycle) => { try { cycleInstanceName(cycle, 'app-project'); return null } catch (error) { return /at most 9 digits/.test(error.message) } }
       t.eq('an ordinal of more than 9 digits throws, naming the bound', [threw('2026-12-01.1234567890'), threw('2026-12-01.123456789')], [true, null])
       t.eq('the drive id (records, refs, directories) is unchanged', driveIdOf('2026-12-01.1', 'shop.example-project'), 'fv-2026-12-01-1-shop-example-project')
+    }
+
+    t.section('29. stored selftest results: the suite is given none; what fails in the cycle, or is cut short, is voided; nothing is written')
+    {
+      const exists = (p) => fs.lstat(p).then(() => true, () => false)
+      const entries = async (outcome, { reader = true, tracked = false } = {}) => {
+        const live = await fs.realpath(await temp('fv-stored-live-'))
+        await writeModules(live, { '@c/a': {}, '@c/b': {} })
+        const mock = await installFramework(live)
+        try {
+          const infra = instanceInfra()
+          infra.testDrive.modules.collections = ['@c']
+          infra.testDrive.modules.test.run = '@boilerplate/tooling/stage-module-selftest.sh {{instance}} APP {{filters}}'
+          for (const m of ['@c/a', '@c/b']) await fs.writeFile(path.join(live, m, 'testresults.json'), JSON.stringify(recordOf(m, await identityIn(live, m))))
+          await runProcess({ command: 'git', args: ['init', '-q', live] })
+          if (tracked) await runProcess({ command: 'git', args: ['-C', live, 'add', '-f', '@c/b/testresults.json'] })
+          const s = seams({ issuesDir: await temp('fv-stored-issues-'), infra: { 'app-project': infra }, outcome })
+          s.options.projectPathOf = async () => live
+          s.options.projectsConfig = async () => new Map([['app-project', { id: 'app-project', infrastructure: infra, ...(reader ? { modulePool: { hookReader: { run: '@boilerplate/tooling/module-scope.sh' } } } : {}) }]])
+          s.options.provision = async (args) => { const p = path.join(args.root, `worktree-${args.runId}`); await fs.cp(live, p, { recursive: true, filter: (src) => !['testresults.json', '.git'].includes(path.basename(src)) }); return { path: p, baseCommit: 'snap', isolation: 'git-worktree' } }
+          const record = await (await cycle(s, await temp('fv-stored-'))).run()
+          return { entry: record.projects[0], commands: s.calls.commands, a: await exists(path.join(live, '@c/a/testresults.json')), b: await exists(path.join(live, '@c/b/testresults.json')) }
+        } finally { await mock.remove() }
+      }
+      const failing = async (target) => { const r = await passing(1)(target); r.files['collect-selftest-report.stdout'] = report([{ test: 'a/works', module: '@c/a', error: 'boom' }, { test: 'b/works', module: '@c/b' }]); return r }
+      const red = await entries(failing)
+      t.ok('no command of the cycle names stored results', red.commands.length > 5 && !red.commands.some((c) => c.includes('--results')), red.commands.find((c) => c.includes('full-suite')))
+      t.eq('red: the failing module\'s result goes, the other\'s stays', [red.entry.verdict, red.a, red.b, red.entry.storedResults?.removed], ['red', false, true, ['@c/a']], JSON.stringify(red.entry.storedResults))
+      const cut = await entries(async (target) => { const r = await passing(1)(target); Object.assign(r.commands.find((c) => c.id === 'full-suite'), { exitCode: null, signal: 'SIGTERM' }); return r })
+      t.eq('cut short: every module\'s matching result goes', [cut.a, cut.b, cut.entry.storedResults?.voided], [false, false, 2], JSON.stringify(cut.entry.storedResults))
+      const blind = await entries(async (target) => { const r = await passing(1)(target); Object.assign(r.commands.find((c) => c.id === 'full-suite'), { exitCode: null, signal: 'SIGTERM' }); return r }, { reader: false })
+      t.eq('cut short without a reader: nothing proves which content they describe, so they stay and are named', [blind.a, blind.b, blind.entry.storedResults?.unproven.length], [true, true, 2])
+      const green = await entries(passing(0))
+      t.eq('green: nothing voided, nothing written', [green.entry.verdict, green.a, green.b, green.entry.storedResults?.voided], ['green', true, true, 0])
+      const missed = await entries(failing)
+      t.eq('a module that fails with the contents it passed with in the last cycle is one the selection would have missed', [missed.entry.storedResults?.selection?.missed, missed.entry.storedResults?.selection?.changed], [[{ module: '@c/a', tests: ['a/works'] }], []])
+      t.ok('the issue of the red stage says so', /Not caught by testing the changed modules: @c\/a \(a\/works\)/.test(redIssueReport({ record: { id: 'x', date: 'x' }, entry: missed.entry, name: 'x', stage: 's', failures: [] })))
+      const known = await entries(failing)
+      t.eq('a failure the last cycle had too is not', known.entry.storedResults?.selection?.missed, [])
+      const never = await entries(readinessFails)
+      t.eq('a suite that never began voids nothing', [never.a, never.b, never.entry.storedResults?.voided], [true, true, 0])
+      const source = await entries(failing, { tracked: true })
+      t.eq('a live source that tracks a result file: red as ever, and no file of it is touched', [source.entry.verdict, source.a, source.b, source.entry.storedResults ?? null], ['red', true, true, null])
     }
 
     t.section('28. 2026-12-01: an application entry establishes coverage, the derived framework entry does not (a pool instance on another host did not come up); the same ten framework deliveries start no second cycle until a new one arrives')

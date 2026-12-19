@@ -1,7 +1,7 @@
 // Engine part: closure: the evidence closeOn judges, as steps sharing its `c`: the content and its
 // names, the checks, the conditions, an acceptance asked for and the authority to act.
 import { acceptanceCovers } from '../run-control.mjs'
-import { fingerprint, workspaceProjection } from '../fingerprint.mjs'
+import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import { gatingResult } from '../baseline-failures.mjs'
 import { isFull } from './check-schedule.mjs'
 
@@ -43,7 +43,7 @@ export class EngineClosureEvidence {
   async closureFingerprint (c) {
     const { candidate, ws, baseline, approvedRevision, identities } = c
     const fresh = await fingerprint(ws.path, {
-    projection: workspaceProjection(ws),
+    projection: candidateProjection(ws),
       baseCommit: ws.baseCommit,
       baseline,
       clock: this.clock
@@ -58,7 +58,10 @@ export class EngineClosureEvidence {
       // Same rule as any other new candidate: approvals and checks do not carry.
       this.run.approvals = this.run.approvals.filter((a) => a.revision === current)
       this.run.checkResults = this.run.checkResults.filter((c) => c.revision === current)
-      this.run.revisions.push({ fingerprint: current, byStep: null, at: this.clock.iso(), detectedAt: 'closure', ...this.revisionModules(fresh) })
+      // Read like any revision, so a check asked for later tests its hook subscribers and waits for its modules.
+      const record = { fingerprint: current, byStep: null, at: this.clock.iso(), detectedAt: 'closure', readAs: `closure-${this.run.revisions.length}`, ...this.revisionModules(fresh) }
+      await this.readRevision(record, fresh, { path: ws.path, baseCommit: ws.baseCommit, baseline })
+      this.run.revisions.push(record)
     }
     Object.assign(c, { fresh, current, drifted })
   }

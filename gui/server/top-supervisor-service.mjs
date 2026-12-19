@@ -200,7 +200,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
     return inspectLaunchState({projectPath:projectPath(p.project),workspace:resolved.resolved.workspace,configHash:p.configHash})
    },
    start:async p=>{
-    try {return await supervisor.start({project:p.project,issueId:p.issueId,playbookId:p.playbook,expectConfigHash:p.configHash,runOptions:p.runOptions,configRoot,supervisorLaunchId:p.launchId})}
+    try {return await supervisor.start({project:p.project,issueId:p.issueId,playbookId:p.playbook,expectConfigHash:p.configHash,shownModules:p.modulesScope??null,runOptions:p.runOptions,configRoot,supervisorLaunchId:p.launchId})}
     catch(error){if([400,404,409,422].includes(error.status))error.started=false;throw error}
    },
    stop:a=>supervisor.stop({ ...a, actor: 'supervisor', origin: 'supervisor' }),

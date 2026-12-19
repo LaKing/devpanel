@@ -28,7 +28,7 @@ export function runControlRoutes (ctx) {
   }))
 
   ctx.app.post('/api/projects/:project/issues/:id/runs', ctx.route(async (req, res) => {
-    const { playbook, configHash, configInputs, runOptions = {}, pregate: pregateBody = null } = req.body ?? {}
+    const { playbook, configHash, configInputs, modulesScope = null, runOptions = {}, pregate: pregateBody = null } = req.body ?? {}
     if (!playbook) throw Object.assign(new Error('a playbook id is required'), { status: 400 })
     if (runOptions?.fullVerification !== undefined) throw Object.assign(new Error('runOptions.fullVerification is set by the full verification only'), { status: 400 })
 
@@ -45,6 +45,8 @@ export function runControlRoutes (ctx) {
       expectConfigHash: configHash ?? null,
       // The preview's own account of what that hash covers, so a refusal can name what changed.
       expectConfigInputs: configInputs ?? null,
+      // The modules under check the preview listed, recorded as what the operator was shown.
+      shownModules: modulesScope,
       runOptions,
       configRoot: process.env.DEVPANEL_CONFIG_ROOT,
       // The panel is the operator: this is the one place a pre-gate hold is overridden.

@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { fingerprint } from './fingerprint.mjs'
+import { fingerprint, resultPathsOf } from './fingerprint.mjs'
 import { acquireSourceLocks, releaseSourceLocks } from './source-lock.mjs'
 import { writeJson } from './persistence.mjs'
 import { systemClock } from './clock.mjs'
@@ -21,6 +21,8 @@ const git = async (dir, args, options = {}) => (await exec('git', ['-C', dir, ..
 })).stdout
 const digest = value => 'sha256:' + crypto.createHash('sha256').update(value).digest('hex')
 const remedy = 'The verified patch remains available: apply manually or rerun against the current source.'
+
+export const storedResultRefusal = (files) => `The change set holds a stored selftest result (${files.slice(0, 3).join(', ')}${files.length > 3 ? ', …' : ''}), which only the panel writes, from a check it ran. Nothing was delivered. Remove the file from the change, or start a new run.`
 
 const streamedIndexDigest = async (dir) => {
   const hash = crypto.createHash('sha256')
@@ -96,6 +98,9 @@ export async function applyToSource ({ workspace, baseline, revision, fingerprin
   if (!workspace?.source) return refuse('unavailable', 'This run has no bound source destination; use its patch manually or rerun.')
 
   const changed = candidate.entries.filter(e => e.status !== 'unchanged').map(e => e.path)
+  // The last guard, for every way here (closure, finalize, reconcile, a retained patch): a seat's stored result is never delivered.
+  const results = resultPathsOf(changed, workspace.resultCollections, baseline)
+  if (results.length) return refuse('stored-result', storedResultRefusal(results))
   // The owner rules the snapshot was selected under must still hold; otherwise
   // the destination cannot be compared with what was reviewed (selection v1).
   const timed = (key, fn) => timer ? timer.measure(key, fn) : fn()

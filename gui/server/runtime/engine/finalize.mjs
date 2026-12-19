@@ -2,14 +2,14 @@
 import { acceptanceCovers, SERVICE_SHUTDOWN } from '../run-control.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { fingerprint, FINGERPRINT_RULE, LEGACY_FINGERPRINT_RULE, workspaceProjection } from '../fingerprint.mjs'
+import { fingerprint, FINGERPRINT_RULE, LEGACY_FINGERPRINT_RULE, candidateProjection, strayResults, workspaceProjection } from '../fingerprint.mjs'
 import * as store from '../store.mjs'
 import { tierTarget } from '../baseline-cache.mjs'
 import { isModulesTarget } from '../modules-tier.mjs'
 import { gateReason, gatingResult } from '../baseline-failures.mjs'
-import { dropReservation } from '../module-locks.mjs'
+import { dropReservation, endContinuation, oweEnded, reserveModules } from '../module-locks.mjs'
 import { mergeOntoSource, keepCandidate, reconcileUnavailable } from '../source-reconcile.mjs'
-import { FINALIZABLE_BLOCKS } from './basics.mjs'
+import { FINALIZABLE_BLOCKS, uuid } from './basics.mjs'
 import { isFull } from './check-schedule.mjs'
 
 export class EngineFinalize {
@@ -55,7 +55,7 @@ export class EngineFinalize {
     const rule = recorded.rule ?? LEGACY_FINGERPRINT_RULE
     if (rule === fresh.rule) return false
     const legacy = await fingerprint(this.run.workspace.path, {
-      projection: workspaceProjection(this.run.workspace),
+      projection: candidateProjection(this.run.workspace),
       baseCommit: this.run.workspace.baseCommit,
       baseline: this.baseline ?? new Map(),
       clock: this.clock,
@@ -66,9 +66,44 @@ export class EngineFinalize {
     for (const a of this.run.approvals) if (a.revision === approvedRevision) { a.revision = fresh.fingerprint; a.migratedFrom = approvedRevision }
     for (const c of this.run.checkResults) if (c.revision === approvedRevision) { c.revision = fresh.fingerprint; c.migratedFrom = approvedRevision }
     for (const step of this.run.steps) if (step.revision === approvedRevision) step.revision = fresh.fingerprint
-    for (const a of [this.run.closure?.acceptedCheckRisk, this.run.checkAcceptanceRequest]) if (a?.revision === approvedRevision) { a.revision = fresh.fingerprint; a.migratedFrom = approvedRevision }
-    this.run.revisions.push({ fingerprint: fresh.fingerprint, byStep: recorded.byStep, at, rule: fresh.rule, migratedFrom: approvedRevision, migratedRule: rule, ...this.revisionModules(fresh) })
+    for (const a of [this.run.closure?.acceptedCheckRisk, this.run.checkAcceptanceRequest, this.run.checkRefresh]) if (a?.revision === approvedRevision) { a.revision = fresh.fingerprint; a.migratedFrom = approvedRevision }
+    // The same bytes, so what the framework said of them stands (readRevision).
+    const now = this.revisionModules(fresh)
+    const kept = (from, keys) => Object.fromEntries(keys.filter((k) => from?.[k] !== undefined).map((k) => [k, from[k]]))
+    if (now.affectedModules) Object.assign(now.affectedModules, kept(recorded.affectedModules, ['viaHooks', 'dependents', 'extra']))
+    this.run.revisions.push({ fingerprint: fresh.fingerprint, byStep: recorded.byStep, at, rule: fresh.rule, migratedFrom: approvedRevision, migratedRule: rule, ...now, ...kept(recorded, ['hooks', 'readAs', 'moduleLocks']) })
     await this.persist({ type: 'revision-migrated', from: approvedRevision, to: fresh.fingerprint, rule: fresh.rule, previousRule: rule })
+    return true
+  }
+
+  /**
+   * A revision older code recorded with a seat-written testresults.json in it names content that is never the
+   * candidate's (candidateProjection). When the worktree, read as that code read it, is still exactly that
+   * revision, the revision is re-expressed without the file: approvals carry (the rest is what they examined),
+   * the check does not (it ran with the file in its tree). The re-expressed revision is read like a new one
+   * (readRevision): its check drives its hook subscribers and dependents, and waits for the modules it needs.
+   * Anything else is left for the ordinary drift rules.
+   */
+  async dropStoredResults () {
+    const ws = this.run.workspace
+    const recorded = this.run.revisions?.at(-1)
+    if (!recorded || !ws?.path || !ws.resultCollections) return false
+    const files = await strayResults(ws.path, ws.resultCollections, this.baseline ?? new Map())
+    if (!files.length) return false
+    const read = (projection) => fingerprint(ws.path, { projection, baseCommit: ws.baseCommit, baseline: this.baseline ?? new Map(), clock: this.clock })
+    const fresh = await read(candidateProjection(ws))
+    if (fresh.fingerprint === recorded.fingerprint || (await read(workspaceProjection(ws))).fingerprint !== recorded.fingerprint) return false
+    const from = recorded.fingerprint
+    for (const a of this.run.approvals) if (a.revision === from) { a.revision = fresh.fingerprint; a.migratedFrom = from }
+    for (const step of this.run.steps) if (step.revision === from) step.revision = fresh.fingerprint
+    // A refresh asked for before this resume names the old revision: its check runs on the re-expressed one (checksBeforeLoop).
+    if (this.run.checkRefresh?.revision === from) Object.assign(this.run.checkRefresh, { revision: fresh.fingerprint, migratedFrom: from })
+    this.run.checkResults = this.run.checkResults.filter((c) => c.revision !== from)
+    const record = { fingerprint: fresh.fingerprint, byStep: recorded.byStep, at: this.clock.iso(), rule: fresh.rule, migratedFrom: from, storedResultsDropped: files,
+      ...(recorded.baseCommit ? { baseCommit: recorded.baseCommit } : {}), readAs: `${recorded.byStep}-${this.run.revisions.length}`, ...this.revisionModules(fresh) }
+    await this.readRevision(record, fresh)
+    this.run.revisions.push(record)
+    await this.persist({ type: 'revision-migrated', from, to: fresh.fingerprint, rule: fresh.rule, storedResultsDropped: files })
     return true
   }
 
@@ -94,6 +129,7 @@ export class EngineFinalize {
       throw Object.assign(new Error('the worktree is gone; nothing is left to deliver'), { status: 409 })
     }
     await fs.access(this.run.workspace.path).catch(() => { throw Object.assign(new Error(`the worktree ${this.run.workspace.path} no longer exists`), { status: 409 }) })
+    await this.dropStoredResults()
     const limits = this.finalizeLimits({ budgets })
     const previousLimits = this.run.budgets.limits
     this.run.budgets.limits = limits
@@ -153,6 +189,10 @@ export class EngineFinalize {
    * check runs: the approved revision's passing result is carried (`carriedFrom`,
    * `entry.noDrive`). Anything else is journaled in `run.reconciliations` and
    * the run stays blocked exactly as it was.
+   *
+   * A merged candidate of the modules tier is read and locked like any revision before its drive (readRevision). A
+   * module another run holds is waited for without the write ticket; the source may have moved meanwhile, so the same
+   * attempt then merges again.
    */
   async reconcileDelivery ({ policy = {}, actor = 'operator' } = {}) {
     await this.assertJournal()
@@ -167,30 +207,66 @@ export class EngineFinalize {
     const approved = this.run.reconciliations?.[0]?.approved ?? { revision: this.run.closure.revision, artifactRef: this.run.delivery.artifactRef, baseCommit: this.run.workspace.baseCommit }
     const n = (this.run.reconciliations?.length ?? 0) + 1
     const entry = { n, at: this.clock.iso(), by: actor, from: approved.revision, approved, policy, state: 'merging', previousBlock: this.run.blockedReason, previousDelivery: this.run.delivery ?? null }
-    // The whole reconcile writes into the source (refs, then its delivery): it waits for a full verification
-    // that snapshots any of those repositories, then holds its ticket to the end (cycle-gates.mjs).
-    const reconcileTicket = await this.cycleWrite(this.sourceRepositories(), { action: 'reconcile' })
-    this.heldWriteTicket = reconcileTicket
-    try {
-      return await this.reconcileHeld({ policy, actor, runDir, approved, n, entry })
-    } finally {
-      this.heldWriteTicket = null
-      reconcileTicket.release()
+    const locking = { begun: false, waited: null }
+    for (;;) {
+      // The whole reconcile writes into the source (refs, then its delivery): it waits for a full verification
+      // that snapshots any of those repositories, then holds its ticket to the end (cycle-gates.mjs).
+      const reconcileTicket = await this.cycleWrite(this.sourceRepositories(), { action: 'reconcile' })
+      this.heldWriteTicket = reconcileTicket
+      let done
+      try {
+        done = await this.reconcileHeld({ policy, runDir, approved, n, entry, locking })
+      } finally {
+        this.heldWriteTicket = null
+        reconcileTicket.release()
+      }
+      if (done !== 'modules') return done
+      // Another run holds a module the merged candidate needs: no start takes the rest meanwhile.
+      await reserveModules(this.run, { issuePath: this.issuePath, decision: 'reconcile', clock: this.clock })
+      if (!await this.holdRevisionModules()) return this.refuseReconcile(entry, 'stopped', 'stopped while it waited for modules another run holds')
+      locking.waited = this.run.moduleLockWaits.at(-1)
     }
   }
 
-  async reconcileHeld ({ policy, actor, runDir, approved, n, entry }) {
-    this.run.reconciliations = [...(this.run.reconciliations ?? []), entry]
-    await this.persist({ type: 'reconcile-started', n, from: approved.revision })
+  /** A reconcile attempt that ends without a candidate: the attempt is the record, and nothing else of the run changed. */
+  async refuseReconcile (entry, state, error = null) {
+    Object.assign(entry, { state, endedAt: this.clock.iso(), ...(error ? { error } : {}) })
+    // Decided (supervisor.mjs announceEnd releases who waits).
+    delete this.run.autoReconcile
+    // The marker stands for locks still held, which go as the run settles.
+    if (!this.run.moduleLocks?.held?.length) endContinuation(this.run)
+    await this.persist({ type: 'reconcile-refused', n: entry.n, state, conflicts: entry.conflicts })
+    return this.run
+  }
+
+  /**
+   * The merged candidate's record, read like any revision's, with the modules it needs locked; null when another run
+   * holds one (they are owed then, for reconcileDelivery to wait for). The run still reads as ended here, so its locks
+   * carry a continuation's marker (module-locks.mjs runEnded), and the set its end gave back is taken with them.
+   */
+  async readMerged (record, candidate, locking) {
+    const locks = this.run.moduleLocks
+    if (locks && !locking.begun) {
+      locking.begun = true
+      await oweEnded(this.run)
+      locks.continuation = uuid()
+      await this.persist({ type: 'reconcile-locks', modules: locks.owed ?? [] })
+    }
+    await this.readRevision(record, candidate.fingerprint, candidate)
+    if (locks && !await this.takePendingModules({ record, wait: false })) return null
+    if (locking.waited) record.moduleLocks = { added: locking.waited.modules, waitedFrom: locking.waited.from }
+    return record
+  }
+
+  /** One pass of a reconcile under its write ticket: the run, or 'modules' when it must first wait for a module. */
+  async reconcileHeld ({ policy, runDir, approved, n, entry, locking }) {
+    if (!this.run.reconciliations?.includes(entry)) {
+      this.run.reconciliations = [...(this.run.reconciliations ?? []), entry]
+      await this.persist({ type: 'reconcile-started', n, from: approved.revision })
+    }
     const merge = await mergeOntoSource({ workspace: this.run.workspace, baseline: this.baseline ?? new Map(), revision: approved.revision, patchFile: path.join(runDir, approved.artifactRef),
       policy, ref: `refs/devpanel/reconciled/${this.runId}-${n}`, runDir, clock: this.clock })
-    const refuse = async (state, error = null) => {
-      Object.assign(entry, { state, endedAt: this.clock.iso(), ...(error ? { error } : {}) })
-      // Decided: the attempt is the record now (supervisor.mjs announceEnd releases who waits).
-      delete this.run.autoReconcile
-      await this.persist({ type: 'reconcile-refused', n, state, conflicts: entry.conflicts })
-      return this.run
-    }
+    const refuse = (state, error = null) => this.refuseReconcile(entry, state, error)
     try {
       Object.assign(entry, { mergeBase: merge.mergeBase, sourceBase: merge.sourceBase, publicationBase: merge.publicationBase, merged: merge.merged, appended: merge.appended, conflicts: merge.conflicts, error: merge.error })
       if (merge.state !== 'merged') return await refuse(merge.state)
@@ -209,6 +285,9 @@ export class EngineFinalize {
 
       let check = null
       let configured = null
+      const approvedStep = this.run.revisions.find((r) => r.fingerprint === approved.revision)?.byStep ?? null
+      const record = { fingerprint: revision, byStep: approvedStep, at: this.clock.iso(), rule: candidate.fingerprint.rule, reconciledFrom: approved.revision, baseCommit: candidate.baseCommit,
+        readAs: `${approvedStep}-r${n}`, ...this.revisionModules(candidate.fingerprint) }
       if (carried) {
         const detail = `Every drifted path is declared inert (${merge.inert.paths.slice(0, 5).join(', ')}${merge.inert.paths.length > 5 ? ', …' : ''}) and the ${merge.inert.compared} other paths are byte-identical to the approved revision, so its check result carries and no check ran.`
         entry.noDrive = { reason: 'inert-drift-only', detail, paths: merge.inert.paths, compared: merge.inert.compared, check: { revision: carried.revision, result: carried.result, at: carried.at, dir: carried.dir ?? null } }
@@ -216,10 +295,17 @@ export class EngineFinalize {
       } else {
         // Revalidation: the configured checks on the merged candidate, judged as closure judges them.
         configured = this.run.checkRefresh?.target ?? this.snapshot.checks?.target ?? null
-        const target = isModulesTarget(configured) ? (configured.modules ? this.modulesDriveFor(configured, candidate.fingerprint).target : null) : configured?.tiers ? tierTarget(configured, 'full') : configured
+        const tier = isModulesTarget(configured) && configured.modules ? { configured, record } : null
+        if (tier) {
+          if (!await this.readMerged(record, candidate, locking)) return 'modules'
+          tier.stored = await this.storedFor(configured, { root: candidate.path, reading: record.hooks?.file })
+          tier.drive = this.modulesDriveFor(configured, candidate.fingerprint, null, null, tier.stored, record)
+        }
+        const target = isModulesTarget(configured) ? tier?.drive.target ?? null : configured?.tiers ? tierTarget(configured, 'full') : configured
         const requirement = this.snapshot.checks.requirement
         const runs = Boolean(target) && (target.kind === 'local' || requirement === 'required')
-        check = runs ? await this.checkCandidate({ target, revision, fingerprint: candidate.fingerprint, baseCommit: candidate.baseCommit, baseline: candidate.baseline, workspacePath: candidate.path }) : null
+        check = runs ? await this.checkCandidate({ target, revision, fingerprint: candidate.fingerprint, baseCommit: candidate.baseCommit, baseline: candidate.baseline, workspacePath: candidate.path, record }) : null
+        if (check && tier) this.describeModules(check, tier)
         const gateRun = { ...this.run, workspace: { ...this.run.workspace, baseCommit: candidate.baseCommit } }
         const gating = check ? gatingResult(check, gateRun) : 'unavailable'
         // The whole record: a refused check never joins checkResults (closure reads those), so its commands stay readable from here (check-log.mjs).
@@ -242,13 +328,13 @@ export class EngineFinalize {
       const driven = check ? [{ ...check, ...(configured?.tiers ? { tier: 'full' } : isModulesTarget(configured) ? { tier: 'modules' } : {}), reconciledFrom: approved.revision, step: null }] : []
       const result = carried ? [{ ...carried, revision, reconciledFrom: approved.revision, carriedFrom: approved.revision, carriedBecause: 'inert-drift-only', carriedAt: this.clock.iso(), step: null }] : driven
       this.run.checkResults = [...this.run.checkResults.filter((c) => c.revision === approved.revision), ...result]
-      this.run.revisions.push({ fingerprint: revision, byStep: this.run.revisions.find((r) => r.fingerprint === approved.revision)?.byStep ?? null, at: this.clock.iso(),
-        rule: candidate.fingerprint.rule, reconciledFrom: approved.revision, baseCommit: candidate.baseCommit, ...this.revisionModules(candidate.fingerprint) })
+      this.run.revisions.push(record)
       Object.assign(entry, { state: 'accepted', endedAt: this.clock.iso() })
       this.run.status = 'running'
       this.run.blockedReason = null
       this.run.endedAt = null
       delete this.run.autoReconcile
+      endContinuation(this.run)
       await this.persist({ type: 'reconciled', n, from: approved.revision, revision, merged: entry.merged, appended: entry.appended, ...(carried ? { noDrive: true } : {}) })
     } catch (error) {
       // Before acceptance nothing of the run changed: the attempt is the record.

@@ -35,7 +35,7 @@ async function project () {
 }
 
 /** A committed candidate on a devpanel/ branch, with its run record on disk. */
-async function committedCandidate ({ projectPath, issueId = '2026-09-12-int-issue', edit = 'two' } = {}) {
+async function committedCandidate ({ projectPath, issueId = '2026-09-12-int-issue', edit = 'two', files = {}, workspace = {} } = {}) {
   projectPath ??= await project()
   const issuePath = path.join(await temp('int-issue-'), issueId)
   const runId = '2026-09-12T00-00-00-000Z-abcdef12'
@@ -44,12 +44,13 @@ async function committedCandidate ({ projectPath, issueId = '2026-09-12-int-issu
   const ws = await gitWorktreeProvider.create({ projectPath, runId, root: path.join(issuePath, 'runs'), policy: { base: 'head' } })
   const baseline = await baselineOf(ws.path)
   await fs.writeFile(path.join(ws.path, 'a.txt'), edit + NL)
+  for (const [rel, text] of Object.entries(files)) { await fs.mkdir(path.dirname(path.join(ws.path, rel)), { recursive: true }); await fs.writeFile(path.join(ws.path, rel), text) }
   const fp = await fingerprint(ws.path, { baseCommit: ws.baseCommit, baseline })
   const receipt = await worktreeDiffDelivery.deliver({ action: 'commit', revision: fp.fingerprint, fingerprint: fp, baseCommit: ws.baseCommit, baseline, workspacePath: ws.path, runDir, label: 'test candidate' })
   const record = {
     runId, issue: { project: 'p', id: issueId }, playbook: { id: 'x', version: 1 }, status: 'completed', outcome: 'resolved', participants: {}, steps: [],
     revisions: [{ fingerprint: fp.fingerprint }], approvals: [], checkResults: [], outstandingFindings: [],
-    workspace: { ...ws, state: 'active' },
+    workspace: { ...ws, ...workspace, state: 'active' },
     delivery: { action: 'commit', revision: fp.fingerprint, completedAt: 't', artifactRef: receipt.artifactRef, reconstruction: receipt.reconstruction, repository: receipt.repository, branch: receipt.branch, commit: receipt.commit },
     closure: { revision: fp.fingerprint }
   }
@@ -71,6 +72,23 @@ export default async function (t) {
     t.eq('the repository is recorded', c.receipt.repository, await fs.realpath(path.join(c.projectPath, '.git')))
     t.eq('main is untouched', (await run('git', ['-C', c.projectPath, 'rev-parse', 'main'])).stdout.trim(), c.ws.baseCommit)
     t.ok('the run offers integrate', supportedActions(c.record).includes('integrate'))
+  }
+
+  t.section('1b. a commit older code made with a seat-written stored selftest result in it is never integrated')
+  {
+    const cfgOf = (c) => sandbox(async (dir) => {
+      await fs.mkdir(path.join(dir, 'projects'), { recursive: true })
+      await fs.writeFile(path.join(dir, 'projects', 'p.yaml'), `id: p${NL}sourceRepository: ${c.projectPath}${NL}integrationBranch: integration${NL}`)
+    })
+    const merge = async (c) => integrateRun({ issuePath: c.issuePath, runId: c.runId, project: 'p', projectPath: c.projectPath, configRoot: await cfgOf(c), expectedRevision: c.fp.fingerprint, targetBranch: 'integration', expectedTargetHead: c.ws.baseCommit })
+    const forged = await committedCandidate({ files: { '@c/b/testresults.json': '{}' }, workspace: { resultCollections: ['@c'] } })
+    await run('git', ['-C', forged.projectPath, 'branch', 'integration', 'main'])
+    const refused = await merge(forged)
+    t.ok('refused, naming the file', /stored selftest result \(@c\/b\/testresults\.json\)/.test(refused.error ?? ''), refused.error)
+    t.eq('the branch did not move', (await run('git', ['-C', forged.projectPath, 'rev-parse', 'integration'])).stdout.trim(), forged.ws.baseCommit)
+    const plain = await committedCandidate({ files: { '@c/b/x.mjs': '1' }, workspace: { resultCollections: ['@c'] } })
+    await run('git', ['-C', plain.projectPath, 'branch', 'integration', 'main'])
+    t.eq('the same change without it is', (await merge(plain)).error, null)
   }
 
   t.section('2. integrate into a branch that is not checked out merges in a temporary worktree')

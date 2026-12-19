@@ -6,16 +6,19 @@ import { uuid } from './basics.mjs'
 
 export class EngineCycleWaits {
   /** A drive's wait for a slot on its staging host begins or ends (drive-slots.mjs). */
-  async noteDriveWait ({ phase, id, host, reason, from, to, dir, cycleId = null, endSeq = null }) {
+  async noteDriveWait ({ phase, id, host, reason, from, to, dir, cycleId = null, endSeq = null, holders = null }) {
     const cycle = reason === 'full-verification'
     if (phase === 'start') {
       this.openDriveWaits.set(id, { from: Date.parse(from) })
       // A wait for the full verification is on the record and in the explanation while it lasts (cycle-gates.mjs).
       if (cycle) this.run.cycleWait = { kind: 'drive', cycleId, host, since: from }
-      await this.persist({ type: cycle ? 'cycle-wait' : 'checks-waiting', host, reason, dir, ...(cycle ? { kind: 'drive', cycleId } : {}) })
+      // Another run tests the same module content: which, and in what kind of drive, is on the page while it lasts (stored-results.mjs).
+      if (holders) this.run.contentWait = { since: from, holders }
+      await this.persist({ type: cycle ? 'cycle-wait' : 'checks-waiting', host, reason, dir, ...(holders ? { holders } : {}), ...(cycle ? { kind: 'drive', cycleId } : {}) })
       return
     }
     this.openDriveWaits.delete(id)
+    if (reason === 'module-content') delete this.run.contentWait
     ;(this.run.driveSlotWaits ??= []).push({ host, from, to, dir, ...(reason ? { reason } : {}), ...(cycleId ? { cycleId } : {}) })
     if (cycle) {
       this.run.cycleWait = null

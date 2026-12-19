@@ -1,7 +1,7 @@
 // Engine part: closure: delivery of a closed candidate (closeOn's steps, sharing its `c`): in place,
 // nothing to deliver, or through the delivery provider with its revalidation and record.
 import path from 'node:path'
-import { fingerprint, gitIdentity, workspaceProjection } from '../fingerprint.mjs'
+import { fingerprint, gitIdentity, candidateProjection } from '../fingerprint.mjs'
 import * as store from '../store.mjs'
 
 /** The `run.delivery` record of a provider delivery, before its verdict. */
@@ -84,7 +84,7 @@ export class EngineClosureDelivery {
     // Revalidate after the delivery action: integration may have changed the
     // candidate, and an approval for the pre-delivery content would not apply.
     const after = await fingerprint(ws.path, {
-    projection: workspaceProjection(ws),
+    projection: candidateProjection(ws),
       baseCommit: ws.baseCommit,
       baseline,
       clock: this.clock
@@ -115,6 +115,11 @@ export class EngineClosureDelivery {
     } else {
       conditions.deliveryCompleted = true
       record.completedAt = this.clock.iso()
+      // The tested modules' stored results, into the source that now holds them (stored-drive.mjs).
+      if (action === 'apply-to-source') {
+        const results = await this.writeStoredResults(current).catch((error) => ({ written: [], skipped: [], error: error.message }))
+        if (results) record.moduleResults = results
+      }
     }
     this.run.delivery = record
   }

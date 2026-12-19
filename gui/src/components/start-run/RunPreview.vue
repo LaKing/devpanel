@@ -1,11 +1,12 @@
 <script setup>
-import { inject } from 'vue'
+import { computed, inject } from 'vue'
 
 import EnginePhases from './EnginePhases.vue'
 import RetainedWork from './RetainedWork.vue'
 import StartPrerequisites from './StartPrerequisites.vue'
 
 const { previewing, previewMatches, engineOnly, previewData } = inject('startRun')
+const scope = computed(() => previewData.value?.modulesCoverage?.scope ?? null)
 const SCHEDULE_LABELS = { 'when-recorded': 'checked when recorded', 'beside-reviews': 'checked beside the reviews', 'before-reviews': 'checked before the reviews go on', 'after-approval': 'checked after approval', 'smoke-beside-reviews-full-after-approval': 'smoke tier beside the reviews on each revision, the full drive after approval', 'smoke-before-reviews-full-after-approval': 'smoke tier before the reviews on each revision, the full drive after approval' }
 const scheduleLabel = (d) => SCHEDULE_LABELS[d] ?? d
 </script>
@@ -54,6 +55,18 @@ const scheduleLabel = (d) => SCHEDULE_LABELS[d] ?? d
           {{ ph.phase }}: by default {{ scheduleLabel(ph.default) }}<template v-for="ex in ph.exceptions" :key="ex.id">. {{ ex.sentence }}</template>
         </p>
       </template>
+    </div>
+
+    <!-- The modules under check as the drive itself names them (server/runtime/modules-tier.mjs moduleScope); sent back with the start. -->
+    <div v-if="scope" class="mt-1" data-test="modules-scope">
+      <h3 class="section">Modules under check</h3>
+      <p v-for="m in scope.modules" :key="m.module" class="dim"><code>{{ m.module }}</code> {{ m.reasons.join('; ') }}</p>
+      <p v-for="d in scope.core" :key="'core-' + d" class="dim"><code>{{ d }}</code> core directory</p>
+      <p v-if="!scope.modules.length && !scope.core.length" class="dim">none named yet: each revision names its own</p>
+      <p v-if="scope.extra" class="dim" data-test="modules-scope-extra">and the other {{ scope.extra.count }} modules of the tree, because {{ scope.extra.reason }}; they block only what the revision is shown to have broken</p>
+      <p v-if="scope.dependents?.state === 'not-read'" class="dim">direct dependents: not read yet ({{ scope.dependents.reason }})</p>
+      <p v-if="scope.subscribersElsewhere.state !== 'read'" class="dim">hook subscribers: not read yet<template v-if="scope.subscribersElsewhere.reason"> ({{ scope.subscribersElsewhere.reason }})</template></p>
+      <p class="dim">stored results: {{ scope.options.storedResults === 'results' ? 'supported' : scope.options.storedResults }}<template v-if="scope.options.reason"> ({{ scope.options.reason }})</template></p>
     </div>
 
     <RetainedWork />

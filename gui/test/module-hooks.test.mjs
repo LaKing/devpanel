@@ -91,6 +91,14 @@ export default async function (t) {
       t.ok(`refused: ${label}`, (() => { try { parseReading(text); return false } catch { return true } })())
     }
 
+    {
+      const said = (more) => parseReading(JSON.stringify({ declarations: [], subscribers: [], ...more }))
+      t.eq('dependencies and contents, when the reader prints them', ((r) => [r.dependencies, r.contents])(said({ dependencies: [{ module: '@c/b/', dependsOn: '@c/a' }], contents: [{ module: '@c/b', identity: 'i' }] })), [{ state: 'read', list: [{ module: '@c/b', dependsOn: '@c/a' }] }, { state: 'read', list: [{ module: '@c/b', identity: 'i' }] }])
+      t.eq('absent: said so, the hooks stay usable', ((r) => [r.dependencies.state, r.contents.state, r.declarations])(said({})), ['absent', 'absent', []])
+      const broken = said({ dependencies: [{ module: '@c/b' }], contents: [{ module: '@c/b', identity: 'i' }, { module: '@c/b', identity: 'j' }] })
+      t.eq('malformed: invalid with its reason, the hooks stay usable', [broken.dependencies.state, broken.contents.state, /names @c\/b twice/.test(broken.contents.reason)], ['invalid', 'invalid', true])
+    }
+
     t.section('which hooks changed signature: a declaration, or a handler\'s parameters')
     {
       const base = reading([{ module: '@c/a', hook: 'h', signature: '(a)' }, { module: '@c/a', hook: 'k', signature: '(x)' }], [{ module: '@c/s', hook: 'h', parameters: '(a)' }, { module: '@c/t', hook: 'k', parameters: '(x)' }])
@@ -231,6 +239,8 @@ export default async function (t) {
       const { engine } = await scenario({ dir, reader: readerScript, beforeDrive: (e) => { e.run.modulePool.hookReader = null } })
       const first = engine.run.revisions[0]
       t.eq('undeclared, an empty viaHooks', [first.hooks?.state, first.affectedModules?.viaHooks], ['undeclared', []])
+      t.eq('reader off: other projects not read, never "none"', engine.run.checkResults.at(-1).modules.scope.subscribersElsewhere, { state: 'not-read', modules: [], reason: 'no reader is declared' })
+      t.ok('the auditor is told the same', affectedModulesNotice(first).includes('were not read: no reader is declared'), affectedModulesNotice(first))
       t.eq('the run completes', engine.run.status, 'completed', engine.run.blockedReason)
       await releaseModules({ pool: engine.run.moduleLocks.pool, held: engine.run.moduleLocks.held })
       await releaseWorkspace(engine).catch(() => {})

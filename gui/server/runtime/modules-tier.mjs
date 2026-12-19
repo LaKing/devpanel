@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
 import fs from 'node:fs/promises'
-import { isSelftestReport, readReport, selftestReport, selftestStates } from './baseline-failures.mjs'
+import { isSelftestReport, readReport, selftestEntries, selftestReport, selftestStates } from './baseline-failures.mjs'
 import { shellQuote } from './ssh.mjs'
 import { withInstance } from './instance-drive.mjs'
 
@@ -83,6 +83,36 @@ export function affectedModules ({ triage = [], entries = [], collections, check
   }
 }
 
+/** Why a module is tested, in words, when nothing said which modules depend on the affected ones. */
+export const WIDE_REASON = 'the framework did not say which modules depend on the affected ones'
+
+/**
+ * A revision's modules under check beyond the affected ones, for a project whose framework stores results
+ * (stored-results.mjs): the direct dependents the pool's reader names (`dependencies`, module-hooks.mjs), or,
+ * when it names none, every other module of the tree as `extra`, which runs in a drive of its own and blocks
+ * only what the revision is shown to have broken (engine/stored-drive.mjs). The edges are looked up, never
+ * derived. `checksums` holds the tree's modules.
+ */
+export function widenAffected (affected, { dependencies = null, checksums = {} }) {
+  const affectedOnes = new Set(affected.modules)
+  if (dependencies?.state === 'read') {
+    const of = new Map()
+    for (const { module, dependsOn } of dependencies.list) {
+      if (!affectedOnes.has(dependsOn) || affectedOnes.has(module) || !(module in checksums)) continue
+      of.set(module, [...new Set([...(of.get(module) ?? []), dependsOn])].sort())
+    }
+    affected.dependents = { state: 'read', modules: [...of].sort(([a], [b]) => a < b ? -1 : 1).map(([module, on]) => ({ module, of: on })) }
+    affected.extra = null
+    return affected
+  }
+  const reason = dependencies?.reason ?? 'no reader is declared'
+  affected.dependents = { state: 'not-read', reason, modules: [] }
+  const main = new Set(driveFilters({}, affected).map((f) => f.module).filter(Boolean))
+  const rest = affected.modules.length ? Object.keys(checksums).filter((m) => !main.has(m)).sort() : []
+  affected.extra = rest.length ? { reason: `${WIDE_REASON} (${reason})`, modules: rest } : null
+  return affected
+}
+
 /** The revision's changed .mjs/.vue files that still exist: what the lint command gets. */
 export const lintFiles = (entries) => (entries ?? []).filter((e) => ['added', 'modified'].includes(e.status) && /\.(mjs|vue)$/.test(e.path)).map((e) => e.path).sort()
 
@@ -98,22 +128,97 @@ const unusual = (filter) => filter.startsWith('-') || /[\u0000-\u001f\u007f-\u00
  */
 export const exitedOnItsOwn = (c) => !c.timedOut && !c.signal && !c.unavailable && Number.isInteger(c.exitCode) && c.exitCode >= 1 && c.exitCode < 124
 
+/** Where a test command's stored-results file goes: filled by the runner, which alone knows the path (stored-results.mjs). */
+export const RESULTS_SLOT = '{{results}}'
+
+// What a whole suite is given when the project declares none (examples/host-config fullSuite.test).
+const WHOLE_TREE_SECONDS = 3600
+
+/** The limit of a test command over the rest of the tree: the declared whole suite's, else the usual formula, capped. */
+export const extraLimit = (modules) => (formula) => modules.instance?.fullSuite?.test?.timeoutSeconds ?? Math.min(formula, WHOLE_TREE_SECONDS)
+
 /** Whether a test or browser template takes every filter in one command (`{{filters}}`) instead of one per command. */
 export const takesAllFilters = (command) => typeof command?.run === 'string' && command.run.includes('{{filters}}')
 
 /**
  * The selftest filters a drive runs for what a revision affects, in order: each
- * affected module (with the hook subscribers in this tree, affectedModules.viaHooks,
- * once each), then each core directory (the root gets `rootFilter`, default '.').
+ * affected module (with the hook subscribers in this tree, affectedModules.viaHooks, and
+ * the direct dependents, affectedModules.dependents, once each), then each core directory (the root gets `rootFilter`, default '.').
  * Empty means the drive runs no test command. modules-coverage.mjs reads coverage
  * before a start through the same function, so the two cannot disagree.
  */
 export function driveFilters (m, affected) {
-  const modules = [...new Set([...(affected?.modules ?? []), ...(affected?.viaHooks ?? []).filter((v) => v.inTree).map((v) => v.module)])].sort()
+  const modules = new Set([...(affected?.modules ?? []), ...(affected?.viaHooks ?? []).filter((v) => v.inTree).map((v) => v.module)])
+  // A module here only because it depends on an affected one has its selftests run, not its browser scenarios.
+  const dependents = new Set((affected?.dependents?.modules ?? []).map((d) => d.module).filter((d) => !modules.has(d)))
   return [
-    ...modules.map((module) => ({ module, filter: module })),
+    ...[...modules, ...dependents].sort().map((module) => ({ module, filter: module, ...(dependents.has(module) ? { testOnly: true } : {}) })),
     ...(affected?.core?.dirs ?? []).map((dir) => ({ core: dir, filter: dir === '.' ? (m.rootFilter ?? '.') : dir }))
   ]
+}
+
+/**
+ * The modules under check as people are shown them, before a start and on every drive: each module with its
+ * reasons, the core directories, the extra modules with theirs, the subscribers in other projects, where it runs
+ * and with which options. `id` names all of it, so two readings are compared by it (scopeDifference).
+ */
+export function moduleScope ({ target, affected, hooks = null, revision = null, stored = null }) {
+  const reasons = new Map()
+  const add = (module, reason) => reasons.set(module, [...(reasons.get(module) ?? []), reason])
+  for (const m of affected?.triage ?? []) add(m, 'listed by the triage')
+  for (const m of affected?.fromPaths ?? []) add(m, 'changed by the revision')
+  for (const d of affected?.dependents?.modules ?? []) add(d.module, `direct dependent of ${d.of.join(', ')}`)
+  for (const v of (affected?.viaHooks ?? []).filter((x) => x.inTree)) add(v.module, `subscriber of hook ${v.hooks.join(', ')}`)
+  const m = target.modules
+  const read = hooks?.state ?? 'not-read'
+  const scope = {
+    revision,
+    deployment: [target.ssh?.hostRef ?? target.kind ?? null, m.instance?.root ?? target.projectRoot ?? null].filter(Boolean).join(' '),
+    options: { test: m.test.run, ...(m.browser ? { browser: m.browser.run } : {}), ...(affected?.core?.dirs?.includes('.') ? { rootFilter: m.rootFilter ?? '.' } : {}), storedResults: stored?.supported ? stored.mode ?? 'results' : 'not supported', ...(stored?.reason ? { reason: stored.reason } : {}) },
+    modules: driveFilters(m, affected).filter((f) => f.module).map((f) => ({ module: f.module, reasons: reasons.get(f.module) ?? ['affected'] })),
+    core: affected?.core?.dirs ?? [],
+    dependents: affected?.dependents ? { state: affected.dependents.state, ...(affected.dependents.reason ? { reason: affected.dependents.reason } : {}) } : null,
+    extra: affected?.extra ? { reason: affected.extra.reason, modules: affected.extra.modules } : null,
+    // "none" is said only after a successful reading: an undeclared reader knows nothing of the other projects.
+    subscribersElsewhere: { state: read === 'read' ? 'read' : read === 'unavailable' ? 'unavailable' : 'not-read', modules: (affected?.viaHooks ?? []).filter((v) => !v.inTree).map(({ module, project, hooks: on }) => ({ module, project, hooks: on })),
+      ...(read === 'undeclared' ? { reason: 'no reader is declared' } : hooks?.reason || hooks?.error ? { reason: hooks.reason ?? hooks.error } : {}) }
+  }
+  return { id: sha256(JSON.stringify(scope)), ...scope, extra: scope.extra ? { reason: scope.extra.reason, count: scope.extra.modules.length, modules: scope.extra.modules } : null }
+}
+
+/** A scope for a reader with little room: the extra modules counted, not listed. */
+export const briefScope = (scope) => scope?.extra ? { ...scope, extra: { reason: scope.extra.reason, count: scope.extra.count } } : scope
+
+/** A scope as a start request sends it back (the one its preview showed), checked and cut to what a record keeps; null for anything else. */
+export function shownScope (value) {
+  const text = (v, max = 400) => typeof v === 'string' ? v.slice(0, max) : null
+  const list = (v, map) => Array.isArray(v) ? v.slice(0, 1000).map(map) : []
+  if (!value || typeof value !== 'object' || !/^sha256:[0-9a-f]{64}$/.test(value.id ?? '') || !Array.isArray(value.modules)) return null
+  return { id: value.id, revision: text(value.revision), deployment: text(value.deployment), options: Object.fromEntries(Object.entries(value.options ?? {}).slice(0, 10).map(([k, v]) => [k.slice(0, 40), text(v)])),
+    modules: list(value.modules, (m) => ({ module: text(m?.module), reasons: list(m?.reasons, (r) => text(r)) })).filter((m) => m.module), core: list(value.core, (d) => text(d)).filter(Boolean),
+    extra: value.extra && Number.isInteger(value.extra.count) ? { reason: text(value.extra.reason), count: value.extra.count, ...(Array.isArray(value.extra.modules) ? { modules: list(value.extra.modules, (m) => text(m)).filter(Boolean) } : {}) } : null,
+    ...(value.subscribersElsewhere && typeof value.subscribersElsewhere === 'object' ? { subscribersElsewhere: { state: text(value.subscribersElsewhere.state, 40), modules: list(value.subscribersElsewhere.modules, (m) => ({ module: text(m?.module), project: text(m?.project) })).filter((m) => m.module) } } : {}) }
+}
+
+/** What changed between the scope somebody was shown and the one a drive uses, or null when nothing did. */
+export function scopeDifference (before, after) {
+  if (!before || !after || before.id === after.id) return null
+  const names = (s) => new Set((s.modules ?? []).map((m) => m.module).concat((s.core ?? []).map((d) => `core ${d}`)))
+  const [a, b] = [names(before), names(after)]
+  const changed = (key) => JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null) ? { [key]: { before: before[key] ?? null, after: after[key] ?? null } } : {}
+  const between = (x, y) => ({ added: y.filter((m) => !x.includes(m)), removed: x.filter((m) => !y.includes(m)) })
+  const extra = (s) => s.extra?.count ?? 0
+  // By name where both sides list them: as many other modules may be different ones.
+  const others = (s) => s.extra ? s.extra.modules ?? null : []
+  const named = others(before) && others(after) ? between(others(before), others(after)) : null
+  const otherModules = extra(before) !== extra(after) || named?.added.length || named?.removed.length
+  const [was, is] = [before.subscribersElsewhere, after.subscribersElsewhere]
+  const elsewhere = (s) => (s?.modules ?? []).map((m) => `${m.module} (${m.project})`)
+  const subscribers = was && is ? { ...between(elsewhere(was), elsewhere(is)), ...(was.state !== is.state ? { state: { before: was.state, after: is.state } } : {}) } : null
+  const difference = { added: [...b].filter((x) => !a.has(x)), removed: [...a].filter((x) => !b.has(x)), ...changed('revision'), ...changed('deployment'), ...changed('options'),
+    ...(otherModules ? { extra: { before: extra(before), after: extra(after), ...(named ?? {}) } } : {}),
+    ...(subscribers && (subscribers.added.length || subscribers.removed.length || subscribers.state) ? { subscribers } : {}) }
+  return Object.keys(difference).length === 2 && !difference.added.length && !difference.removed.length ? null : difference
 }
 
 /**
@@ -136,7 +241,7 @@ export function driveFilters (m, affected) {
  * the caller's instance for this tree: its commands name that instance, and the
  * check runner creates it on the first drive in place of load and restart.
  */
-export function modulesDrive (target, { affected, files = [], failedFirst = [], instanceName = null, selection = null }) {
+export function modulesDrive (target, { affected, files = [], failedFirst = [], instanceName = null, selection = null, stored = null, testOnly = false, limitSeconds = null }) {
   const m = target.modules
   const fill = (command, placeholder, values) => ({ ...command, run: command.run.replace(`{{${placeholder}}}`, () => values.map(shellQuote).join(' ')) })
   const commands = []
@@ -152,7 +257,8 @@ export function modulesDrive (target, { affected, files = [], failedFirst = [], 
       const id = `${template.id}-1`
       // One command for N filters: its bound is the declared one plus the declared share of each filter.
       const { timeoutSecondsPerFilter: each, ...one } = template
-      const bound = each ? { timeoutSeconds: (one.timeoutSeconds ?? 900) + each * list.length } : {}
+      const formula = (one.timeoutSeconds ?? 900) + (each ?? 0) * list.length
+      const bound = limitSeconds && slot === 'test' ? { timeoutSeconds: limitSeconds(formula) } : each ? { timeoutSeconds: formula } : {}
       commands.push({ ...fill({ ...one, id }, 'filters', list.map((f) => f.filter)), ...bound, ownFailureContinues: true })
       tests.push({ id, slot, filters: list.map((f) => f.filter), modules: list.filter((f) => f.module).map((f) => f.module), core: list.filter((f) => f.core).map((f) => f.core) })
       return
@@ -172,12 +278,13 @@ export function modulesDrive (target, { affected, files = [], failedFirst = [], 
       tests.push({ id, slot, names })
     }
   } else {
-    expand('test', m.test, filters)
-    if (m.browser) expand('browser', m.browser, filters.filter((f) => f.module))
+    // The option goes where the framework's script reads it, right before the modules; the runner names the file (stored-results.mjs).
+    expand('test', stored?.mode === 'results' ? { ...m.test, run: m.test.run.replace('{{filters}}', `--results=${RESULTS_SLOT} {{filters}}`) } : m.test, filters)
+    if (m.browser && !testOnly) expand('browser', m.browser, filters.filter((f) => f.module && !f.testOnly))
   }
   const ran = filters.filter((f) => first.has(f.filter)).map((f) => f.filter)
-  const { tiers, compareBaseline, baselineCache, ...rest } = target
-  const driven = { ...rest, tier: selection ? 'targeted' : 'modules', commands, ...(m.finallyCommands ? { finallyCommands: m.finallyCommands } : {}) }
+  const { tiers, compareBaseline, baselineCache, stored: _stored, stageInstance: _instance, ...rest } = target
+  const driven = { ...rest, tier: selection ? 'targeted' : 'modules', commands, ...(m.finallyCommands ? { finallyCommands: m.finallyCommands } : {}), ...(stored ? { stored } : {}) }
   return {
     target: m.instance ? withInstance(driven, m, instanceName) : driven,
     plan: {
@@ -207,6 +314,9 @@ export function affectedModulesNotice (revision) {
   const lines = [`Modules tier, revision ${revision.fingerprint}: changed modules (checksum differs from the base) ${list(revision.modules?.changed)}; affected modules tested (the triage list ∪ the modules of the changed paths) ${list(a.modules)}; core directories ${list(a.core?.dirs)}.`]
   if (a.unlisted?.length) lines.push(`Changed modules the triage did not list: ${list(a.unlisted)} (recorded as affectedModules.unlisted; this refuses nothing — judge whether the change belongs there).`)
   if (revision.hooks?.state === 'read' && revision.hooks.changed?.length) lines.push(`Hook signatures this revision changes: ${list(revision.hooks.changed)}; every subscriber in the module pool is affected and locked (affectedModules.viaHooks): ${(a.viaHooks ?? []).map((v) => `${JSON.stringify(v.module)} (${v.project}; ${v.hooks.join(', ')}; ${v.inTree ? 'tested in this drive' : 'tested in a subscriber drive of its project'})`).join(', ') || 'none'}.`)
+  if (a.dependents?.modules?.length) lines.push(`Direct dependents of the affected modules, as the framework names them, tested too: ${a.dependents.modules.map((d) => `${JSON.stringify(d.module)} (of ${d.of.join(', ')})`).join(', ')}.`)
+  if (a.extra) lines.push(`Direct dependents were not read (${a.dependents.reason}), so the other ${a.extra.modules.length} modules of the tree run in a drive of their own after the main one; a failure there blocks only when this revision is shown to have caused it.`)
+  if (revision.hooks?.state === 'undeclared') lines.push('Hook subscribers, those in other projects of the pool included, were not read: no reader is declared. This does not mean there are none.')
   if (revision.hooks?.state === 'unavailable') lines.push(`The pool's hook reader could not read this revision (${revision.hooks.error}): which subscribers a hook change affects is unknown, so the modules check is unavailable.`)
   if (revision.moduleLocks?.yielded?.length) lines.push(`While waiting for module locks this run gave up its locks on ${list(revision.moduleLocks.yielded)} to break a wait cycle and took them again; another run may have changed them meanwhile.`)
   if (a.notInTree?.length) lines.push(`Listed by the triage but not in this revision's tree: ${list(a.notInTree)} (their filters still ran).`)
@@ -298,7 +408,10 @@ export function approvedModulesShapeErrors (resolved) {
 /** A report's failed tests, each with the module the tester states beside it, if any. */
 function failedOf (command, report) {
   const { state, modules } = selftestStates(report)
-  return [...state].filter(([, s]) => s === 'FAIL').map(([test]) => ({ command, test, ...(modules.has(test) ? { module: modules.get(test) } : {}) }))
+  // A name the report states more than one module for belongs to all of them (stored-results.mjs statedModules).
+  const all = new Map()
+  for (const e of selftestEntries(report)) if (e.module) all.set(e.test, new Set([...(all.get(e.test) ?? []), e.module]))
+  return [...state].filter(([, s]) => s === 'FAIL').map(([test]) => ({ command, test, ...(modules.has(test) ? { module: modules.get(test) } : {}), ...(all.get(test)?.size > 1 ? { modules: [...all.get(test)].sort() } : {}) }))
 }
 
 /**
@@ -311,6 +424,7 @@ export async function modulesSelftestFailures ({ runDir, target, check }) {
   const unreadable = []
   const declared = [...(target.commands ?? []), ...(target.finallyCommands ?? [])].filter((c) => isSelftestReport(c.report))
   let read = 0
+  let ran = 0   // tests a readable report shows run in this drive: neither skipped nor reused
   for (const { id } of declared) {
     const got = await readReport(runDir, check, id)
     if (got.notRun) continue
@@ -327,7 +441,20 @@ export async function modulesSelftestFailures ({ runDir, target, check }) {
     }
     if (!got.report) { unreadable.push({ command: id, error: got.error }); continue }
     read++
+    ran += selftestEntries(got.report).filter((e) => !e.suite && ['PASS', 'FAIL'].includes(e.state)).length
     failures.push(...failedOf(id, got.report))
+  }
+  // What the stored-results answer itself says failed counts, whatever the exit and the report say (stored-results.mjs).
+  const stored = check?.stored
+  for (const f of stored?.failed ?? []) {
+    if (!failures.some((x) => (x.modules ?? [x.module]).includes(f.module) || (f.test && x.test === f.test))) failures.push({ command: `${target.modules.test.id}-1`, test: f.test ?? `${f.module} (stored results)`, module: f.module, fromAnswer: true })
+  }
+  // Every module reused is proven work only beside tests that ran in this drive: the framework runs its tree-wide ones each time.
+  // A report without a test that ran proves nothing either, whatever modules the answer lists.
+  if (check?.result === 'passed' && !failures.length && !unreadable.length && stored?.tested && stored.mode !== 'named') {
+    const allReused = stored.answer.state === 'valid' && stored.modules > 0 && stored.reused.length === stored.modules && !stored.tests.fresh
+    if (allReused) unreadable.push({ command: `${target.modules.test.id}-1`, error: 'every module was reused and no test ran', testedNothing: true, allReused: true })
+    else if (read && !ran) unreadable.push({ command: `${target.modules.test.id}-1`, error: 'the selftest report shows no test that ran', testedNothing: true, noTestRan: true })
   }
   // A passing drive must have shown a report: one that ran none, or only failed or skipped
   // collectors, proved no test (the declaration requires a collector, modulesErrors).

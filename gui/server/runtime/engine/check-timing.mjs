@@ -1,10 +1,10 @@
 // Engine part: when a revision's checks start and settle beside its reviews, and which drive a revision gets.
 import { reproducedSelftests } from '../selftest-retry.mjs'
-import { fingerprint, workspaceProjection } from '../fingerprint.mjs'
+import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import * as store from '../store.mjs'
 import { tierTarget } from '../baseline-cache.mjs'
 import { selectTargeted, targetedConfig, hasNamedChecks, browserVerdicts, namedCheckEvidence, namedFailuresOf } from '../targeted-tier.mjs'
-import { failedFilters, isModulesTarget, lintFiles, modulesDrive } from '../modules-tier.mjs'
+import { driveFilters, failedFilters, isModulesTarget, lintFiles, moduleChecksums, modulesDrive, moduleScope, revisionFiles, scopeDifference, widenAffected } from '../modules-tier.mjs'
 import { failureIdentities, gatingResult, inconclusiveBase } from '../baseline-failures.mjs'
 import { instanceName } from '../instance-drive.mjs'
 import { levelOf, modulesApproved, checksConcurrent, deferredIn, tiered } from './check-schedule.mjs'
@@ -37,10 +37,12 @@ export class EngineCheckTiming {
     if (!force && this.run.checkResults.some((c) => c.revision === current && (c.tier ?? null) === level)) return
     const step = [...this.run.steps].reverse().find((s) => s.revision === current)
     if (level === 'modules' && !configured.modules) return await this.recordUndeclaredModules({ configured, current, step })
-    const fp = await fingerprint(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit, baseline: this.baseline ?? new Map(), clock: this.clock, projection: workspaceProjection(this.run.workspace) })
+    const fp = await fingerprint(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit, baseline: this.baseline ?? new Map(), clock: this.clock, projection: candidateProjection(this.run.workspace) })
     if (fp.fingerprint !== current) return   // the workspace moved on; nothing to check yet
     // The modules tier is expanded for this revision: lint files and affected modules come from its own entries.
-    const drive = isModulesTarget(configured) ? this.modulesDriveFor(configured, fp, level === 'targeted' ? selection : null) : null
+    const recorded = this.run.revisions.findLast((r) => r.fingerprint === fp.fingerprint)
+    const stored = isModulesTarget(configured) ? await this.storedFor(configured, { reading: recorded?.hooks?.file }) : null
+    const drive = stored ? this.modulesDriveFor(configured, fp, level === 'targeted' ? selection : null, null, level === 'targeted' && stored.supported ? this.namedDrive(stored, 'targeted', selection.tests) : stored) : null
     const target = drive ? drive.target : tierTarget(configured, level, selection?.tests)
     // Whether the revision was already approved when its check began: run
     // metrics count the failures that came after agreement.
@@ -72,7 +74,7 @@ export class EngineCheckTiming {
         }
       }
     } else if ((level === 'smoke' || level === 'modules') && selection?.declined) result.targetedDeclined = selection.declined
-    if (drive) result.modules = { affected: drive.affected, ...drive.plan, ...result.modules }
+    if (drive) this.describeModules(result, { configured, drive, record: recorded, stored, scoped: level === 'modules' })
     // Why this full drive ran from scratch; the attempts say so when a retry replaced the drive that knew.
     if (level === 'full' && !result.continuedFrom) {
       const replaced = result.attempts?.find((a) => a.continuedFrom)
@@ -116,12 +118,23 @@ export class EngineCheckTiming {
   }
 
   /**
-   * One modules-tier drive of a fingerprinted candidate: the revision's recorded
-   * affected modules (computed again for a candidate no revision records yet)
-   * and its changed .mjs/.vue files, in the tier's fixed order.
+   * What a modules drive tested, on its result. Of a whole one (`scoped`) also the list it used, beside the one the
+   * start was shown (or read itself): a difference is said, never run silently.
    */
-  modulesDriveFor (configured, fp, selection = null, scope = null) {
-    const recorded = this.run.revisions.findLast((r) => r.fingerprint === fp.fingerprint)
+  describeModules (result, { configured, drive, record, stored, scoped = true }) {
+    result.modules = { affected: drive.affected, ...drive.plan, ...result.modules }
+    if (!scoped) return
+    const scope = moduleScope({ target: configured, affected: drive.affected, hooks: record?.hooks ?? null, revision: result.revision, stored })
+    const difference = scopeDifference(this.run.modules?.preview?.shown ?? this.run.modules?.preview?.atStart ?? null, scope)
+    Object.assign(result.modules, { scope, ...(difference ? { sincePreview: { of: this.run.modules.preview.shown ? 'shown' : 'at-start', ...difference } } : {}) })
+  }
+
+  /**
+   * One modules-tier drive of a fingerprinted candidate: its record's affected
+   * modules (computed again for a candidate without a record) and its changed
+   * .mjs/.vue files, in the tier's fixed order.
+   */
+  modulesDriveFor (configured, fp, selection = null, scope = null, stored = null, recorded = this.run.revisions.findLast((r) => r.fingerprint === fp.fingerprint)) {
     // Recorded under the collections being driven, or read again: a refresh may declare modules
     // for an undeclared run, or other collections, and the revision then gets the new reading.
     const sameMapping = JSON.stringify(recorded?.modules?.collections ?? null) === JSON.stringify(configured.modules.collections)
@@ -133,9 +146,11 @@ export class EngineCheckTiming {
       if (recorded?.affectedModules && 'viaHooks' in recorded.affectedModules) affected.viaHooks = recorded.affectedModules.viaHooks
       if (recorded) Object.assign(recorded, computed)
     }
+    if (stored?.supported && !affected.dependents) widenAffected(affected, { dependencies: stored.dependencies ?? { reason: recorded ? 'the reader gave no dependencies' : 'the reader did not run on this candidate' }, checksums: moduleChecksums(revisionFiles(fp.entries), configured.modules.collections) })
+    const told = !stored?.supported ? null : stored.kind === 'modules' ? { ...stored, modules: driveFilters(configured.modules, affected).map((f) => f.module).filter(Boolean), extra: affected.extra ?? null } : stored
     // What failed in the run's previous modules drive runs first, so its answer comes early.
     const failedFirst = (this.run.checkHistory ?? []).filter((h) => h.tier === 'modules' && Array.isArray(h.modules?.failedFilters)).at(-1)?.modules.failedFilters ?? []
-    return { ...modulesDrive(configured, { affected, files: lintFiles(fp.entries), failedFirst, instanceName: instanceName(this.runId, scope), selection }), affected }
+    return { ...modulesDrive(configured, { affected, files: lintFiles(fp.entries), failedFirst, instanceName: instanceName(this.runId, scope), selection, stored: told }), affected }
   }
 
   /**

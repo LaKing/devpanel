@@ -6,7 +6,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import * as store from './store.mjs'
 import { acquireIssueLock } from '../issue-locks.mjs'
-import { fingerprint, LEGACY_FINGERPRINT_RULE } from './fingerprint.mjs'
+import { fingerprint, LEGACY_FINGERPRINT_RULE, resultCollectionsOf } from './fingerprint.mjs'
 import { reconstructInto, discardReconstruction, verifyReconstruction } from './launch.mjs'
 import { applyToSource, sourceTarget } from './source-delivery.mjs'
 /** A checkout's canonical Git common directory, or null when it cannot be read. */
@@ -270,7 +270,7 @@ export async function applyRunArtifact ({ issuePath, runId, projectPath, expecte
     if (!baseline || !run.workspace?.baseCommit) throw refuse('The recorded base and baseline are required; apply manually or rerun')
     temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-artifact-'))
     await reconstructInto({ dir: temporary, workspacePath: projectPath, baseCommit: run.workspace.baseCommit, patchFile: file })
-    const workspace = { ...run.workspace, path: temporary, source: await sourceTarget(projectPath) }
+    const workspace = { ...run.workspace, resultCollections: resultCollectionsOf(run), path: temporary, source: await sourceTarget(projectPath) }
     const candidate = await fingerprint(temporary, { baseline, baseCommit: workspace.baseCommit })
     if (candidate.fingerprint !== expectedRevision) throw refuse('The retained patch does not reproduce the approved revision')
     const reconstruction = await verifyReconstruction({ workspacePath: temporary, baseCommit: workspace.baseCommit, baseline, patchFile: file, expected: expectedRevision,

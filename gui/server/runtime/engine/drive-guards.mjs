@@ -21,7 +21,10 @@ export class EngineDriveGuards {
       if (d.status === 'running') Object.assign(d, { status: 'interrupted', result: 'unavailable', error: 'the panel stopped during this drive; its result was lost, and a remote directory or service may remain until its lifetime limit' })
     }
     this.run.status = 'running'
+    // A wait the last process recorded ended with it (cycle-waits.mjs).
+    delete this.run.contentWait
     await this.persist({ type: 'running' })
+    await this.dropStoredResults()
     // What the run owes (a pause, or an ended run's continuation: module-locks.mjs) is taken before anything
     // else, the refresh of checks included: a refresh stopped while it waits keeps its request.
     if (!await this.holdRevisionModules()) {

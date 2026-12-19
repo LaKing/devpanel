@@ -745,6 +745,105 @@ Declared, a reading that fails blocks the revision's modules check (`unavailable
 subscriber in another member is tested by that member's own modules tier on its staging
 host (a subscriber drive). Without a reader anywhere in the pool, hooks are not read.
 
+The reader runs on every candidate before its drive: each revision, the base once, the merge
+of an approved revision onto a moved source, and a revision re-expressed in a resumed run.
+
+Two more lists are optional. Each stands on its own: one that is missing or malformed is
+reported, and the hooks beside it stay usable.
+
+```json
+{ "dependencies": [{ "module": "app-modules/shop", "dependsOn": "@c/a" }],
+  "contents":     [{ "module": "@c/a", "identity": "…" }] }
+```
+
+`dependencies` names each module's direct dependencies, one entry per pair. `contents`
+gives, for each module of the tree, the identity a stored selftest result of these bytes
+would carry ("Stored selftest results" below). Both must come from the framework's own
+code: the panel looks modules up in them and derives neither.
+
+### Stored selftest results
+
+When the framework keeps each module's last passing selftests in
+`<collection>/<module>/testresults.json`, a modules drive reuses them. Nothing is
+configured for it: the test template stays as it is, for example
+
+```yaml
+test: { id: module-selftest, run: '@framework/tooling/stage-module-selftest.sh {{instance}} <starter> {{filters}}', report: selftest }
+```
+
+The panel reads the script the template names from the candidate. If the script's text
+holds `--results=`, the drive is called with `--results=<file>` before the modules.
+Otherwise the command is unchanged. The template must use `{{filters}}`, name a script of
+the candidate's own tree and declare no command `kind`. How a drive, a delivery and
+parallel runs use the records: execution-contract.md "Stored selftest results".
+
+**What the framework must provide.** The drive's option and its answer, and a reader
+(`modulePool.hookReader`) that prints all four lists above. Until a reader prints them:
+
+- *no `dependencies`*: direct dependents are not named. Every other module of the tree
+  runs in an extra drive, which can take as long as the whole suite, makes other runs of
+  the pool wait for the modules it tests, and blocks only what the revision is shown to
+  have broken. Its limit is `instance.fullSuite.test.timeoutSeconds`, or the usual
+  formula capped at 3600 s.
+- *no `contents`*: after an interrupted check, a record the panel did not write cannot be
+  tied to the tested content. The file stays, the panel does not use it, and the report
+  names it; a person's own selftest command could still take it.
+- *no reader at all*: subscribers in other projects are not read either. "Not read" does
+  not mean there are none.
+
+**Switching it on, in this order.**
+
+1. Deliver the framework's reader and run it by hand in the framework and in every
+   application. A declared reader that fails makes each modules check `unavailable`.
+2. Build the front end and restart the panel. Nothing of this section is live before the
+   restart, and older panel code refuses a reader that prints the two new lists. Runs
+   started before it end on the path they began on.
+3. Declare `modulePool.hookReader` in the framework's project file before new coding runs
+   start. A run keeps the pool it was started with.
+
+**What to check first after the restart.**
+
+1. The panel shows no stale-code banner.
+2. `git check-ignore <collection>/<module>/testresults.json` succeeds in the framework and
+   in every application. Where it does not, no result is written. Where a project tracks
+   such a file, its checks say "stored results are not used" and name the file.
+3. A start preview lists modules with reasons, says "stored results: supported" and shows
+   no "other modules of the tree".
+4. A small run's check reads "stored results used", not "without stored results". The
+   latter names the reason: usually a format the panel does not know.
+5. After its delivery the file exists and `git status` shows no new path.
+6. A second run on a neighbouring module shows the first one reused.
+
+**The formats** are the framework's (its `documentation/incremental-selftests.md`, "Stored
+results"); the panel reads their fields in `gui/server/runtime/stored-results/format.mjs`
+only. What it relies on:
+
+- the set and the answer are `{ schema: "module-testresults-set/v1", records, failed }`, with
+  objects keyed by `<collection>/<module>`: a record, or the reason of a failure;
+- a record carries `content`, the identity that the reader's `contents` gives for the same
+  bytes, and its `tests` with threads and times;
+- a reused module is in neither object: the selftest report has each of its tests as a skip
+  with `reused`;
+- each report entry names the `module` of its test.
+
+An answer that differs, such as one of an older framework, is refused: the drive runs again
+without stored results, and that script is not asked again until the panel restarts. It costs
+reuse and an extra drive, never a false pass.
+
+**Reuse inside a full verification.** A cycle queues its stages per host and drives
+different hosts at the same time, so two applications of one framework on two hosts are
+tested side by side and neither can wait for the other's results without giving that up.
+One after the other, the second would save at most its own suite, which is what running
+beside the first already saves in elapsed time, and the shared modules would no longer be
+tested in both applications. The order is therefore unchanged and a cycle reuses nothing.
+
+**What the selection would have missed.** With a hook reader, the panel keeps the content identity
+of each module that a cycle's whole suite tested and the modules that failed
+(`<pool>/cycles/<project>.json`). A module that fails in the next cycle with the same identity, and
+passed in this one, is a failure that testing by changed modules would not have caught. The cycle's
+entry names it (`storedResults.selection`: the module, its tests and the modules changed since), and
+the issue of a red stage says it.
+
 ### The targeted tier: named selftests on a repair revision
 
 For a project whose coding runs use the modules tier, configure the exact-name

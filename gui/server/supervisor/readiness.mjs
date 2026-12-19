@@ -1,7 +1,10 @@
 // Run supervisor part: what holds a project or its modules now: the checkout holder, module locks and their
 // reservations, modules coverage.
 import { modulesTarget } from '../infrastructure.mjs'
-import { isModulesTarget } from '../runtime/modules-tier.mjs'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { collectionMatcher, isModulesTarget } from '../runtime/modules-tier.mjs'
+import { storedMode, storedSupport } from '../runtime/stored-results.mjs'
 import { coverageInput, modulesCoverage as coverageReading } from '../runtime/modules-coverage.mjs'
 import { resolveProjectPath } from '../project-path.mjs'
 import { hostSettings } from '../config/host-settings.mjs'
@@ -121,6 +124,24 @@ export function readinessPart (sup) {
   }
 
   /**
+   * What the live checkout says of a drive's modules before any revision exists: whether its framework stores results,
+   * whether the pool declares a reader, and the tree's modules. Null when the checkout cannot be read.
+   */
+  async function scopeContext ({ project, projectPath, target }) {
+    if (!projectPath) return null
+    const support = await storedSupport({ root: projectPath, target, projectPath })
+    const stored = support.supported ? { ...support, ...storedMode(support) } : support
+    const pool = await modulePoolOf(project).catch(() => null)
+    const isCollection = collectionMatcher(target.modules.collections)
+    const tree = []
+    for (const c of support.supported ? (await fs.readdir(projectPath)).filter(isCollection) : []) {
+      const directory = path.join(projectPath, c)
+      for (const name of await fs.readdir(directory).catch(() => [])) if (await fs.stat(path.join(directory, name)).then((s) => s.isDirectory(), () => false)) tree.push(`${c}/${name}`)
+    }
+    return { stored, reader: Boolean(pool?.pool.hookReader), tree }
+  }
+
+  /**
    * `modulesCoverage` for preview and readiness (runtime/modules-coverage.mjs): what the modules
    * tier would test for the issue's newest recorded change set or expected paths, `unknown` when
    * there are none. Null for a target that is not a declared modules tier. Read-only, never throws.
@@ -130,7 +151,8 @@ export function readinessPart (sup) {
     try {
       const issue = issueId ? await sup.issues.getIssue(project, issueId, { settle: false }).catch(() => null) : null
       const input = await coverageInput({ issuePath: issuePath ?? issue?.path ?? null, target, projectPath })
-      return coverageReading({ target, triage: issue?.sizing?.affectedModules ?? [], input })
+      const context = await scopeContext({ project, projectPath, target }).catch(() => null)
+      return coverageReading({ target, triage: issue?.sizing?.affectedModules ?? [], input, context })
     } catch (error) {
       return { state: 'unavailable', detail: `What the modules tier would test could not be read: ${error.message}` }
     }

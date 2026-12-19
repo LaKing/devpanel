@@ -33,6 +33,7 @@ import { loadConfig } from './config/load.mjs'
 import { hostSettings } from './config/host-settings.mjs'
 import { sweepAtStart } from './runtime/stage-instances.mjs'
 import { sweepSyncs } from './runtime/sync-records.mjs'
+import { sweepTesting } from './runtime/stored-results.mjs'
 import { createAdvisor } from './decisions/advisor.mjs'
 import { createFailureAdvisor } from './decisions/failure-advisor.mjs'
 import { createConsult } from './consult/consult.mjs'
@@ -335,6 +336,11 @@ loadConfig({ root: process.env.DEVPANEL_CONFIG_ROOT ?? CONFIG_ROOT })
     for (const c of collected) console[c.passed ? 'log' : 'warn'](`[devpanel] stage instance collector on ${c.host}: ${c.passed ? '' : 'FAILED '}${c.output}`)
   })
   .catch((error) => console.warn(`[devpanel] stage instance sweep: ${error.message}`))
+// Module content the last process was testing when it ended counts as interrupted: no stored result of it stands
+// (runtime/stored-results/content.mjs). Awaited, so no run resumed below reads one first.
+for (const v of await sweepTesting().catch((error) => { console.warn(`[devpanel] stored results sweep: ${error.message}`); return [] })) {
+  console.log(`[devpanel] the test of ${v.module} was cut short by the last shutdown: its stored result ${v.file === 'removed' ? 'was removed' : v.file === 'none' ? 'did not exist' : `at ${v.path ?? 'the live source'} stays (${v.file}) and is not used`}`)
+}
 // A cycle the last process left unfinished is marked interrupted, and the runs its
 // freeze paused are resumed, before anything else can start.
 // A cycle's end is the top-level supervisor's news (verification-ended), created further down.

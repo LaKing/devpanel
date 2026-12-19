@@ -81,7 +81,7 @@ export class EngineTurnPrompt {
     if ((step.context ?? []).includes('revision.diff') && this.run.workspace?.path) {
       const revision = this.run.revisions.at(-1)?.fingerprint
       const audit = !coordinationOnly && step.output === 'reviewResult' && /^sha256:[0-9a-f]{64}$/.test(revision ?? '')
-      let diff = await candidateDiff(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit ?? null, gitDir: this.run.workspace.gitDir ?? null, fenceStubs: this.run.workspace.fenceStubs, ...(audit ? { maxBytes: Infinity } : {}) })
+      let diff = await candidateDiff(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit ?? null, gitDir: this.run.workspace.gitDir ?? null, fenceStubs: this.run.workspace.fenceStubs, resultCollections: this.run.workspace.resultCollections, ...(audit ? { maxBytes: Infinity } : {}) })
       if (audit) {
         const prior = this.activeSteps().findLast((s) => s.role === role && s.phase === phase.id && s.stepId === step.id &&
           s.reviewSession && s.reviewSession === p.session?.id && this.outputs[s.number]?.valid && this.outputs[s.number]?.output?.artifactRevision)

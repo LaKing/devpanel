@@ -6,6 +6,7 @@ import { writeAtomic } from './runtime/persistence.mjs'
 import * as store from './runtime/store.mjs'
 import { explainRun, mergeSummary } from './runtime/run-explanation.mjs'
 import { runResult } from './runtime/run-result.mjs'
+import { modulesWords } from './runtime/stored-results/words.mjs'
 import { ignoredSelftests, ignoredWords } from './runtime/selftest-history.mjs'
 
 /*
@@ -156,6 +157,9 @@ export function renderResult (run, outputs = {}, { approvedPatch = false } = {})
     for (const f of ignored) lines.push(`- ${ignoredWords(f)}`)
     lines.push('')
   }
+  // The last modules check: what was tested and why, what was reused, and what is not covered.
+  const modules = modulesWords((run.checkResults ?? []).filter((c) => c.tier === 'modules').at(-1), run.delivery)
+  if (modules) lines.push('## Modules check', '', ...modules, '')
   // Every path the fence-stub rule took out of the change set, across turns (docs/source-integrity.md).
   const stubTurns = run.integrity?.fenceStubs ?? []
   if (stubTurns.length) {

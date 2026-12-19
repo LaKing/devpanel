@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,6 +9,8 @@ import { previewRun } from '../server/runtime/preview.mjs'
 import { launchReadiness } from '../server/supervisor-readiness.mjs'
 import { summarisePreview } from '../server/supervisor-summary.mjs'
 import { engineFixture, cleanupFixtures } from './fakes/fixture.mjs'
+import { commitAll, installFramework, storedTier, writeModules } from './fakes/stored-framework.mjs'
+import { createSupervisor } from '../server/supervisor.mjs'
 
 export const name = 'modules coverage — what the modules tier would test, read before a start (preview and readiness)'
 
@@ -115,6 +119,68 @@ export default async function (t) {
     const triageOnly = await issueDir()
     const unknown = await read(triageOnly, ['@c/t'])
     t.eq('no evidence with a triage list: unknown, the triage filters beside it', [unknown.state, unknown.triageFilters], ['unknown', ['@c/t']])
+  }
+
+  t.section('with the checkout\'s word, the reading carries the modules under check as the drive names them (AC2)')
+  {
+    const context = { stored: { supported: true, mode: 'results' }, reader: false, tree: ['@c/m', '@c/n', '@c/o'] }
+    const input = { known: true, source: 'plan', fromRun: 'r', paths: ['@c/m/file.mjs'] }
+    const off = modulesCoverage({ target: TARGET, input, context }).scope
+    t.eq('no reader: the changed module, and every other one apart', [off.modules, off.extra.count, off.dependents.state], [[{ module: '@c/m', reasons: ['changed by the revision'] }], 2, 'not-read'])
+    const on = modulesCoverage({ target: TARGET, input, context: { ...context, reader: true } }).scope
+    t.eq('path evidence says not read yet, of dependents and subscribers', [on.extra, on.dependents, on.subscribersElsewhere.state], [null, { state: 'not-read', reason: 'the reader runs on each revision' }, 'not-read'])
+    const recordedInput = { known: true, source: 'recorded-revision', fromRun: 'r', revision: FP('b'), hooks: { state: 'read' }, affected: { ...recorded(['@c/m']).affectedModules, viaHooks: [], dependents: { state: 'read', modules: [{ module: '@c/n', of: ['@c/m'] }] }, extra: null } }
+    const known = modulesCoverage({ target: TARGET, input: recordedInput, context: { ...context, reader: true } })
+    t.eq('a recorded revision\'s dependents are in the list and in the filters alike', [known.scope.modules.map((m) => m.module), known.filters, known.scope.subscribersElsewhere.state], [['@c/m', '@c/n'], ['@c/m', '@c/n'], 'read'])
+    t.ok('a legacy framework: no dependents, no others', ((s) => s.dependents === null && s.extra === null && s.options.storedResults === 'not supported')(modulesCoverage({ target: TARGET, input, context: { ...context, stored: { supported: false, reason: 'r' } } }).scope))
+    t.ok('without the checkout\'s word the reading is what it was', !('scope' in modulesCoverage({ target: TARGET, input })))
+  }
+
+  t.section('evidence changes between preview and start: what was shown is kept as shown, beside what the start read (auditor-1-07)')
+  {
+    const f = await engineFixture()
+    const saved = process.env.DEVPANEL_PROJECTS_DIR
+    const control = path.join(f.issuesDir, 'control.json')
+    const savedControl = process.env.DEVPANEL_FAKE_CONTROL
+    const mock = await installFramework(f.projectPath)
+    let supervisor = null
+    try {
+      await writeModules(f.projectPath, { '@c/m': {}, '@c/n': {} })
+      await commitAll(f.projectPath)
+      const projectsDir = path.join(f.issuesDir, 'projects')
+      await fs.mkdir(projectsDir, { recursive: true })
+      await fs.symlink(f.projectPath, path.join(projectsDir, 'devpanel-project'))
+      process.env.DEVPANEL_PROJECTS_DIR = projectsDir
+      await fs.writeFile(control, JSON.stringify({ ledger: path.join(f.issuesDir, 'ledger.jsonl') }))
+      process.env.DEVPANEL_FAKE_CONTROL = control
+      await fs.writeFile(path.join(f.configRoot, 'harness', 'fake.mjs'), `export * from ${JSON.stringify(path.join(process.cwd(), 'test', 'fakes', 'harness-module.mjs'))}\n`)
+      await fs.appendFile(path.join(f.configRoot, 'playbooks/implementation.yaml'), `\nchecks: ${JSON.stringify({ requirement: 'required', target: storedTier() })}\n`)
+      supervisor = createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot })
+      await writeRun(f.issuePath, 'run-a-001', '2026-01-01T00:00:00.000Z', {}, { plan: 'Change @c/m/file.mjs.' })
+      const ask = () => supervisor.modulesCoverage({ project: 'devpanel-project', projectPath: f.projectPath, issueId: f.issue.id, issuePath: f.issuePath, target: storedTier() })
+      const shown = (await ask()).scope
+      t.eq('the preview names the module of the plan', shown.modules.map((m) => m.module), ['@c/m'])
+      await writeRun(f.issuePath, 'run-b-002', '2026-01-02T00:00:00.000Z', {}, { plan: 'Change @c/n/file.mjs.' })
+      const started = await supervisor.start({ project: 'devpanel-project', issueId: f.issue.id, playbookId: f.playbookId, configRoot: f.configRoot, shownModules: shown })
+      const record = JSON.parse(await fs.readFile(path.join(f.issuePath, 'runs', started.runId, 'run.json'), 'utf8'))
+      t.eq('both on the run, apart', [record.modules.preview.shown.id, record.modules.preview.shown.modules.map((m) => m.module), record.modules.preview.atStart.modules.map((m) => m.module)], [shown.id, ['@c/m'], ['@c/n']])
+      t.eq('the run takes part in stored results', record.modules.stored, true)
+      // The preview asks git as the drive does: a project that tracks a result file takes no part (auditor-1-I2-04).
+      t.ok('without a reader the preview shows the other modules apart', shown.extra?.count > 0 && shown.options.storedResults === 'results', JSON.stringify(shown))
+      await fs.writeFile(path.join(f.projectPath, '@c/m/testresults.json'), '{}')
+      await promisify(execFile)('git', ['-C', f.projectPath, 'add', '-f', '@c/m/testresults.json'])
+      const tracked = (await ask()).scope
+      t.eq('one tracked file: no stored results and no other modules, as in the drive', [tracked.options.storedResults, tracked.extra], ['not supported', null])
+    } finally {
+      await supervisor?.settle().catch(() => {})
+      await mock.remove()
+      if (saved === undefined) delete process.env.DEVPANEL_PROJECTS_DIR; else process.env.DEVPANEL_PROJECTS_DIR = saved
+      if (savedControl === undefined) delete process.env.DEVPANEL_FAKE_CONTROL; else process.env.DEVPANEL_FAKE_CONTROL = savedControl
+    }
+    const launch = await fs.readFile(new URL('../src/composables/start-run-launch.js', import.meta.url), 'utf8')
+    const api = await fs.readFile(new URL('../src/api.js', import.meta.url), 'utf8')
+    const route = await fs.readFile(new URL('../server/index/run-control-routes.mjs', import.meta.url), 'utf8')
+    t.ok('the dialog sends the list it froze at the click, through the API client and the route', /modulesScope: previewData\.value\.modulesCoverage\?\.scope/.test(launch) && /payload\.modulesScope\)/.test(launch) && /modulesScope \? \{ modulesScope \}/.test(api) && /shownModules: modulesScope/.test(route))
   }
 
   t.section('preview and readiness carry the reading; only nothing and unknown add a prerequisite')

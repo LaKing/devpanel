@@ -75,7 +75,8 @@ export function finalizePart (sup) {
       // Its modules before it delivers (module-locks.mjs): owed since the run ended, taken by engine.finalize,
       // waited for while another run holds one, never refused. The reservation is written here, outside the
       // project's admission but under this run's issue lock (resumeEngine) and before engine.finalize records the
-      // finalization: from that decision on, no start takes a module it waits for. A reconcile is unchanged.
+      // finalization: from that decision on, no start takes a module it waits for. A reconcile knows its modules only once
+      // the candidate is merged and read, so the engine takes and reserves them itself (reconcileDelivery).
       if (!reconcile && engine.run.moduleLocks) {
         await oweEnded(engine.run)
         await reserveModules(engine.run, { issuePath: issue.path, decision: 'finalize' })

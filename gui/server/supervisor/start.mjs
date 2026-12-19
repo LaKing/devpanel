@@ -12,6 +12,7 @@ import { engineOnlyRefusal, ENGINE_ONLY } from '../config/load.mjs'
 import { resolveWithRelease, selectStagedRelease } from '../release-selection.mjs'
 import { OVERRIDE_REASON_MAX, PregateHold } from '../decisions/pregate.mjs'
 import { conflictsWith, lockedMessage, locksModules, readPoolLocks, releaseModules, reservedAgainst, takeModules } from '../runtime/module-locks.mjs'
+import { isModulesTarget, shownScope } from '../runtime/modules-tier.mjs'
 import { LIVE_STATUSES, err, occupied } from './basics.mjs'
 import { translate } from './actions.mjs'
 
@@ -22,7 +23,7 @@ export function startPart (sup) {
    * Reserve a run and return. Everything expensive happens afterwards, inside a
    * run the caller can already see and stop.
    */
-  async function start ({ project, issueId, playbookId, expectConfigHash = null, expectConfigInputs = null, runOptions = {}, configRoot: root = sup.configRoot, supervisorLaunchId = null, pregateOverride = null, cycle = null, signal = null }) {
+  async function start ({ project, issueId, playbookId, expectConfigHash = null, expectConfigInputs = null, shownModules = null, runOptions = {}, configRoot: root = sup.configRoot, supervisorLaunchId = null, pregateOverride = null, cycle = null, signal = null }) {
     if (sup.shuttingDown) throw Object.assign(err(503, 'the server is shutting down'), { started: false, retryable: true })
     // The cycle's own runs pass; a start of another cycle never does. Whether any other start
     // writes is known once its playbook resolves, below: a read-only one is admitted while frozen.
@@ -46,6 +47,7 @@ export function startPart (sup) {
     let home = false
     let cycleHome = false
     let modulePool = null
+    let modulesPreview = null
     let moduleExpected = []
     let startContained = false
     let engineProgram = null
@@ -183,6 +185,12 @@ export function startPart (sup) {
         const overlap = await sup.pathOverlap({ project, projectPath, issuePath: issue.path, deliveryAction: deliveryActionOf(resolution.resolved) })
         if (worthRecording(overlap)) startOverlap = { ...overlap, by: supervisorLaunchId ? 'supervisor' : 'operator' }
       }
+      // The modules under check: as the preview this start was made from showed them, and as they read now. Kept apart:
+      // the second never stands in for the first, and every check says what changed since (engine/check-timing.mjs).
+      if (resolution.ok && isModulesTarget(resolution.resolved.checks?.target)) {
+        const now = await sup.modulesCoverage({ project, projectPath, issueId, issuePath: issue.path, target: resolution.resolved.checks.target })
+        modulesPreview = { shown: shownScope(shownModules), atStart: now?.scope ?? null }
+      }
       // The locks first, under the run id the reservation will take, so a refused set leaves no run.
       let moduleLocks = null
       const presetRunId = modulePool ? store.newRunId() : null
@@ -204,6 +212,7 @@ export function startPart (sup) {
         runId: presetRunId,
         moduleLocks,
         modulePool: modulePool?.record ?? null,
+        modulesPreview,
         playbookId,
         supervisorLaunchId,
         startOverlap,

@@ -40,7 +40,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["run"],
-          "description": "A command run with its working directory at a candidate tree, inside the panel's local check fence (read-only, offline), that prints the tree's hook declarations and subscriptions as one JSON object: {\"declarations\":[{\"module\",\"hook\",\"signature\"}],\"subscribers\":[{\"module\",\"hook\",\"parameters\"}]}. Typically a wrapper around the framework's own declaration tooling. Declared, a reading that fails blocks the revision's modules check (unavailable).",
+          "description": "A command run with its working directory at a candidate tree, inside the panel's local check fence (read-only, offline), that prints the tree's hook declarations and subscriptions as one JSON object: {\"declarations\":[{\"module\",\"hook\",\"signature\"}],\"subscribers\":[{\"module\",\"hook\",\"parameters\"}]}. Optionally also \"dependencies\":[{\"module\",\"dependsOn\"}] (direct dependencies, so their dependents are tested) and \"contents\":[{\"module\",\"identity\"}] (the identity a stored selftest result of these bytes would carry); without them see docs/project-infrastructure.md \"Stored selftest results\". Typically a wrapper around the framework's own declaration tooling. Declared, a reading that fails blocks the revision's modules check (unavailable).",
           "properties": {
             "run": { "type": "string", "minLength": 1 },
             "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 }

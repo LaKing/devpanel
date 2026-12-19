@@ -63,6 +63,9 @@ function jsonEnd (text) {
 /** A tester entry for a whole suite or thread, not one test: the last name segment is parenthesised. */
 export const isSuiteLevel = (test) => /(^|\/)\([a-z-]+\)$/.test(test)
 
+/** A test that did not run because a stored result of the same content was taken: the tester marks such a skip with `reused`. */
+const isReused = (o) => Boolean(o.reused) && typeof o.reused === 'object' && !o.error && !o.stack
+
 /**
  * Each test the report names and how it ended (a name that failed once is failed),
  * and the `module` a tester may state beside a test (selftest-history.mjs).
@@ -74,13 +77,32 @@ export function selftestStates (report) {
     if (Array.isArray(o)) return o.forEach(walk)
     if (!o || typeof o !== 'object') return
     if (typeof o.test === 'string') {
-      if (state.get(o.test) !== 'FAIL') state.set(o.test, o.skipped ? 'SKIP' : (o.error || o.stack) ? 'FAIL' : 'PASS')
+      if (state.get(o.test) !== 'FAIL') state.set(o.test, isReused(o) ? 'REUSED' : o.skipped ? 'SKIP' : (o.error || o.stack) ? 'FAIL' : 'PASS')
       if (typeof o.module === 'string' && !modules.has(o.test)) modules.set(o.test, o.module)
     }
     Object.values(o).forEach(walk)
   }
   walk(report)
   return { state, modules }
+}
+
+/**
+ * Every entry of the report, one per thread a test ran on: `{ test, module, state, suite }`, `REUSED` where the
+ * tester says an earlier result was taken instead of running it (stored-results/drive.mjs).
+ */
+export function selftestEntries (report) {
+  const out = []
+  const walk = (o) => {
+    if (Array.isArray(o)) return o.forEach(walk)
+    if (!o || typeof o !== 'object') return
+    if (typeof o.test === 'string') {
+      out.push({ test: o.test, module: typeof o.module === 'string' ? o.module : null, suite: isSuiteLevel(o.test),
+        state: isReused(o) ? 'REUSED' : o.skipped ? 'SKIP' : (o.error || o.stack) ? 'FAIL' : 'PASS' })
+    }
+    Object.values(o).forEach(walk)
+  }
+  walk(report)
+  return out
 }
 
 const namedAs = (states, wanted) => [...states].filter(([, s]) => s === wanted).map(([test]) => test)

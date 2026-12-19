@@ -8,6 +8,7 @@ import { systemClock } from '../clock.mjs'
 import { requireUnarchived } from '../../issue-archive.mjs'
 import { acquireIssueLock } from '../../issue-locks.mjs'
 import { hostPlatform } from '../platform.mjs'
+import { isModulesTarget } from '../modules-tier.mjs'
 import { fencePolicy, unfencedRecord } from '../confinement-policy.mjs'
 import { readBarrier, barrierRefusal } from '../cleanup-barrier.mjs'
 import * as store from '../store.mjs'
@@ -68,7 +69,9 @@ export async function reserveRun ({
   // so the locks name the run that is about to exist.
   runId: presetRunId = null,
   moduleLocks = null,
-  modulePool = null
+  modulePool = null,
+  // `{ shown, atStart }`: the modules under check as the start's preview showed them, and as the start read them.
+  modulesPreview = null
 }) {
   const resolution = await resolvePlaybook(playbookId, { root: configRoot, runOptions, projectId: issue?.project, stagedRelease })
   if (!resolution.ok) {
@@ -132,6 +135,9 @@ export async function reserveRun ({
     // What another live run was touching as this start went ahead (path-overlap.mjs).
     if (startOverlap) run.startOverlap = startOverlap
     if (fullVerification) run.fullVerification = { cycleId: fullVerification.cycleId }
+    // A run this code starts may use its framework's stored selftest results (engine/stored-drive.mjs), and keeps the
+    // list of modules its start was shown beside the one the start read itself (supervisor/start.mjs).
+    if (isModulesTarget(resolution.resolved.checks?.target)) run.modules = { stored: true, ...(modulesPreview ? { preview: modulesPreview } : {}) }
     // The module pool as this start read it, and the locks the start took (execution-contract.md "Module locks").
     if (modulePool) run.modulePool = modulePool
     if (moduleLocks) run.moduleLocks = moduleLocks

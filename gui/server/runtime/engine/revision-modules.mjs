@@ -2,14 +2,15 @@
 import { SERVICE_SHUTDOWN } from '../run-control.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { fingerprint, workspaceProjection } from '../fingerprint.mjs'
+import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import * as store from '../store.mjs'
 import { runChecks } from '../checks.mjs'
 import { changedRecurringScenarios } from '../targeted-tier.mjs'
-import { affectedModules, baseFiles, changedModules, moduleChecksums, modulesDrive, modulesSelftestFailures, revisionFiles } from '../modules-tier.mjs'
+import { affectedModules, baseFiles, changedModules, moduleChecksums, modulesDrive, revisionFiles, widenAffected } from '../modules-tier.mjs'
 import { gatingResult } from '../baseline-failures.mjs'
 import { clearWait, dropReservation, moduleReleaseVersion, releaseModules, takeModules, waitForModuleRelease, writeWait, yieldsIn } from '../module-locks.mjs'
 import { instanceName } from '../instance-drive.mjs'
+import { writeJson } from '../persistence.mjs'
 import { changedHooks, combinedSets, composeTree, parseReading, subscribersOf } from '../module-hooks.mjs'
 import { uuid } from './basics.mjs'
 
@@ -39,31 +40,58 @@ export class EngineRevisionModules {
   }
 
   /**
+   * What the framework says of a revision before anything drives it: its hook subscribers, its direct dependents, and
+   * the modules it needs locked. The same for every record that names a candidate: a new revision, the merge of an
+   * approved one onto the moved source, one re-expressed or found at closure. `tree` is where the candidate lies when
+   * it is not the run's worktree on its base: `{ path, baseCommit, baseline }`. `record.readAs` names the reading's
+   * directories when the step alone would name an earlier one's.
+   */
+  async readRevision (record, fp, tree = {}) {
+    await this.readRevisionHooks(record, fp, tree)
+    await this.widenRevision(record, tree)
+    this.markPendingModules(record)
+  }
+
+  /**
    * The pool's hook reading of a revision (module-hooks.mjs, execution-contract.md "The
-   * modules tier"): the reader on the base (once per run), on this revision's rebuild, and,
+   * modules tier"): the reader on the base (once per base), on this revision's rebuild, and,
    * when a hook changed, on each other member at its HEAD with the candidate's framework.
    * Every subscriber of a changed hook goes into affectedModules.viaHooks with its project
    * and hooks. A reading that fails is `unavailable` (viaHooks unknown, the modules check
    * unavailable); `undeclared` only when no member declares a reader.
+   *
+   * What the reader also says of dependencies and contents is kept in a file beside its
+   * output (`hooks.file`), each content bound to the checksum of the bytes it was read from;
+   * the base's too (`run.hooks.base.file`), for a proof that runs there.
    */
-  async readRevisionHooks (record, fp) {
+  async readRevisionHooks (record, fp, { path: root = this.run.workspace.path, baseCommit = this.run.workspace.baseCommit, baseline = this.baseline ?? new Map() } = {}) {
     const pool = this.run.modulePool
     if (!pool || !record.affectedModules) return
     if (!pool.hookReader) { record.hooks = { state: 'undeclared' }; record.affectedModules.viaHooks = []; return }
     const ws = this.run.workspace
+    const as = record.readAs ?? record.byStep
     const runDir = store.runDir(this.issuePath, this.runId)
     const target = { kind: 'local', commands: [{ id: 'hook-reader', run: pool.hookReader.run, ...(pool.hookReader.timeoutSeconds ? { timeoutSeconds: pool.hookReader.timeoutSeconds } : {}) }] }
+    // Every collection of the pool: a composed tree holds another member's own modules too.
+    const collections = [...new Set([...record.modules.collections, ...pool.members.flatMap((m) => m.collections ?? [])])]
     const read = async (options, dirName) => {
-      const result = await runChecks({ target, baseCommit: ws.baseCommit, baseline: this.baseline ?? new Map(), workspacePath: ws.path, gitDir: ws.gitDir ?? null, runDir, clock: this.clock, signal: this.controller.signal, platform: this.platform, runId: this.runId, dirName, ...options })
+      const result = await runChecks({ target, baseCommit, baseline, workspacePath: root, gitDir: ws.gitDir ?? null, runDir, clock: this.clock, signal: this.controller.signal, platform: this.platform, runId: this.runId, dirName, collections, ...options })
       if (result.result !== 'passed') throw new Error(`${dirName}: ${result.error ?? result.commands?.[0]?.stderr?.trim().slice(-300) ?? result.result}`)
-      return parseReading(await fs.readFile(path.join(runDir, result.dir, 'hook-reader.stdout'), 'utf8'))
+      const reading = parseReading(await fs.readFile(path.join(runDir, result.dir, 'hook-reader.stdout'), 'utf8'))
+      const { contents, dependencies, ...hooks } = reading
+      const bound = Object.fromEntries((contents.list ?? []).filter((c) => result.moduleChecksums[c.module]).map((c) => [c.module, { checksum: result.moduleChecksums[c.module], identity: c.identity }]))
+      hooks.file = path.join(result.dir, 'reading.json')
+      await writeJson(path.join(runDir, hooks.file), { dependencies, contents: bound })
+      return Object.assign(hooks, { says: { dependencies: dependencies.state, contents: contents.state, ...(dependencies.reason ?? contents.reason ? { reason: [dependencies.reason, contents.reason].filter(Boolean).join('; ') } : {}) } })
     }
     try {
       const own = this.run.issue?.project ?? null
-      if (this.run.hooks?.base?.baseCommit !== ws.baseCommit || this.run.hooks?.base?.reader !== pool.hookReader.run) {
-        this.run.hooks = { base: { baseCommit: ws.baseCommit, reader: pool.hookReader.run, reading: await read({ base: true }, 'hooks-base') } }
+      const known = this.run.hooks?.base
+      if (known?.baseCommit !== baseCommit || known?.reader !== pool.hookReader.run || !known?.file) {
+        const { file, says, ...reading } = await read({ base: true }, baseCommit === ws.baseCommit ? 'hooks-base' : `hooks-base-${baseCommit.slice(0, 12)}`)
+        this.run.hooks = { base: { baseCommit, reader: pool.hookReader.run, reading, file } }
       }
-      const reading = await read({ revision: fp.fingerprint, fingerprint: fp }, `hooks-${record.byStep}`)
+      const reading = await read({ revision: fp.fingerprint, fingerprint: fp }, `hooks-${as}`)
       const changed = changedHooks(this.run.hooks.base.reading, reading)
       const readings = [{ project: own, inTree: true, reading }]
       if (changed.length) {
@@ -73,19 +101,33 @@ export class EngineRevisionModules {
         const unreadable = pool.members.filter((m) => m.project !== own && (!m.path || (pool.unreadable ?? []).includes(m.project))).map((m) => m.project)
         if (unreadable.length) throw new Error(`hook ${changed.join(', ')} changed, and the checkout of pool member ${unreadable.join(', ')} could not be read, so its subscribers are unknown`)
         for (const member of pool.members.filter((m) => m.project !== own && m.path)) {
-          const into = path.join(runDir, 'compose', `${record.byStep}-${member.project}`)
+          const into = path.join(runDir, 'compose', `${as}-${member.project}`)
           try {
-            const prepared = await composeTree({ project: member.project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, from: ws.path, into, revision: fp.fingerprint, signal: this.controller.signal })
-            readings.push({ project: member.project, inTree: false, reading: await read({ revision: fp.fingerprint, prepared }, `hooks-${record.byStep}-${member.project}`) })
+            const prepared = await composeTree({ project: member.project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, from: root, into, revision: fp.fingerprint, baseline, signal: this.controller.signal })
+            readings.push({ project: member.project, inTree: false, reading: await read({ revision: fp.fingerprint, prepared }, `hooks-${as}-${member.project}`) })
           } finally { await fs.rm(into, { recursive: true, force: true }).catch(() => {}) }
         }
       }
-      record.hooks = { state: 'read', changed }
+      record.hooks = { state: 'read', changed, file: reading.file, says: reading.says }
       record.affectedModules.viaHooks = subscribersOf(changed, readings, pool.owners ?? {})
     } catch (error) {
       record.hooks = { state: 'unavailable', error: error.name === 'AbortError' ? 'cancelled' : error.message }
       record.affectedModules.viaHooks = null
     }
+  }
+
+  /**
+   * The modules under check beyond the affected ones, once the reader has run: the direct dependents it names, or,
+   * without them, the rest of the tree (modules-tier.mjs widenAffected). Only where the framework stores results.
+   */
+  async widenRevision (record, { path: root = this.run.workspace.path } = {}) {
+    const configured = this.run.checkRefresh?.target ?? this.snapshot.checks?.target
+    const stored = record.affectedModules ? await this.storedFor(configured, { root, reading: record.hooks?.file }) : null
+    if (!stored?.supported) return
+    const reason = record.hooks?.state === 'unavailable' ? `the reader failed: ${record.hooks.error}` : 'no reader is declared'
+    widenAffected(record.affectedModules, { dependencies: stored.dependencies ?? { reason }, checksums: record.modules.checksums })
+    // The check is unavailable on a failed reading whatever else is driven, so nothing more is.
+    if (record.hooks?.state === 'unavailable') record.affectedModules.extra = null
   }
 
   /** What this revision needs locked that the run does not hold yet, as pending (module-locks.mjs). */
@@ -104,6 +146,9 @@ export class EngineRevisionModules {
    * a wait record beside the locks and the events, excused from the wall clock like a drive-slot
    * wait. When the waits-for graph closes a cycle the youngest run on it gives up everything it
    * holds and takes its whole set again, so no cycle stands. False when stopped while waiting.
+   *
+   * A reconcile (finalize.mjs) asks for a record that is not a revision yet and, holding a write ticket, never waits
+   * (`wait: false`): what another run holds is then owed, the answer is false, and the caller waits without the ticket.
    */
   holdRevisionModules () {
     // One wait at a time: the drive loop and a check launched beside it share it.
@@ -111,14 +156,13 @@ export class EngineRevisionModules {
     return this.holdingModules
   }
 
-  async takePendingModules () {
-    const record = this.run.revisions?.at(-1)
+  async takePendingModules ({ record = this.run.revisions?.at(-1), wait = true } = {}) {
     const locks = this.run.moduleLocks
     // Read again at every poll: a yield moves what the run held into the revision's pending set.
     const ofRevision = () => record?.moduleLocks?.pending ?? []
     const wanted = () => [...new Set([...(locks.owed ?? []), ...ofRevision()])].sort()
     if (!locks || !wanted().length) return true
-    const common = { pool: locks.pool, runId: this.runId, project: locks.project, issueId: locks.issueId, issuePath: this.issuePath, startedAt: this.run.startedAt, clock: this.clock, platform: this.platform }
+    const common = { pool: locks.pool, runId: this.runId, project: locks.project, issueId: locks.issueId, issuePath: this.issuePath, startedAt: this.run.startedAt, continuation: locks.continuation ?? null, clock: this.clock, platform: this.platform }
     const waitId = uuid()
     let from = null
     let yielded = []
@@ -158,6 +202,7 @@ export class EngineRevisionModules {
         await dropReservation(locks.pool, this.runId).catch(() => {})
         return true
       }
+      if (!wait) { locks.owed = pending; return false }
       const first = !from
       if (!from) {
         from = this.clock.iso()
@@ -198,10 +243,10 @@ export class EngineRevisionModules {
    * tier on its HEAD with the candidate's framework, and a drive that does not pass fails
    * (or leaves unavailable) the whole check. `result.subscribers` keeps each drive.
    */
-  async subscriberChecks (result, { revision, common }) {
-    const record = this.run.revisions.findLast((r) => r.fingerprint === revision)
+  async subscriberChecks (result, { revision, common, record }) {
     const pool = this.run.modulePool
     if (!record || !pool) return
+    const as = record.readAs ?? record.byStep
     const worse = (to, error) => {
       result.error = [result.error, error].filter(Boolean).join('; ')
       if (result.result === 'passed' || (to === 'failed' && result.result !== 'failed')) result.result = to
@@ -218,21 +263,23 @@ export class EngineRevisionModules {
         worse('unavailable', `subscribers of ${project} (${modules.join(', ')}) could not be tested: it declares no modules tier`)
         continue
       }
-      const into = path.join(common.runDir, 'compose', `drive-${record.byStep}-${project}`)
+      const into = path.join(common.runDir, 'compose', `drive-${as}-${project}`)
       let drive
       try {
-        const prepared = await composeTree({ project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, from: this.run.workspace.path, into, revision, signal: this.controller.signal })
-        // Another project's tree: an instance of its own, beside the run's (instance-drive.mjs).
-        const { target } = modulesDrive(configured, { affected: { modules, core: null }, files: [], instanceName: instanceName(this.runId, project) })
-        drive = await runChecks({ ...common, target, revision, prepared })
+        const prepared = await composeTree({ project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, from: common.workspacePath, into, revision, baseline: common.baseline, signal: this.controller.signal })
+        // Another project's tree: an instance of its own, beside the run's (instance-drive.mjs), and its own live records.
+        const stored = await this.storedFor(configured, { kind: 'subscriber', root: prepared.tree, projectPath: member.path, reading: `checks/hooks-${as}-${project}/reading.json` })
+        const { target } = modulesDrive(configured, { affected: { modules, core: null }, files: [], instanceName: instanceName(this.runId, project), stored: stored.supported ? { ...stored, modules } : null })
+        const answered = await this.driveWithAnswer(target, (t) => runChecks({ ...common, target: t, revision, prepared }), { revision })
+        drive = answered.result
         this.noteStageInstance(drive)
-        const { failures, unreadable } = await modulesSelftestFailures({ runDir: common.runDir, target, check: drive })
+        const { failures, unreadable } = answered.read
         Object.assign(drive, { tier: 'modules', modules: { selftestFailures: failures, ...(unreadable.length ? { reportUnreadable: unreadable } : {}) } })
       } catch (error) {
         drive = { result: 'unavailable', error: error.message, dir: null }
       } finally { await fs.rm(into, { recursive: true, force: true }).catch(() => {}) }
       const gate = drive.tier ? gatingResult(drive, this.run) : drive.result
-      result.subscribers.push({ project, modules, result: drive.result, gating: gate, dir: drive.dir ?? null, prepared: drive.prepared ?? null, ...(drive.error ? { error: drive.error } : {}), ...(drive.modules?.selftestFailures?.length ? { selftestFailures: drive.modules.selftestFailures } : {}) })
+      result.subscribers.push({ project, modules, result: drive.result, gating: gate, dir: drive.dir ?? null, durationMs: drive.durationMs ?? null, prepared: drive.prepared ?? null, ...(drive.stored ? { stored: drive.stored } : {}), ...(drive.error ? { error: drive.error } : {}), ...(drive.modules?.selftestFailures?.length ? { selftestFailures: drive.modules.selftestFailures } : {}) })
       if (gate !== 'passed') worse(gate === 'failed' ? 'failed' : 'unavailable', `the subscriber drive of ${project} (${modules.join(', ')}) ${gate === 'failed' ? 'failed' : `did not complete: ${drive.error ?? gate}`}${drive.dir ? ` (${drive.dir})` : ''}`)
     }
   }
@@ -242,7 +289,7 @@ export class EngineRevisionModules {
     const existing = this.run.steps.find((s) => s.number === number)?.revision
     if (existing) return { fingerprint: existing }   // idempotent across a retry
     const fp = await fingerprint(this.run.workspace.path, {
-      projection: workspaceProjection(this.run.workspace),
+      projection: candidateProjection(this.run.workspace),
       baseCommit: this.run.workspace.baseCommit,
       baseline: this.baseline ?? new Map(),
       clock: this.clock
@@ -255,8 +302,7 @@ export class EngineRevisionModules {
     // The pool's hook reading widens the affected set (module-hooks.mjs); then what this
     // revision needs and the run does not hold yet is pending, and the drive loop takes it
     // before any review, check or turn (holdRevisionModules).
-    await this.readRevisionHooks(record, fp)
-    this.markPendingModules(record)
+    await this.readRevision(record, fp)
 
     // A new candidate invalidates every approval and check result taken against
     // an older one. They are never carried forward.

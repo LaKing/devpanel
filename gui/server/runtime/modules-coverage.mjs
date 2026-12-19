@@ -1,6 +1,6 @@
 import path from 'node:path'
 
-import { affectedModules, driveFilters, isModulesTarget } from './modules-tier.mjs'
+import { affectedModules, driveFilters, isModulesTarget, moduleScope, widenAffected } from './modules-tier.mjs'
 import { planPaths, revisionPaths } from './path-overlap.mjs'
 import { priorRuns } from './prior-runs.mjs'
 import { readRunReadOnly } from './store.mjs'
@@ -58,7 +58,7 @@ export async function coverageInput ({ issuePath, target, projectPath = null }) 
     const earlierDrive = empty ? { earlierDrive: { run: run.runId, revision: empty.revision ?? null, at: empty.at ?? null } } : {}
     const latest = Array.isArray(run.revisions) ? run.revisions.at(-1) : null
     if (latest?.affectedModules && sameCollections(latest.modules?.collections, collections)) {
-      return { known: true, source: 'recorded-revision', fromRun: run.runId, revision: latest.fingerprint ?? null, affected: latest.affectedModules, incomplete, ...earlierDrive }
+      return { known: true, source: 'recorded-revision', fromRun: run.runId, revision: latest.fingerprint ?? null, affected: latest.affectedModules, hooks: latest.hooks ?? null, incomplete, ...earlierDrive }
     }
     const revision = (await revisionPaths(issuePath, run, incomplete)).map((p) => relative(projectPath, p)).filter(Boolean)
     if (revision.length) return { known: true, source: 'previous-revision', fromRun: run.runId, revision: latest?.fingerprint ?? null, paths: revision, incomplete, ...earlierDrive }
@@ -76,30 +76,43 @@ export async function coverageInput ({ issuePath, target, projectPath = null }) 
  * The reading: null unless the target is a declared modules tier; otherwise
  * `{ state: tests | nothing | unknown, filters | triageFilters, source, fromRun, detail }`.
  * `triage` is the issue's triage list (sizing.affectedModules), always tested.
+ *
+ * With `context` (what the live checkout says: `{ stored, reader, tree }`, supervisor/readiness.mjs) the reading also
+ * carries `scope`, the modules under check as the drive itself will name them (modules-tier.mjs moduleScope). The
+ * reader has not run on a path nobody has changed yet, so what it would add is said to be not read, never none.
  */
-export function modulesCoverage ({ target, triage = [], input }) {
+export function modulesCoverage ({ target, triage = [], input, context = null }) {
   if (!isModulesTarget(target) || !target.modules) return null
   const m = target.modules
   const listed = [...new Set((triage ?? []).filter((x) => typeof x === 'string' && x.length).map((x) => x.replace(/\/+$/, '')))].sort()
   const where = { source: input?.source ?? null, fromRun: input?.fromRun ?? null, ...(input?.revision ? { revision: input.revision } : {}),
     ...(input?.incomplete?.length ? { incomplete: input.incomplete } : {}), ...(input?.earlierDrive ? { earlierDrive: input.earlierDrive } : {}) }
+  const widened = (affected) => {
+    if (!context?.stored?.supported || !affected.modules.length) return affected
+    if (input?.affected?.dependents?.state === 'read') return { ...affected, dependents: input.affected.dependents }
+    if (context.reader) return { ...affected, dependents: { state: 'not-read', reason: 'the reader runs on each revision', modules: [] } }
+    return widenAffected({ ...affected }, { dependencies: { reason: 'no reader is declared' }, checksums: Object.fromEntries((context.tree ?? []).map((name) => [name, true])) })
+  }
+  const scoped = (affected) => context ? { scope: moduleScope({ target, affected: { triage: listed, fromPaths: [], ...affected }, revision: input?.revision ?? null, stored: context.stored,
+    hooks: input?.hooks ?? { state: context.reader ? 'not-read' : 'undeclared', reason: context.reader ? 'the reader runs on each revision' : undefined } }) } : {}
   const note = input?.earlierDrive ? ` An earlier modules drive of run ${input.earlierDrive.run} tested nothing.` : ''
   if (!input?.known) {
-    const triageFilters = filterNames(driveFilters(m, { modules: listed, core: null }))
-    return { state: 'unknown', triageFilters, ...where,
+    const triaged = widened({ modules: listed, core: null })
+    const triageFilters = filterNames(driveFilters(m, triaged))
+    return { state: 'unknown', triageFilters, ...where, ...scoped(triaged),
       detail: `Modules tier coverage is unknown: no earlier run of this issue has a recorded revision or a plan naming paths, so which selftests run is decided per revision.${triageFilters.length ? ` The triage's modules are tested whatever changes: ${shown(triageFilters)}.` : ''}${note}` }
   }
-  const affected = input.affected
-    ? { modules: [...new Set([...listed, ...(input.affected.fromPaths ?? [])])].sort(), core: input.affected.core ?? null, viaHooks: input.affected.viaHooks ?? [] }
-    : (({ modules, core }) => ({ modules, core }))(affectedModules({ triage: listed, entries: input.paths.map((p) => ({ path: p, status: 'modified' })), collections: m.collections }))
+  const affected = widened(input.affected
+    ? { modules: [...new Set([...listed, ...(input.affected.fromPaths ?? [])])].sort(), fromPaths: input.affected.fromPaths ?? [], core: input.affected.core ?? null, viaHooks: input.affected.viaHooks ?? [] }
+    : (({ modules, fromPaths, core }) => ({ modules, fromPaths, core }))(affectedModules({ triage: listed, entries: input.paths.map((p) => ({ path: p, status: 'modified' })), collections: m.collections })))
   const filters = filterNames(driveFilters(m, affected))
   const from = input.source === 'recorded-revision' || input.source === 'previous-revision'
     ? `the most recent recorded change set, run ${input.fromRun}${input.revision ? ` revision ${input.revision}` : ''}`
     : `the paths the plan of run ${input.fromRun} names`
   if (!filters.length) {
-    return { state: 'nothing', filters, ...where,
+    return { state: 'nothing', filters, ...where, ...scoped(affected),
       detail: `modules tier will test nothing for these paths (${from}): no module and no core directory gives a selftest filter, so no selftest report will be read and the gate will be inconclusive. This describes that change set, not what the next author will change.${note}` }
   }
-  return { state: 'tests', filters: filters.slice(0, MAX_FILTERS_SHOWN), ...(filters.length > MAX_FILTERS_SHOWN ? { more: filters.length - MAX_FILTERS_SHOWN } : {}), ...where,
+  return { state: 'tests', filters: filters.slice(0, MAX_FILTERS_SHOWN), ...(filters.length > MAX_FILTERS_SHOWN ? { more: filters.length - MAX_FILTERS_SHOWN } : {}), ...where, ...scoped(affected),
     detail: `Modules tier selftests for ${from}: ${shown(filters)}.` }
 }

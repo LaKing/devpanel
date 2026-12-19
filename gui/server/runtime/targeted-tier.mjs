@@ -46,10 +46,12 @@ export function browserVerdicts (check, prefix) {
     .filter(([, name]) => usableScenario(name))
 }
 
-/** The failures a drive gated on, by name: new ones and those no comparison could judge. */
+/** The failures a drive gated on, by name: new ones and those no comparison could judge, each with the module the tester stated, if any. */
 export const namedFailuresOf = (check) => {
   const selftest = check?.baselineComparison?.selftest
-  return [...(check?.modules?.selftestFailures ?? []), ...(selftest?.newFailures ?? []), ...(selftest?.unjudged ?? [])].map(({ command, test }) => ({ command, test }))
+  return [...(check?.modules?.selftestFailures ?? []), ...(selftest?.newFailures ?? []), ...(selftest?.unjudged ?? [])]
+    // A module the stored-results answer failed names no test that could be run by name.
+    .filter((f) => !f.fromAnswer).map(({ command, test, module, modules }) => ({ command, test, ...(modules ? { modules } : module ? { module } : {}) }))
 }
 
 /**

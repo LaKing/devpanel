@@ -596,7 +596,7 @@ or an instance of the run's own ("A stage instance per run" below).
   modules and the base's checksums again before it runs.
 - **Hook expansion.** In a module pool (see "Module locks") whose framework
   declares `modulePool.hookReader` (`runtime/module-hooks.mjs`), each revision is
-  read with that command: on the base once per run, on the revision's rebuild, and,
+  read with that command: on each base once, on the revision's rebuild, and,
   when a hook changed, on every other pool member at its committed HEAD with the
   framework's collections replaced by the candidate's. A command run with its
   working directory at the tree, inside the panel's local check fence (read-only,
@@ -621,7 +621,114 @@ or an instance of the run's own ("A stage instance per run" below).
   reason and `viaHooks: null` (unknown, never empty), and the revision's modules
   check is `unavailable`: the round is vetoed and closure cannot pass on it.
   `undeclared` (an empty `viaHooks`, nothing blocked) only when no pool member
-  declares a reader.
+  declares a reader; the notice to auditors, the report and the page then say
+  the subscribers of other projects were *not read*, never that there are none.
+
+#### Stored selftest results
+
+A framework may keep each module's last passing selftests beside it, in
+`<collection>/<module>/testresults.json`, ignored by git, and take them instead of
+running the tests again (docs/project-infrastructure.md "Stored selftest results").
+The panel names the modules, carries the records and keeps order between runs. Which
+record is valid, what identifies a module's content and which module depends on which
+are the framework's answers; the panel computes none of them and keeps no results
+(`runtime/stored-results.mjs`, `runtime/engine/stored-drive.mjs`).
+
+- **Who takes part.** A run this code started (`run.modules.stored`) whose candidate's
+  own test script, the program the configured `{{filters}}` template names, holds
+  `--results=`. Every other run keeps its command, gate and scope byte for byte. So does a
+  run of a project whose live source *tracks* a `testresults.json`, or where git cannot
+  say: the file is that project's source, and none is read, given, removed or written. A
+  module whose live directory is a link is not read or written through either.
+- **Modules under check** (`moduleScope`, modules-tier.mjs; on the preview, the check and
+  the page, each module with its reasons): the affected modules, the direct dependents the
+  pool's reader names (`dependencies`) and the hook subscribers. Dependents are tested but
+  not locked, and run no browser scenario. When the reader names no dependencies, every
+  other module of the tree is `affectedModules.extra`. A missing baseline of the
+  framework's own planner starts nothing: the panel never calls it.
+- **Preview and drive** read the list through the same function. The run keeps what its
+  start was shown (`run.modules.preview.shown`) apart from what the start read
+  (`atStart`); each check carries `modules.sincePreview` when revision, deployment,
+  options or list differ, the other modules and the subscribers in other projects by name.
+  A difference refuses nothing: the drive uses the new list.
+- **Every candidate is read before its drive** (`readRevision`): hooks, dependencies,
+  contents and the modules to lock. That holds for a revision, for the merge of an
+  approved one onto a moved source ("Reconciling a delivery with drifted source"), and for
+  a revision re-expressed without a stray result file or found at closure. Each reading
+  has a directory of its own, and the base's is kept too (`run.hooks.base.file`).
+- **The drive** is given the live records of its modules as one
+  `module-testresults-set/v1` file through `--results=`, placed beside the candidate on
+  the stage, never in it (a local check's fence shows the candidate alone, so there it lies
+  inside while the command runs). The file has an unguessable name and is created new, so
+  nothing a candidate command left can lead the write elsewhere, and only that file is
+  removed. The answer is read strictly (`stored-results/format.mjs`): one that calls a
+  record reused which was not supplied, or was supplied for other content, is unreadable.
+
+| Commands | Records given | Valid answer | `null` | Missing or unreadable |
+|---|---|---|---|---|
+| passed | yes | the report decides | plain drive | plain drive |
+| passed | no | the report decides | the report decides, nothing is kept | plain drive |
+| a test failed | either | to the author, no second drive | same | same |
+| other failure | either | the usual retry | same | same |
+
+  A **plain drive** is the same list without `--results=`; its own report alone decides.
+  It is recorded as an attempt with the reason (`stored.fallback`). After a missing answer
+  the run stays in plain mode (`run.modules.plain`); after an unreadable one every run with
+  that script text does, until the panel restarts. A well-formed `failed` entry counts as a
+  failed test whatever the exit code or the rest of the answer says.
+- **Every module reused** passes when the report shows tests that ran (the framework's
+  tree-wide ones do each time). With none, the drive is `testedNothing` and blocks. So
+  does any other passing drive of such a framework whose readable report shows no test
+  that ran, whatever modules its answer lists. A drive without stored-results support
+  keeps the gate it had.
+- **The extra modules** run in a drive of their own after everything that gates has
+  passed, on the same instance. A failure there is shown, and blocks only when the same
+  named test fails again on the candidate and is seen to *pass* on the run's base
+  (`caused`). Failing there too is `failed-before`; skipped, missing, unnamed, timed out
+  or unanswered is incomplete coverage, which is neither a block nor a pass. Both proofs
+  read the report of their own test command, and only when that command ended by itself:
+  a collector shows whatever the instance holds and proves nothing here. A revision that
+  changes dependency manifests gets no such drive.
+- **Claims.** Two runs never test one module content at once. A drive claims all its
+  contents in one step directly before its test command, after its module locks, slot and
+  instance, and holds them until the whole drive has ended (browser runs, collectors and
+  the instance's removal included) and what failed or was cut short is voided. So no other
+  drive, waiting or newly started, can take a record of that content in between. The
+  holder waits for no other run meanwhile and a waiter holds no claim, so no cycle can
+  close. The waiter is handed the holder's passing records when the holder's drive
+  completed, or tests the module itself. The wait ends with the run's stop and is
+  excused from the wall clock (`run.contentWait`). If the run stops or the journal write
+  fails while recording the end of the wait, the drive releases its claims before returning.
+  For named tests in the targeted tier, a diagnostic drive or a proof, the drive claims
+  the modules the tester listed for those tests and every module that changed since
+  that report. If any test lacks a declared module, the drive claims every module.
+  A test name alone cannot establish which module it covers.
+- **Voiding.** A failed or interrupted check voids its contents: no record of them is
+  given to a drive until a newer pass is delivered. The live file is removed only when the
+  identity inside it is that of the failed content, which is known before the tests from
+  the reader's `contents` (the base's own, for a proof on the base), else from the answer's
+  `failed` entry or from the panel's own last delivery, and only while git calls the file
+  untracked. An interrupted drive of named tests removes files only when the modules of
+  every name are stated and in its tree. A failure nobody tied to a module withholds every claimed module's record
+  and removes no file. A content a dead panel was testing counts as interrupted at the next
+  start. If preparation fails before the test command begins, the panel waits for all
+  pending writes and removes only that attempt's marks. No result is voided. If a
+  module cannot be updated during cleanup, the panel processes the remaining modules
+  before reporting the error. A diagnostic drive is no check and voids nothing.
+- **Delivery.** An `apply-to-source` delivery writes the fresh passes of the delivered
+  revision's check, each by one rename, only where the live module holds the tested bytes,
+  git ignores the file, and no later check of that content failed
+  (`delivery.moduleResults`). Nothing else writes one, and a failed write never fails the
+  delivery.
+- **A seat's own file** is never read and never delivered: `candidateProjection`
+  (fingerprint.mjs) leaves it out of revisions, diffs, composed trees and overlap, for
+  resumed runs too, and a change set naming one is refused at the last step
+  (`stored-result`; integration likewise). Integrity captures still see it.
+- **A full verification** is given no records, writes none and takes no claims, so it can
+  test a content another run is testing, and its contents under test withhold no record
+  from other runs meanwhile. What fails in it or is cut short is voided like any check's
+  (`stored-results/cycle.mjs`).
+- It is apart from the baseline cache, and a modules check is no proof for a release.
 
 #### Modules timing approved
 
@@ -1782,7 +1889,13 @@ interrupts it. Waiters are released in every case where the record can be read.
    baseline), and revalidated by the run's configured checks through the same
    check runner and base comparison — a local target always, a staging drive
    only when the requirement is `required` — and judged by closure's rule.
-   A failure refuses (`revalidation-failed`).
+   A failure refuses (`revalidation-failed`). Under the modules tier it is first read like
+   any revision, on the merged tree over B′: hook subscribers, dependents, contents. A
+   reading that fails leaves its check `unavailable`. It also locks its modules like any
+   revision ("Module locks"): the attempt never waits for one while it holds its write
+   ticket. It gives the ticket back, waits (202 `waitingFor: modules`, as Finalize does),
+   and then merges again, since the source may have moved. Stopped while it waits, the
+   attempt is refused (`stopped`) and the modules stay owed.
 
    The exception is a drift entirely on inert paths. When every path of the whole
    drift (step 2, not only the patch's own paths) is declared inert and every
@@ -2225,6 +2338,9 @@ section's owner identity, plus the module, project and issue.
   required on the record (`run.moduleLocks.released`, `reason: reclaim-refused`), and a
   continuation refused after the set was taken gives the locks back. An `abandon` takes
   none.
+  A reconcile of a drifted delivery learns its modules only from the merged candidate, so
+  it takes or waits for them, with the owed set, once that is read (`readMerged`); its run
+  still reads as ended then, and its locks carry the continuation marker above.
 - **Reservations: a recorded decision is not overtaken.** Such a waiter holds nothing
   while it waits (a set is taken all or nothing), so its recorded decision reserves the
   set: `<pool>/reservations/<runId>.json` names the run, its issue, the modules (what it

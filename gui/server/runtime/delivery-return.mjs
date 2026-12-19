@@ -283,7 +283,7 @@ export async function reconciliationDiff ({ workspace, mergeCommit, maxBytes = 6
   try {
     const index = path.join(scratch, 'index')
     await must(git([...worktreeGitArgs(workspace.path, workspace.gitDir), 'read-tree', mergeCommit], { env: { GIT_INDEX_FILE: index } }))
-    return (await candidateDiff(workspace.path, { baseCommit: mergeCommit, gitDir: workspace.gitDir, fenceStubs: workspace.fenceStubs, index, maxBytes })).text
+    return (await candidateDiff(workspace.path, { baseCommit: mergeCommit, gitDir: workspace.gitDir, fenceStubs: workspace.fenceStubs, resultCollections: workspace.resultCollections, index, maxBytes })).text
   } catch (error) {
     return `(the reconciliation diff could not be computed: ${error.message})`
   } finally {

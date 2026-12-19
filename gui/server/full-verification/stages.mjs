@@ -20,6 +20,7 @@ import { SHOWN_PATHS, testedViews } from '../runtime/full-verification-snapshot.
 import { stageOf, protectedHosts, hostRefusal, derivedVerdict, driveIdOf } from './scope.mjs'
 import { report } from './report.mjs'
 import { LIVE } from './constants.mjs'
+import { openCycle } from '../runtime/stored-results/cycle.mjs'
 
 export function stagesPart (fv) {
   /** An entry's snapshot as the record keeps it, with where it lives so a later comparison needs nothing from memory. */
@@ -48,6 +49,9 @@ export function stagesPart (fv) {
     Object.assign(entry, { state: 'starting', driveId, runDir: home, recordFile: 'drive.json', startedAt: fv.clock.iso(), instance: { name: target.stageInstance.name, root: target.stageInstance.root } })
     let workspace = null
     let projectDir = null
+    // What the suite tests, for the stored results a failure or an interruption voids (stored-results/cycle.mjs).
+    let content = null
+    let driven = null
     try {
       await fs.mkdir(home, { recursive: true })
       const resolution = await fv.resolve('deployment', { root: fv.configRoot, runOptions: { environment: 'staging' }, projectId: entry.project })
@@ -75,6 +79,8 @@ export function stagesPart (fv) {
       const counting = (await deliveryCounts({ stages: [{ host: entry.host, stage: entry.stage, projects: [entry.project] }], deliveriesOf: fv.deliveriesOf, records, threshold: 0 }).catch(() => [{ runs: null }]))[0].runs
       entry.coverage = pick(await Promise.resolve().then(() => fv.coverageOf({ project: entry.project, projectPath: projectDir, snapshotPath: workspace.path, snapshotAt: entry.snapshotAt, candidates: counting?.map((r) => r.runId) ?? null }))
         .catch((error) => ({ error: error.message })))
+      content = await openCycle({ config: fv.activeInputs?.config, project: entry.project, projectPath: projectDir, modules: infra.testDrive.modules, workspace, home, driveId, clock: fv.clock, signal: fv.signalOf(record) })
+        .catch((error) => { entry.storedResults = { error: error.message }; return null })
       await fv.write(record)
       // Interrupted while it read what the snapshot covers (late-cycle-work): no drive is begun after the bound. Nothing
       // is awaited between this check and the drive's start.
@@ -101,6 +107,7 @@ export function stagesPart (fv) {
           else { entry.waits = [...(entry.waits ?? []), { reason: entry.waiting?.reason ?? null, from: w.from, to: w.to }]; delete entry.waiting }
           await fv.write(record).catch(() => {})
         } })
+      driven = check.result
       await writeJson(path.join(home, 'drive.json'), { driveId, cycleId: record.id, project: entry.project, fullVerification: { check } })
       const suiteRan = await suiteRanOf({ runDir: home, check: check.result, target, suiteId: suite.test.id })
       const notOnInstance = await notOnInstanceOf({ runDir: home, check: check.result, target })
@@ -146,6 +153,7 @@ export function stagesPart (fv) {
       if (fv.cutByInterruption(error)) Object.assign(entry, { state: 'interrupted', verdict: null, interrupted: { at: fv.clock.iso(), reason: error.message } })
       else Object.assign(entry, { state: 'refused', verdict: 'red', refusal: { code: error.code ?? null, status: error.status ?? null, message: error.message } })
     } finally {
+      if (content) entry.storedResults = await content.settle({ check: driven, target, suiteId: suite.test.id, flaky: entry.flaky }).catch((error) => ({ error: error.message }))
       // Only a drive whose whole suite ran proves the deliveries its snapshot holds (verification-trigger.mjs).
       entry.coverageEstablished = Boolean(entry.suiteRan) && entry.verdict !== 'incomplete' && entry.state === 'settled'
       const destroyed = await Promise.resolve().then(() => fv.destroyInstances(driveId, { reason: 'cycle-ended', clock: fv.clock })).catch((error) => [{ name: entry.instance.name, passed: false, error: error.message }])

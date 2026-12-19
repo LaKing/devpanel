@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { systemClock } from '../clock.mjs'
-import { fingerprint, workspaceProjection } from '../fingerprint.mjs'
+import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import { worktreeGitArgs, repositoryGitArgs, engineGitEnv } from '../engine-git.mjs'
 import { applyToSource } from '../source-delivery.mjs'
 import { sourceTimer } from '../source-timing.mjs'
@@ -46,7 +46,7 @@ export const worktreeDiffDelivery = {
       // is never only a working-tree state. The checkout's HEAD and index are
       // still untouched; the operator commits or merges as they see fit.
       const receipt = await timer.measure('artifactMs', async () => {
-        fp ??= await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: workspaceProjection(workspace) })
+        fp ??= await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: candidateProjection(workspace) })
         return commitDelivery({ revision, fingerprint: fp, baseCommit, baseline, workspacePath, runDir, clock, label, gitDir, workspace, cycleGate })
       })
       const result = await applyToSource({ workspace, baseline, revision, fingerprint: fp, receipt, runDir, clock, hooks: { cycleGate }, timer })
@@ -82,7 +82,7 @@ async function worktreeDiffPatch ({ revision, fp, baseCommit, baseline, workspac
   {
 
     // Projected like the engine's own revisions: tooling mount targets never ship.
-    const entries = fp?.entries ?? (await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: workspaceProjection(workspace) })).entries
+    const entries = fp?.entries ?? (await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: candidateProjection(workspace) })).entries
     const changed = entries.filter((e) => e.status === 'added' || e.status === 'modified').map((e) => e.path)
     const deleted = entries.filter((e) => e.status === 'deleted').map((e) => e.path)
     const expectedPaths = new Set([...changed, ...deleted])
@@ -147,7 +147,7 @@ async function commitDeliveryHeld ({ revision, fingerprint: fp, baseCommit, base
   const patchReceipt = await worktreeDiffDelivery.deliver({ action: 'worktree-diff', revision, fingerprint: fp, baseCommit, baseline, workspacePath, runDir, clock, gitDir })
   if (patchReceipt.reconstruction?.verified !== true) return { ...patchReceipt, commit: null, branch: null, repository: null }
 
-  const entries = fp?.entries ?? (await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: workspaceProjection(workspace) })).entries
+  const entries = fp?.entries ?? (await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: candidateProjection(workspace) })).entries
   const changed = entries.filter((e) => e.status === 'added' || e.status === 'modified').map((e) => e.path)
   const deleted = entries.filter((e) => e.status === 'deleted').map((e) => e.path)
   const indexFile = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-commit-')), 'index')

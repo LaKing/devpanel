@@ -177,6 +177,7 @@ Read `docs/server-architecture.md` for the full module-by-module specification. 
   - `runtime/source-delivery.mjs` + `runtime/integrate.mjs` — default `apply-to-source` delivery and operator-approved `commit` merge.
   - Recovery and return flows: delivery retry, `continue` on closure block, `acceptCheckResult`, `returnToReview`, `returnFromDelivery` (`runtime/delivery-return.mjs`), and checks-only stops.
   - `runtime/path-overlap.mjs` + `runtime/module-pool.mjs` + `runtime/module-locks.mjs` + `runtime/module-hooks.mjs` — cross-run overlap detection, framework/instance module locks and hooks.
+  - `runtime/stored-results.mjs` + `runtime/engine/stored-drive.mjs` — the framework's stored selftest results in a modules drive: given, read strictly, claimed per content, voided on failure, written back at delivery (docs/project-infrastructure.md "Stored selftest results").
 - **Full verification and staging:**
   - `full-verification.mjs` + `full-verification-run.mjs` + `verification-output.mjs` — Full verification cycle orchestration, playbook execution and drive output streaming.
   - `staging-coverage.mjs` — content-based mapping of delivered runs carried by a staging release.

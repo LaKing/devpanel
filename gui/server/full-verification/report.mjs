@@ -118,6 +118,11 @@ const rerunLine = (rerun) => !rerun ? null
     : rerun.state === 'skipped' ? `- Rerun of failed tests alone: not done, ${rerun.reason}: ${rerun.message}`
       : `- Rerun of failed tests alone: ${rerun.state}${rerun.error ? ` (${rerun.error})` : ''}`
 
+/** What testing by changed modules would have missed: a module that failed with the contents it passed with in the last cycle. */
+const selectionLine = (s) => !s ? null
+  : s.missed.length ? `- Not caught by testing the changed modules: ${s.missed.map((m) => `${m.module} (${m.tests.join(', ')})`).join('; ')}. Their contents and direct dependencies are the same as in \`${s.since.driveId}\` of ${s.since.at}, where they passed. Changed since then: ${s.changed.length ? `${s.changed.slice(0, 20).join(', ')}${s.changed.length > 20 ? ` and ${s.changed.length - 20} more` : ''}` : 'no module'}.`
+    : `- Each failing module changed since \`${s.since.driveId}\` of ${s.since.at}, has a changed direct dependency, or failed there too: testing the changed modules names it.`
+
 /** Every failing test with its excerpt, in parts of at most `maxBytes`, split only between tests. */
 export function failureAttachments ({ name, failures, unread = [], flaky = [], maxBytes }) {
   const head = (i, n) => `# Failing tests: ${name}${n > 1 ? ` (part ${i} of ${n})` : ''}\n\nAll ${failures.length} failing ${plural(failures.length, 'test', 'tests')} with ${plural(failures.length, 'its excerpt', 'their excerpts')}.\n\n`
@@ -171,6 +176,7 @@ export function redIssueReport ({ record, entry, name, stage, failures, unread =
     lines.push(`- Browser checks ran in ${b.mode} mode on ${b.instance ?? 'an unavailable instance'} with result ${b.result}. Evidence is in ${b.dir}.${b.error ? ' ' + b.error : ''}`)
   }
   if (rerunLine(entry.rerun)) lines.push(rerunLine(entry.rerun))
+  if (selectionLine(entry.storedResults?.selection)) lines.push(selectionLine(entry.storedResults.selection))
   const moving = entry.snapshotDuringEdits ? movingPaths(entry.snapshotMotion) : []
   if (entry.snapshotDuringEdits) {
     const m = entry.snapshotMotion

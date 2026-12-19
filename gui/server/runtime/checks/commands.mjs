@@ -1,6 +1,7 @@
 // Running a target's commands and judging them: one command with its live output and logs, a local command set
 // inside the seat fence, and a command that reports itself unavailable.
 import { commandTimeoutSeconds } from '../remote-check-process.mjs'
+import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -98,7 +99,7 @@ async function localFence ({ target, cwd, signal, platform }) {
   return { level: 'local-refused', reason: fence.reason, wrap: null, refused: true }
 }
 
-export async function runCommandsLocally ({ target, cwd, dir, result, clock, signal, platform, runId = null, onDriveWait = null, afterStep = null }) {
+export async function runCommandsLocally ({ target, cwd, dir, result, clock, signal, platform, runId = null, onDriveWait = null, afterStep = null, stored = null }) {
   const { wrap, refused = false, ...confinement } = await localFence({ target, cwd, signal, platform })
   result.confinement = confinement
   if (refused) {
@@ -109,9 +110,20 @@ export async function runCommandsLocally ({ target, cwd, dir, result, clock, sig
   // Inside the fence /tmp is private; a TMPDIR naming a host path would not exist.
   const env = { ...childEnvironment('none'), HOME: os.homedir(), ...(wrap ? { TMPDIR: '/tmp' } : {}), ...(runId ? { DEVPANEL_RUN_ID: runId } : {}) }
   const spawn = c => ({ ...(wrap ? wrap('/bin/sh', ['-c', c.run]) : { command: '/bin/sh', args: ['-c', c.run] }), env })
+  const once = (c) => runOne({ command: c, cwd, dir, clock, signal, spawn })
+  // Inside the fence only the candidate is there to read: the stored results lie in it while its test command runs.
+  // Commands before it may have written there, so its name is one they cannot know, and it is made new (no link is followed).
+  let storedFile = null
+  const put = async (text) => {
+    const file = path.join(cwd, `.devpanel-results-${crypto.randomUUID()}.json`)
+    await fs.writeFile(file, text, { encoding: 'utf8', flag: 'wx' })
+    return (storedFile = file)
+  }
+  const test = (c) => stored?.covers(c) ? stored.run(c, once, put) : once(c)
   try {
-    await runCommandSet({ commands: target.commands, result, signal, afterStep, run: (command) => instanceStep(command, (c) => runBusy(c, () => runOne({ command: c, cwd, dir, clock, signal, spawn }), { clock, signal, onWait: onDriveWait, host: LOCAL_HOST, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host: LOCAL_HOST, signal }) })
+    await runCommandSet({ commands: target.commands, result, signal, afterStep, run: (command) => instanceStep(command, (c) => runBusy(c, () => test(c), { clock, signal, onWait: onDriveWait, host: LOCAL_HOST, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host: LOCAL_HOST, signal }) })
   } finally {
+    if (storedFile) await fs.rm(storedFile, { force: true }).catch(() => {})
     for (const command of target.finallyCommands ?? []) result.commands.push(await runOne({ command, cwd, dir, clock, spawn }))
   }
   judge(result)

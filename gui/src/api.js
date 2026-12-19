@@ -175,11 +175,11 @@ export const api = {
   liveOutput: (project, id, runId, invocationId, query = 0) =>
     request(`/api/projects/${enc(project)}/issues/${enc(id)}/runs/${enc(runId)}/live/${enc(invocationId)}${liveQuery(query)}`),
 
-  /** `configHash` binds the start to the preview the operator actually read; `configInputs`, the preview's too, lets a refusal name what changed. */
+  /** `configHash` binds the start to the preview the operator actually read; `configInputs`, the preview's too, lets a refusal name what changed; `modulesScope` is the list of modules it showed. */
   /** `pregate` is `{ override: true, reason }` only when an operator starts Triage past a pre-gate hold. */
-  startRun: (project, id, playbook, configHash = null, runOptions = {}, pregate = null, configInputs = null) => request(`/api/projects/${enc(project)}/issues/${enc(id)}/runs`, {
+  startRun: (project, id, playbook, configHash = null, runOptions = {}, pregate = null, configInputs = null, modulesScope = null) => request(`/api/projects/${enc(project)}/issues/${enc(id)}/runs`, {
     method: 'POST',
-    body: JSON.stringify({ playbook, configHash, configInputs, runOptions, ...(pregate ? { pregate } : {}) })
+    body: JSON.stringify({ playbook, configHash, configInputs, ...(modulesScope ? { modulesScope } : {}), runOptions, ...(pregate ? { pregate } : {}) })
   }),
   /** The decision provider's newest assessment of an issue, with proposals; asks nothing. */
   pregate: (project, id) => request(`/api/projects/${enc(project)}/issues/${enc(id)}/pregate`),

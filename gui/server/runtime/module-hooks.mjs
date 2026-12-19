@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { collectionMatcher } from './modules-tier.mjs'
+import { isResultPath } from './fingerprint.mjs'
 import { runProcess } from './process.mjs'
 
 /*
@@ -19,16 +20,34 @@ import { runProcess } from './process.mjs'
  *     "subscribers":  [{ "module", "hook", "parameters" }] }
  *
  * Anything else is a failed reading, and a failed reading never means "no subscribers".
+ *
+ * Two more lists are optional, and each stands on its own: one that is absent or malformed is
+ * said so (`state`), and the hooks beside it stay usable.
+ *
+ *   "dependencies": [{ "module", "dependsOn" }]   a module's direct dependencies, one entry each
+ *   "contents":     [{ "module", "identity" }]    what a stored selftest result of these bytes
+ *                                                 would carry as its content (stored-results.mjs)
+ *
+ * Both are the framework's own answer: the panel looks modules up in them and computes neither.
  */
 
 const isString = (v) => typeof v === 'string' && v.length > 0
+
+/** One optional list of the reading: `{ state: read, list }`, or `absent` / `invalid` with the reason. */
+function optionalList (value, name, keys) {
+  if (value === undefined) return { state: 'absent', reason: `the reader prints no ${name}` }
+  if (!Array.isArray(value)) return { state: 'invalid', reason: `the reader's ${name} is not an array` }
+  const bad = value.findIndex((v) => !v || typeof v !== 'object' || keys.some((k) => !isString(v[k])))
+  if (bad >= 0) return { state: 'invalid', reason: `${name}[${bad}] needs ${keys.join(' and ')} strings` }
+  return { state: 'read', list: value.map((v) => Object.fromEntries(keys.map((k) => [k, k === 'identity' ? v[k] : v[k].replace(/\/+$/, '')]))) }
+}
 
 /** The reader's output, validated; throws with the reason. */
 export function parseReading (text) {
   let data
   try { data = JSON.parse(String(text ?? '').trim()) } catch (error) { throw new Error(`the hook reader printed no JSON object (${error.message})`) }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('the hook reader printed something other than one JSON object')
-  const extra = Object.keys(data).filter((k) => !['declarations', 'subscribers'].includes(k))
+  const extra = Object.keys(data).filter((k) => !['declarations', 'subscribers', 'dependencies', 'contents'].includes(k))
   if (extra.length) throw new Error(`the hook reader printed unknown keys: ${extra.join(', ')}`)
   if (!Array.isArray(data.declarations) || !Array.isArray(data.subscribers)) throw new Error('the hook reader must print declarations and subscribers as arrays')
   data.declarations.forEach((d, i) => {
@@ -38,7 +57,11 @@ export function parseReading (text) {
     if (!s || !isString(s.module) || !isString(s.hook) || typeof s.parameters !== 'string') throw new Error(`subscribers[${i}] needs module, hook and parameters strings`)
   })
   const strip = (m) => m.replace(/\/+$/, '')
+  const contents = optionalList(data.contents, 'contents', ['module', 'identity'])
+  const twice = contents.list?.find((c, i) => contents.list.findIndex((d) => d.module === c.module) !== i)
   return {
+    dependencies: optionalList(data.dependencies, 'dependencies', ['module', 'dependsOn']),
+    contents: twice ? { state: 'invalid', reason: `contents names ${twice.module} twice` } : contents,
     declarations: data.declarations.map((d) => ({ module: strip(d.module), hook: d.hook, signature: d.signature })),
     subscribers: data.subscribers.map((s) => ({ module: strip(s.module), hook: s.hook, parameters: s.parameters }))
   }
@@ -110,7 +133,7 @@ export function combinedSets (affected) {
  * candidate's (`from`, the run's worktree at the revision): the tree a subscriber drive tests
  * and a subscriber reading reads. Returns `{ tree, identity }`.
  */
-export async function composeTree ({ project, memberPath, frameworkCollections, from, into, revision, signal = null }) {
+export async function composeTree ({ project, memberPath, frameworkCollections, from, into, revision, baseline = new Map(), signal = null }) {
   await fs.rm(into, { recursive: true, force: true })
   await fs.mkdir(into, { recursive: true })
   const tar = `${into}.tar`
@@ -138,7 +161,9 @@ export async function composeTree ({ project, memberPath, frameworkCollections, 
   for (const entry of await fs.readdir(from, { withFileTypes: true })) {
     if (!isFramework(entry.name)) continue
     await fs.rm(path.join(into, entry.name), { recursive: true, force: true })
-    await fs.cp(path.join(from, entry.name), path.join(into, entry.name), { recursive: true, dereference: true })
+    // A stored result a seat wrote into the candidate is no part of it (fingerprint.mjs candidateProjection).
+    await fs.cp(path.join(from, entry.name), path.join(into, entry.name), { recursive: true, dereference: true,
+      filter: (src) => { const rel = path.relative(from, src).split(path.sep).join('/'); return baseline.has(rel) || !isResultPath(rel, frameworkCollections) } })
     replaced.push(entry.name)
   }
   return { tree: into, identity: { project, sourceHead, revision, frameworkFrom: 'candidate', replaced: replaced.sort(), dropped: removed.filter((n) => !replaced.includes(n)).sort() } }

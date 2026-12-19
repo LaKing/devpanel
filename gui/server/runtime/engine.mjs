@@ -28,6 +28,7 @@ import { EngineCheckTiming } from './engine/check-timing.mjs'
 import { EngineCheckCandidate } from './engine/check-candidate.mjs'
 import { EngineStageInstance } from './engine/stage-instance.mjs'
 import { EngineRevisionModules } from './engine/revision-modules.mjs'
+import { EngineStoredDrive } from './engine/stored-drive.mjs'
 import { EngineRunTurn } from './engine/run-turn.mjs'
 import { EngineTurnPrompt } from './engine/turn-prompt.mjs'
 import { EngineTurnBriefs } from './engine/turn-briefs.mjs'
@@ -105,6 +106,12 @@ export class Engine {
     // A record from before interrupted turns were kept: read them off its journal, once.
     if (!Array.isArray(this.run.interruptedTurns)) this.run.interruptedTurns = interruptedFromEvents((await store.inspectRunJournal(this.issuePath, this.runId)).events, this.run)
     this.applyControlOverrides()
+    // A run started by older code names no collections for the rule that keeps a seat-written result out of its candidate.
+    const ws = this.run.workspace
+    if (ws?.path && !ws.resultCollections) {
+      const collections = (this.run.checkRefresh?.target ?? this.snapshot?.checks?.target)?.modules?.collections ?? this.run.modules?.base?.collections
+      if (collections) ws.resultCollections = collections
+    }
     // A run first loaded by code that records review rounds: the rounds it had already decided are
     // never counted (only rounds decided from now on are). Read before recovery can adopt a turn.
     if (this.run.reviewRounds === undefined && this.snapshot?.reviewPolicy) {
@@ -197,4 +204,4 @@ export class Engine {
   }
 }
 
-installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineRunTurn, EngineTurnPrompt, EngineTurnBriefs, EngineTurnLaunch, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineDriveGuards, EngineDriveTurn, EngineDriveRelease, EngineFinalize, EngineReturns, EngineClosure, EngineClosureEvidence, EngineClosureRecord, EngineClosureDelivery)
+installParts(Engine, EngineIntegrity, EngineTurnSupport, EngineCycleWaits, EngineRecovery, EngineFence, EngineCheckTiming, EngineCheckCandidate, EngineStageInstance, EngineRevisionModules, EngineStoredDrive, EngineRunTurn, EngineTurnPrompt, EngineTurnBriefs, EngineTurnLaunch, EngineControl, EngineOperatorActions, EngineConsult, EngineFailures, EngineReviews, EngineCoordinatorEffects, EngineDrive, EngineDriveGuards, EngineDriveTurn, EngineDriveRelease, EngineFinalize, EngineReturns, EngineClosure, EngineClosureEvidence, EngineClosureRecord, EngineClosureDelivery)

@@ -12,7 +12,7 @@ import { modulesErrors, modulesTarget } from '../server/infrastructure.mjs'
 import { failedModuleTests, failedModulesWords, gateReason, gatingResult, inconclusiveBase, testedNothing } from '../server/runtime/baseline-failures.mjs'
 import { explainRun } from '../server/runtime/run-explanation.mjs'
 import { checkSummary } from '../server/runtime/check-summary.mjs'
-import { affectedModules, affectedModulesNotice, changedModules, countsForClosure, driveFilters, exitedOnItsOwn, failedFilters, failedInTests, isTestCommand, lintFiles, moduleChecksums, moduleOf, modulesDrive, modulesSelftestFailures, revisionFiles } from '../server/runtime/modules-tier.mjs'
+import { affectedModules, affectedModulesNotice, changedModules, countsForClosure, driveFilters, exitedOnItsOwn, failedFilters, failedInTests, isTestCommand, lintFiles, moduleChecksums, moduleOf, modulesDrive, modulesSelftestFailures, revisionFiles, widenAffected, extraLimit, moduleScope, scopeDifference, shownScope } from '../server/runtime/modules-tier.mjs'
 import { fingerprint, workspaceProjection } from '../server/runtime/fingerprint.mjs'
 
 export const name = 'modules tier — module mapping, the union with the triage list, unlisted, checksums and changed modules, the drive\'s order, its recording, no base drive, and the coding playbooks\' default'
@@ -416,6 +416,28 @@ export default async function (t) {
       const told = (run.authorPrompts.find((p) => p.round === 1)?.prompt ?? '').replace(/\s+/g, '')
       t.ok('the author is told the failed module and test, read from the failed command\'s report', told.includes('"module":"@c/a"') && told.includes('"test":"a/saves"') && told.includes('"by":"test-names"'), told.slice(told.indexOf('"failed"'), told.indexOf('"failed"') + 400))
       await releaseWorkspace(run.engine)
+    }
+
+    t.section('beyond the affected modules: the dependents the framework names, else the rest of the tree, with its own limit')
+    {
+      const tree = { '@c/a': 1, '@c/b': 1, '@c/z': 1 }
+      const affected = () => ({ triage: [], fromPaths: ['@c/a'], modules: ['@c/a'], core: null, viaHooks: [] })
+      const read = widenAffected(affected(), { dependencies: { state: 'read', list: [{ module: '@c/b', dependsOn: '@c/a' }, { module: '@c/z', dependsOn: '@c/b' }, { module: 'gone/x', dependsOn: '@c/a' }] }, checksums: tree })
+      t.eq('direct dependents only, in this tree only', [read.dependents.modules, read.extra], [[{ module: '@c/b', of: ['@c/a'] }], null])
+      t.eq('they are tested, and marked for the selftests alone', driveFilters({}, read), [{ module: '@c/a', filter: '@c/a' }, { module: '@c/b', filter: '@c/b', testOnly: true }])
+      const wide = widenAffected(affected(), { dependencies: null, checksums: tree })
+      t.eq('not read: every other module, apart', [wide.dependents.state, wide.extra.modules, driveFilters({}, wide).map((f) => f.filter)], ['not-read', ['@c/b', '@c/z'], ['@c/a']])
+      t.eq('nothing affected, nothing added', widenAffected({ ...affected(), modules: [], fromPaths: [] }, { checksums: tree }).extra, null)
+      t.eq('limit with fullSuite: the one it declares', extraLimit({ instance: { fullSuite: { test: { timeoutSeconds: 5400 } } } })(90), 5400)
+      t.eq('limit without fullSuite: the formula, capped', [extraLimit({})(900), extraLimit({})(90000)], [900, 3600])
+      const stored = { mode: 'results' }
+      const many = (over) => modulesDrive({ kind: 'ssh', modules: declared({ test: { id: 'module-selftest', run: 's {{filters}}', timeoutSeconds: 600, timeoutSecondsPerFilter: 600 }, browser: { id: 'browser', run: 'b {{filters}}' }, ...over }) }, { affected: { modules: ['@c/b', '@c/z'], core: null }, files: [], stored, testOnly: true, limitSeconds: extraLimit({}) }).target.commands
+      t.eq('the extra drive: the selftests alone, under that limit', many().slice(3).map((c) => [c.id, c.run, c.timeoutSeconds]), [['module-selftest-1', 's --results={{results}} \'@c/b\' \'@c/z\'', 1800]])
+      const scope = moduleScope({ target: { kind: 'ssh', modules: declared() }, affected: wide, hooks: { state: 'undeclared' }, revision: 'r1', stored: { supported: true } })
+      const later = moduleScope({ target: { kind: 'ssh', modules: declared() }, affected: read, hooks: { state: 'read' }, revision: 'r2', stored: { supported: true } })
+      t.eq('two scopes compared: what came, what went, the revision', ((d) => [d.added, d.removed, d.extra, d.revision])(scopeDifference(scope, later)), [['@c/b'], [], { before: 2, after: 0, added: [], removed: ['@c/b', '@c/z'] }, { before: 'r1', after: 'r2' }])
+      t.eq('the same scope has no difference', scopeDifference(scope, scope), null)
+      t.eq('what a start sends back is checked', [shownScope(scope).extra.count, shownScope({ id: 'x', modules: [] }), shownScope('no')], [2, null, null])
     }
 
     t.section('every command passed but a selftest report could not be read: inconclusive, no author round, said in words')

@@ -11,6 +11,8 @@ import { fetchFromStore, isStoreOf } from './git-store.mjs'
 import { acquire, LockHeld } from './lock.mjs'
 import { issueMoved } from '../issue-locks.mjs'
 import { hostPlatform } from './platform.mjs'
+import { isResultPath, resultCollectionsOf, resultPathsOf } from './fingerprint.mjs'
+import { storedResultRefusal } from './source-delivery.mjs'
 
 /*
  * Integration: an operator's approval, bound to a revision and a target,
@@ -191,6 +193,15 @@ async function integrateRunUnserialised ({ issuePath, runId, project, projectPat
     for (const wt of occupants) {
       const dirty = (await run('git', ['-C', wt, 'status', '--porcelain', '--untracked-files=no'])).stdout.split(NL).filter(Boolean).length
       if (dirty > 0) throw refuse(`${branch} is checked out in ${wt} with ${dirty} modified tracked path(s); publishing would leave that working tree inconsistent. Commit or stash them first`)
+    }
+    // A commit older code made may hold a stored selftest result a seat wrote: never integrated (fingerprint.mjs).
+    const collections = resultCollectionsOf(runRecord)
+    const base = delivery.sourceBase ?? runRecord.workspace?.baseCommit
+    if (collections && base) {
+      const listed = async (...args) => (await run('git', ['-C', source, ...args], { maxBuffer: 256 * 1024 * 1024 })).stdout.split(String.fromCharCode(0)).filter(Boolean)
+      const tracked = new Set((await listed('ls-tree', '-r', '--name-only', '-z', base)).filter((p) => isResultPath(p, collections)))
+      const results = resultPathsOf(await listed('diff', '--name-only', '-z', '--no-renames', base, delivery.commit), collections, tracked)
+      if (results.length) throw refuse(storedResultRefusal(results))
     }
     temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-integrate-'))
     await run('git', ['-C', source, 'worktree', 'add', '--detach', '--quiet', temporary, expectedTargetHead])

@@ -7,6 +7,12 @@ import { failed } from './failed.mjs'
 import { blocked } from './blocked.mjs'
 
 /** A wait for a full verification (cycle-gates.mjs): a wait, not a pause; nothing to answer, it ends at the thaw. */
+export function contentWaitStanding ({ since, holders }) {
+  const who = holders.map((h) => `run ${h.runId}${h.kind === 'extra' ? ', whose check is testing the other modules of its tree' : ` (${h.kind} drive)`}`).join(', ')
+  return { tone: 'waiting', headline: 'Waiting for another run to finish testing the same module content',
+    detail: `Its check waits for ${who} (since ${String(since ?? '').slice(11, 19)} UTC): one content is tested by one run at a time. It takes that run's result, or tests the module itself when that run fails or stops. The wait does not count toward the run's time limit.` }
+}
+
 export function cycleWaitStanding (cycleWait) {
   return { tone: 'waiting', headline: `Waiting for full verification ${cycleWait.cycleId ?? ''} before its ${cycleWait.kind === 'drive' ? 'drive' : 'delivery'}`.replace('  ', ' '),
     detail: cycleWait.kind === 'drive'
@@ -112,6 +118,7 @@ export function standingOf (run, { outputs, active, ownership, liveCheckSince = 
       }
       // A wait for a full verification (cycle-gates.mjs): a wait, not a pause; nothing to answer, it ends at the thaw.
       if (run.cycleWait && !active.length) return cycleWaitStanding(run.cycleWait)
+      if (run.contentWait && !active.length) return contentWaitStanding(run.contentWait)
       const working = active.map((a) => ROLE(a.role))
       const doing = working.length ? `${Cap(working.join(' and '))} ${working.length === 1 ? 'is' : 'are'} working.` : 'Between turns.'
       // After a delivery return the author is reconciling a conflict with the project; the later of the two returns is what the run is doing.
