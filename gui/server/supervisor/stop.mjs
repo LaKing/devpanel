@@ -40,13 +40,16 @@ export function stopPart (sup) {
    * what they are asking for. A run that is preflighting stops too: the probes
    * are abandoned rather than paid for.
    */
-  async function stop ({ project, issueId, runId, wait = false, actor = null }) {
+  async function stop ({ project, issueId, runId, wait = false, actor = null, origin = 'operator' }) {
     const record = sup.active.get(sup.key(project, issueId))
 
     if (!record || record.runId !== runId) return stopUnowned({ project, issueId, runId })
 
     // Who stopped it, for a record that names it (an engine program's: the full verification's interruption).
-    if (actor && !record.stopping) record.stopActor = actor
+    if (!record.stopping) {
+      record.stopActor = actor || 'operator'
+      record.stopOrigin = origin
+    }
     await beginStop(record)
 
     if (wait) {
@@ -73,10 +76,23 @@ export function stopPart (sup) {
     record.stoppedBy = stoppedBy
     const target = record.engine ?? record.reservation
     target.run.status = 'stopping'
-    await store.writeRun(record.issuePath, runId, target.run)
-    sup.emit?.({ type: 'stopping', project, issueId, runId, phase: record.phase })
+    // Keep a request even when the interrupted writer ends in quarantine.
+    // stoppedBy is reserved for automatic resumption after a service shutdown.
+    const request = { at: new Date().toISOString(), actor: stoppedBy ?? record.stopActor ?? 'operator',
+      origin: stoppedBy ? 'service' : record.stopOrigin ?? 'operator', phase: record.phase }
+    target.run.stopRequests ??= []
+    target.run.stopRequests.push(request)
+    // Queue the writes in the run's usual order. Abort before yielding: a
+    // completed preview could otherwise admit a cycle during the journal write.
+    const saved = record.engine ? record.engine.saveRun() : sup.writeReservation(record)
+    const event = { type: 'stop-requested', ...request }
+    const logged = (record.engine ? record.engine.appendEvent(event) : store.appendEvent(record.issuePath, runId, event)).catch(error => {
+      console.warn('[devpanel] stop request saved on the run only', { runId, error: error.message })
+    })
     record.controller.abort()
     record.engine?.cancel(stoppedBy ?? 'requested')
+    sup.emit?.({ type: 'stopping', project, issueId, runId, phase: record.phase })
+    await Promise.all([saved, logged])
   }
 
   /**

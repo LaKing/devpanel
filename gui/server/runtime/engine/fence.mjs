@@ -56,7 +56,7 @@ export class EngineFence {
       // Runs provisioned before 0d: the source repository's `.git` read-only,
       // so worker `git status/diff/log` keep working, staging does not.
       readOnly: [...(writer ? [] : [ws.path]), ...(repo && !writer ? [repo.worker] : []), ...(repo ? [path.join(repo.engine, 'objects')] : []),
-        ...roots, ...(!repo && ws.source?.repository ? [ws.source.repository] : []), ...relatedSnapshots(ws)],
+        ...new Set([...roots, ...relatedSnapshots(ws)]), ...(!repo && ws.source?.repository ? [ws.source.repository] : [])],
       entries: isFile ? [entry] : [],
       panelRoot
     }
@@ -145,7 +145,7 @@ export class EngineFence {
       networkAccess: Boolean(this.snapshot.infrastructure),
       // checks/ beside evidence/: the full per-command logs. Read-only like it; without them seats asked the
       // operator whether a criterion could be accepted on the summary, because the names they needed were only there.
-      allowedRoots: [...(t.allowedRoots ?? []), path.join(store.runDir(this.issuePath,this.runId), 'evidence'), path.join(store.runDir(this.issuePath,this.runId), 'checks'), ...(this.run.workspace?.scratchPath ? [this.snapshot.tactic && role ? path.join(this.run.workspace.scratchPath,role) : this.run.workspace.scratchPath] : [])],
+      allowedRoots: [...(t.allowedRoots ?? []), ...relatedSnapshots(this.run.workspace), path.join(store.runDir(this.issuePath,this.runId), 'evidence'), path.join(store.runDir(this.issuePath,this.runId), 'checks'), ...(this.run.workspace?.scratchPath ? [this.snapshot.tactic && role ? path.join(this.run.workspace.scratchPath,role) : this.run.workspace.scratchPath] : [])],
       liveCheckout: this.projectPath ?? null,
       liveCheckoutAliases: this.projectAlias ? [this.projectAlias] : [],
       worktree: this.run.workspace?.path ?? null,

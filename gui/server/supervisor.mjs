@@ -3,7 +3,7 @@ import { projectsRoot } from './project-path.mjs'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { resumeRun, worktreeDiffDelivery } from './runtime/launch.mjs'
-import { gitStoreDir } from './runtime/git-store.mjs'
+import { runGitStoreDir } from './runtime/git-store.mjs'
 import { fencePolicy } from './runtime/confinement-policy.mjs'
 import { hostPlatform } from './runtime/platform.mjs'
 import { createAvailabilityStore } from './runtime/failure.mjs'
@@ -93,7 +93,7 @@ export function createSupervisor ({
   // full verification freezes whole (run-exclusivity.mjs wholeFreeze); injected by tests.
   seatFencePolicy = (p) => fencePolicy({ platform: p }),
   // Where a run's base snapshot is written (runtime/git-store.mjs): a start during a cycle needs one (original AC7).
-  gitStoreOf = (project) => gitStoreDir(project)
+  gitStoreOf = (project, snapshot) => runGitStoreDir(project, snapshot, { root: issues.ISSUES_DIR })
 } = {}) {
   // What this function shares with its parts (./supervisor/): parameters first, then its own state and functions,
   // then each part's (installed before the return). A part reads all of it as `sup.name`.

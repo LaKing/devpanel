@@ -292,8 +292,12 @@ export default async function (t) {
     t.eq('every number is unique', new Set(numbers).size, numbers.length)
     t.eq('numbers are contiguous from 000', numbers.join(','), numbers.map((_, i) => String(i).padStart(3, '0')).join(','))
     t.eq('a slug may repeat', steps.filter((s) => s.slug === 'audit-plan').length, 4)
-    for (const s of steps.slice(0, 3)) {
-      t.eq(`${s.id} holds only response.md`, await f.filesIn(s.id), ['response.md'])
+    // The order of concurrent reservations is unspecified. Check every folder
+    // and its own response, regardless of which slug received each number.
+    t.eq('all concurrent steps were created', steps.map(s => s.name).sort(), [...names].sort())
+    for (const s of steps) {
+      t.eq(`step ${s.number} holds only response.md`, await f.filesIn(s.id), ['response.md'])
+      t.eq(`step ${s.number} has its own response`, await fs.readFile(path.join(s.path, 'response.md'), 'utf8'), `# ${s.name}`)
     }
   }
 

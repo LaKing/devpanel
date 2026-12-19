@@ -17,7 +17,16 @@ async function streamedHash (args) {
 
 // Re-read engine-owned launch inputs; a new preview ID or a model's assertion
 // that something changed is not evidence that a persistent failure was fixed.
-export async function inspectLaunchState ({ projectPath, workspace = {}, configHash, listLimit = GIT_OUTPUT_LIMIT }) {
+export const inspectLaunchState = options => inspectInputs(options, true)
+
+// The start path needs only a refusal. It has no persistent launch guard
+// to update. Never return an input key built without the binary diff.
+export async function inspectBaseConditions (options) {
+  const { code, dirtyPaths, blockedReason } = await inspectInputs(options, false)
+  return { code, dirtyPaths, blockedReason }
+}
+
+async function inspectInputs ({ projectPath, workspace = {}, configHash, listLimit = GIT_OUTPUT_LIMIT }, withKey) {
   // Two runners: one bound to the project, one free — classification has to ask
   // a NESTED repository for its own HEAD.
   const raw = async (args) => (await gitRead('git', args, {
@@ -42,7 +51,7 @@ export async function inspectLaunchState ({ projectPath, workspace = {}, configH
     }
     const ref = typeof base === 'object' ? (await git(['rev-parse', '--verify', `${base.commit}^{commit}`])).trim() : head
     const excludes = workspace.excludes ?? []
-    const diff = base === 'working-tree' ? await streamedHash(['-C', projectPath, 'diff', '--binary', 'HEAD', '--', ...snapshotPathspec(excludes)]) : null
+    const diff = withKey && base === 'working-tree' ? await streamedHash(['-C', projectPath, 'diff', '--binary', 'HEAD', '--', ...snapshotPathspec(excludes)]) : null
     const untracked = []
     if (base === 'working-tree') {
       // One classification, shared with the snapshot the launch would build, so a
@@ -57,8 +66,9 @@ export async function inspectLaunchState ({ projectPath, workspace = {}, configH
       if (scan.unstable.length) {
         return { key: hash({ projectPath, base, condition: 'MOVING_WORKTREE', at: Date.now() }), code: 'MOVING_WORKTREE', resolvableBy: 'operator', blockedReason: `the working tree changed while it was being read (${scan.unstable[0].path}: ${scan.unstable[0].reason}); a base cut from it would not be the tree anyone inspected.` }
       }
-      untracked.push(...scan.entries)
+      if (withKey) untracked.push(...scan.entries)
     }
+    if (!withKey) return {}
     // `head` and the key travel together: the key proves whether the source
     // moved, the head says what it was when it was read.
     return { key: hash({ configHash, projectPath, base, ref, diff, untracked }), head, base, ref }

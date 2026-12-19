@@ -92,6 +92,7 @@ export function summariseRun (detail) {
     budgets: detail.budgets ?? null,
     metrics: detail.metrics ?? null,
     reviewRounds: detail.reviewRounds ?? [],
+    ...(detail.extensionDenied ? { extensionDenied: detail.extensionDenied } : {}),
     currentRevision: detail.currentRevision ?? null,
     approvals: (detail.approvals ?? []).map((a) => ({ role: a.role, step: a.step, appliesToCurrentRevision: a.appliesToCurrentRevision })),
     outstandingFindings: (detail.outstandingFindings ?? []).map((f) => ({ id: f.id, severity: f.severity, blocking: f.blocking, source: f.source ?? null, description: clip(f.description, 200) })),

@@ -45,6 +45,37 @@ export default async function (t) {
     t.eq('but identical repeats are fine', r2.valid, true)
   }
 
+  t.section('one explicit authorArtifact envelope still has to satisfy the frozen author contract')
+  {
+    const body = { summary: 'A "quoted" {result} and a newline\n', resolves: ['A'], basedOnRevision: 'rev', notes: 'checked' }
+    const wrap = (authorArtifact) => fence(JSON.stringify({ authorArtifact }, null, 2))
+    const read = text => extractOutput(text, 'authorArtifact', { root })
+    const one = await read('Done.\n' + wrap(body).replaceAll('\n', '\r\n'))
+    t.eq('the summary, references and starting revision arrive unchanged', one.output, body)
+    t.eq('the envelope is recorded in diagnostics', [one.valid, one.diagnostics.unwrapped], [true, [0]])
+    const plain = await read(fence(JSON.stringify(body)))
+    t.eq('normal answers keep their original diagnostics', plain.diagnostics.unwrapped, undefined)
+    t.eq('two different answers still require repair', (await read(wrap(body) + NL + fence('{"summary":"other"}'))).classification, 'ambiguous-output')
+    t.eq('matching direct and enveloped answers agree', (await read(fence(JSON.stringify(body)) + NL + wrap(body))).valid, true)
+    for (const [label, text] of [
+      ['a sibling would be lost', fence(JSON.stringify({ authorArtifact: body, ownerHolds: [] }))],
+      ['a second layer', wrap({ authorArtifact: body })],
+      ['a wrong field type', wrap({ ...body, notes: [] })],
+      ['missing summary', wrap({ notes: 'incomplete' })],
+      ['additional fields', wrap({ ...body, changedFiles: [] })],
+      ['no object inside', wrap(null)],
+      ['a bare example', JSON.stringify({ authorArtifact: body })],
+      ['an unclosed fence', wrap(body).slice(0, -3)],
+      ['another object inside the fence', fence(JSON.stringify({ authorArtifact: body }) + '\n{"summary":"other"}')],
+      ['duplicate envelope keys', fence('{"authorArtifact":{}, "authorArtifact":{"summary":"chosen"}}')],
+      ['duplicate inner keys', fence('{"authorArtifact":{"summary":"one","summ\\u0061ry":"two"}}')]
+    ]) t.eq(label + ' still needs a repair', (await read(text)).valid, false)
+    const reviewer = { verdict: 'approved', artifactRevision: null, findings: [] }
+    t.eq('an auditor verdict is outside the author rule', (await extractOutput(fence(JSON.stringify({ reviewResult: reviewer })), 'reviewResult', { root })).valid, false)
+    const contracts = { hash: 'test-stricter-author', defs: { authorArtifact: { type: 'object', required: ['summary', 'details'], properties: { summary: {}, details: {} } } } }
+    t.eq('a stricter snapshot still governs', (await extractOutput(wrap(body), 'authorArtifact', { contracts })).error, 'missing details')
+  }
+
   t.section('4. an example block does not compete with the real answer')
   {
     const example = fence(JSON.stringify({ example: true, note: 'this is the shape' }))
@@ -69,11 +100,11 @@ export default async function (t) {
     t.ok('a length violation names the actual length and how much to cut', /\/prompt must NOT have more than 2400 characters \(it has 2950; shorten by at least 550\)/.test(long.error), long.error)
   }
 
-  t.section('5a. the last repair of a handoff may miss the limit by a little, while converging')
+  t.section('5a. a single handoff may miss only the length limit by a little')
   {
     const handoff = (n, extra = {}) => fence(JSON.stringify({ targetRole: 'author', prompt: 'x'.repeat(n), ...extra }))
     const attempt = (n) => ({ output: { prompt: 'x'.repeat(n) } })
-    const judge = (text, earlier, contract = 'handoff') => extractOutput(text, contract, { root, lastRepairOf: earlier })
+    const judge = (text, earlier, contract = 'handoff') => extractOutput(text, contract, { root, earlierAttempts: earlier })
 
     const landed = await judge(handoff(2402), [attempt(2700), attempt(2450)])
     t.eq('the recorded 2402-character case is accepted', landed.valid, true, landed.error)
@@ -89,9 +120,8 @@ export default async function (t) {
     }
     await refused('one past the tolerance', handoff(2521), [attempt(2700)])
     await refused('far over the limit, though shrinking', handoff(3000), [attempt(4000), attempt(3500)])
-    await refused('no shrinking: the same length again', handoff(2402), [attempt(2410), attempt(2402)])
-    await refused('no shrinking: it grew and came back', handoff(2402), [attempt(2410), attempt(2420)])
-    await refused('nothing to compare with', handoff(2402), [{ output: null }])
+    t.eq('no further repair after a small miss', (await judge(handoff(2406), [attempt(2634)])).valid, true)
+    await refused('multiple oversized objects', handoff(2406) + '\n' + handoff(2407), [])
     await refused('another violation beside the length', handoff(2402, { extra: true }), [attempt(2450)])
     const triage = { fit: true, issuePresent: true, reasoning: 'r', autonomy: { verdict: 'autonomous', reason: 'r' }, acceptanceCriteria: [{ id: 'AC1', statement: 's', verifiable: true }], firstHandoff: { targetRole: 'author', prompt: 'x'.repeat(2402), windowDecision: 'keep' } }
     const first = await refused('firstHandoff is another contract', fence(JSON.stringify(triage)), [{ output: { firstHandoff: { prompt: 'x'.repeat(2450) } } }], 'triageResult')
@@ -101,17 +131,15 @@ export default async function (t) {
     const emoji = '😀'
     const mixed = (emojis, plain) => emoji.repeat(emojis) + 'x'.repeat(plain)
     const prompted = (prompt) => fence(JSON.stringify({ targetRole: 'author', prompt }))
-    const earlierMixed = (emojis, plain) => ({ output: { prompt: mixed(emojis, plain) } })
-    await refused('counted in characters [2450, 2450, 2460] does not converge, though its UTF-16 lengths shrink', handoff(2460), [earlierMixed(150, 2300), earlierMixed(50, 2400)])
     const converging = await judge(prompted(mixed(121, 2281)), [attempt(2700), attempt(2450)])
     t.eq('a converging 2402 characters in 2523 UTF-16 units is accepted', converging.valid, true, converging.error)
     t.eq('and is recorded in characters', converging.tolerated, { path: '/prompt', limit: 2400, length: 2402, lengths: [2700, 2450, 2402] })
     t.eq('the tolerance edge counted in characters is accepted', (await judge(prompted(mixed(200, 2320)), [attempt(2700)])).valid, true)
     await refused('one past the tolerance counted in characters', prompted(mixed(200, 2321)), [attempt(2700)])
 
-    const notLast = await extractOutput(handoff(2402), 'handoff', { root })
-    t.eq('an attempt with repair left is refused and repaired', notLast.valid, false)
-    t.ok('and told the stated limit', /must NOT have more than 2400 characters \(it has 2402; shorten by at least 2\)/.test(notLast.error), notLast.error)
+    const initial = await extractOutput(handoff(2462), 'handoff', { root })
+    t.eq('no repair for the recorded first attempt', initial.tolerated.lengths, [2462])
+    t.eq('whole prompt retained', initial.output.prompt.length, 2462)
   }
 
   t.section('6. no JSON at all is classified as no structured output')

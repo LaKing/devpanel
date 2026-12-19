@@ -1,3 +1,4 @@
+import { revisionPreflight } from './preflight.mjs'
 // Engine part: a turn's recorded context and the first sections of its prompt (runTurn's steps).
 import path from 'node:path'
 import { checkSummary } from '../check-summary.mjs'
@@ -133,6 +134,10 @@ export class EngineTurnPrompt {
     const { step, repair, coordinationOnly, readAccess, turnScratch, append } = turn
     // The intent overlay: what this kind of work asks of this step. From the
     // snapshot, like everything else, so a run keeps the intent it started with.
+    const planning = turn.phase.id === 'plan-review' && step.output === 'authorArtifact' && !step.recordsRevision
+    if ((step.recordsRevision || planning) && !repair && !coordinationOnly && this.snapshot.tactic) {
+      append(planning ? 'plan-preflight' : 'revision-preflight', revisionPreflight(turn.ctx, this.acceptedReviews(), { planning }))
+    }
     const guidance = this.snapshot.intent?.guidance?.[step.id]
     if (guidance) append('intent', `## Intent: ${this.snapshot.intent.title}${NL}${this.snapshot.intent.description}${NL}${NL}${guidance.trim()}`)
     const carried = carryForwardBrief(this.run.workspace?.seed)

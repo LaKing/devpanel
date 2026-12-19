@@ -121,6 +121,18 @@ export default async function (t) {
       t.ok('a privileged command needs no unit user', managedRemoteCommand('/opt/c', { id: 'p', kind: 'privileged', run: 'true' }, false, { control: controlDir('/opt/c'), units: {}, confinement: none }).includes('unshare'))
     }
 
+    {
+      const hostDir = await temp('devpanel-settings-stores-')
+      t.eq('no run stores by default', hostSettings({ hostDir }).runGitStores, [])
+      await write(path.join(hostDir, 'settings.json'), JSON.stringify({ runGitStores: ['one.example-project'] }))
+      t.eq('only the configured projects use dedicated stores', hostSettings({ hostDir }).runGitStores, ['one.example-project'])
+      const invalid = await temp('devpanel-settings-stores-invalid-')
+      await write(path.join(invalid, 'settings.json'), JSON.stringify({ runGitStores: ['../other-project'] }))
+      let message
+      try { hostSettings({ hostDir: invalid }) } catch (e) { message = e.message }
+      t.ok('a store must name a project', /runGitStores/.test(message))
+    }
+
     t.section('6. the full verification: the block schedules it, without it the cycle is off')
     {
       const root = await temp('devpanel-settings-fv-root-')
@@ -138,16 +150,17 @@ export default async function (t) {
       t.ok('a zone the runtime does not know is refused', /fullVerification\/timeZone/.test(await refusal({ at: '06:00', timeZone: 'Nowhere/Elsewhere' }) ?? ''))
       t.ok('both keys are required together', /fullVerification/.test(await refusal({ at: '06:00' }) ?? '') && /fullVerification/.test(await refusal({ timeZone: 'Europe/Berlin' }) ?? ''))
       t.ok('a negative delivery count is refused', /afterDeliveries/.test(await refusal({ afterDeliveries: -1 }) ?? ''))
+      t.ok('a negative reminder is refused', /remindAfterDays/.test(await refusal({ remindAfterDays: -1 }) ?? ''))
 
       t.section('6b. the delivery trigger: 10 by default, a block may hold the count alone, 0 turns it off')
-      t.eq('absent: a cycle per 10 deliveries, its waits bounded at 240 minutes', hostSettings({ root, hostDir: path.join(root, 'host-config'), env: {} }).verificationTrigger, { afterDeliveries: 10, maxWaitMinutes: 240 })
-      t.eq('a schedule alone keeps the defaults', hostSettings({ hostDir }).verificationTrigger, { afterDeliveries: 10, maxWaitMinutes: 240 })
+      t.eq('absent: no cycle starts by itself, a reminder after 7 days, its waits bounded at 240 minutes', hostSettings({ root, hostDir: path.join(root, 'host-config'), env: {} }).verificationTrigger, { afterDeliveries: 0, remindAfterDays: 7, maxWaitMinutes: 240 })
+      t.eq('a schedule alone keeps the defaults', hostSettings({ hostDir }).verificationTrigger, { afterDeliveries: 0, remindAfterDays: 7, maxWaitMinutes: 240 })
       const countOnly = await temp('devpanel-settings-fv-count-')
-      await write(path.join(countOnly, 'settings.json'), JSON.stringify({ fullVerification: { afterDeliveries: 0 } }))
-      t.eq('the count alone: no schedule, the trigger as written', [hostSettings({ hostDir: countOnly }).fullVerification, hostSettings({ hostDir: countOnly }).verificationTrigger], [null, { afterDeliveries: 0, maxWaitMinutes: 240 }])
+      await write(path.join(countOnly, 'settings.json'), JSON.stringify({ fullVerification: { afterDeliveries: 3 } }))
+      t.eq('the count alone: no schedule, the trigger as written', [hostSettings({ hostDir: countOnly }).fullVerification, hostSettings({ hostDir: countOnly }).verificationTrigger], [null, { afterDeliveries: 3, remindAfterDays: 7, maxWaitMinutes: 240 }])
       const boundOnly = await temp('devpanel-settings-fv-bound-')
       await write(path.join(boundOnly, 'settings.json'), JSON.stringify({ fullVerification: { maxWaitMinutes: 30 } }))
-      t.eq('the wait bound alone: the count keeps its default', hostSettings({ hostDir: boundOnly }).verificationTrigger, { afterDeliveries: 10, maxWaitMinutes: 30 })
+      t.eq('the wait bound alone: the count keeps its default', hostSettings({ hostDir: boundOnly }).verificationTrigger, { afterDeliveries: 0, remindAfterDays: 7, maxWaitMinutes: 30 })
     }
   } finally {
     await Promise.all(temps.map((d) => fs.rm(d, { recursive: true, force: true })))

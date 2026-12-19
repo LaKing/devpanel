@@ -55,6 +55,11 @@ export class EngineReviews {
       const more = plan(this.snapshot, this.activeSteps(), this.outputs, { skip, ...this.planEvidence() })
       if (batch.some((b) => b.step.role === more?.step?.role)) break
       if (steps ? !concurrentStep(more) : (!concurrentReview(more) || more.phase.id !== next.phase.id || more.round !== next.round || more.recheck !== next.recheck || more.recheckDrive !== next.recheckDrive)) break
+      // Never batch past a release gate, even on a retry where the operator
+      // already answered and only a verifier remains in the staging batch.
+      if (steps && (next.phase.when !== more.phase.when ||
+        (this.snapshot.tactic === 'deployment' &&
+          next.step.id.startsWith('investigate-production-') !== more.step.id.startsWith('investigate-production-')))) break
       batch.push(more)
       skip.add(turnKey(more.phase, more.step, more.round, more.recheck, more.recheckDrive))
     }
@@ -69,8 +74,10 @@ export class EngineReviews {
   async runConcurrently (batch) {
     await this.appendEvent({ type: concurrentStep(batch[0]) ? 'concurrent-steps' : 'concurrent-reviews', phase: batch[0].phase.id, round: batch[0].round, steps: batch.map((t) => ({ stepId: t.step.id, role: t.step.role, attempt: t.attempt })) })
     let settled
-    this.concurrentBatch = true
-    try { settled = await Promise.allSettled(batch.map((t) => this.runTurn(t))) } finally { this.concurrentBatch = false }
+    // A snapshot can identify who noticed a change, but cannot distinguish
+    // which of the simultaneous readers of the same workspace made it.
+    this.concurrentBatch = batch.map((t) => t.step.role)
+    try { settled = await Promise.allSettled(batch.map((t) => this.runTurn(t))) } finally { this.concurrentBatch = null }
     const failure = settled.find((r) => r.status === 'rejected')
     const outcomes = settled.map((r) => r.value ?? {})
     if (failure?.reason?.injected) throw failure.reason

@@ -15,10 +15,9 @@ export function freezePart (sup) {
    * execution-contract.md "Full verification freeze"). It holds only the projects the
    * cycle verifies (its scope: infrastructure.staging plus their module pools, fixed at
    * freeze time); a run of any other project is never asked, refused or waited for.
-   * Within the scope, no writing run starts, continues or delivers except the cycle's
-   * own; every live writing run is asked to pause at its next step boundary, and no seat
-   * turn of it begins. A run that only reads (run-exclusivity.mjs writesCheckout: no
-   * delivery, no release, not in place) is left alone and may start.
+   * Inside the scope, pause whole writers. Contained runs may start if
+   * provisioning writes outside the snapshot. Their deliveries and conflicting
+   * drives still wait. Read-only runs continue.
    */
   sup.freeze = null
 
@@ -28,7 +27,7 @@ export function freezePart (sup) {
   // Drives and checkout writes of contained runs wait at these (cycle-gates.mjs); everything else is as before.
   const gates = createCycleGates()
 
-  const freezeRefusal = () => Object.assign(err(409, `Admission is closed to writing runs of the projects the full verification verifies (cycle ${sup.freeze?.cycleId ?? 'ending'}, since ${sup.freeze?.at ?? 'now'}): no run of those that can write the checkout starts, continues or delivers until the cycle ends.`, { code: 'FULL_VERIFICATION_FREEZE', cycleId: sup.freeze?.cycleId ?? null }), { started: false, retryable: true })
+  const freezeRefusal = () => Object.assign(err(409, `Full verification ${sup.freeze?.cycleId ?? 'ending'} protects this operation's destination or cannot isolate this run. Retry when the cycle ends.`, { code: 'FULL_VERIFICATION_FREEZE', cycleId: sup.freeze?.cycleId ?? null }), { started: false, retryable: true })
 
   const freezeAsk = (cycleId) => ({ cycleId, at: new Date().toISOString() })
 

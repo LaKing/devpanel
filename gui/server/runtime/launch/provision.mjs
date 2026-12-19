@@ -13,7 +13,7 @@ import { systemClock } from '../clock.mjs'
 import { baselineOf, workspaceProjection } from '../fingerprint.mjs'
 import { exportProject } from '../selection.mjs'
 import { resolveProjectPath } from '../../project-path.mjs'
-import { gitStoreDir } from '../git-store.mjs'
+import { runGitStoreDir } from '../git-store.mjs'
 import { hostSettings } from '../../config/host-settings.mjs'
 import { Engine } from '../engine.mjs'
 import { requireUnarchived } from '../../issue-archive.mjs'
@@ -32,6 +32,7 @@ import { reserveRun, recordPreflight, abandonReservation } from './reservation.m
  */
 export async function provisionRun (reservation, {
   projectPath,
+  gitStore,
   projectAlias = projectPath,
   harnesses,
   stepStore,
@@ -67,7 +68,10 @@ export async function provisionRun (reservation, {
     projectPath, runId, root: path.join(issuePath, 'runs'), signal, clock,
     policy: { ...reservation.resolution.resolved.workspace, selection: reservation.resolution.resolved.fence?.selection ?? 0, repository: reservation.resolution.resolved.fence?.repository ?? 0,
       // The issue lives at <issue root>/<project>/<issue>: the project names its store.
-      store: gitStoreDir(path.basename(path.dirname(issuePath))), nested: hostSettings().nestedRepositories }
+      store: gitStore === undefined
+        ? await runGitStoreDir(path.basename(path.dirname(issuePath)), reservation.resolution.resolved, { root: path.dirname(path.dirname(issuePath)) })
+        : gitStore,
+      nested: hostSettings().nestedRepositories }
   })
 
   // Run-owned scratch space, outside the worktree so nothing written there can

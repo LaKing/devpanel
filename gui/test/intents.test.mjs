@@ -227,7 +227,11 @@ export default async function (t) {
     // recovery disposition instead of closing over it or quietly deleting it.
     t.eq('the run is blocked for recovery', `${run.status}/${run.blockedReason}`, 'blocked/recovery-required')
     t.eq('by a source-integrity quarantine', run.integrity?.status, 'quarantined')
-    t.eq('attributed to the analyser turn', run.integrity?.latest?.role, 'analyser')
+    const observed = run.integrity?.latest
+    t.eq('a concurrent reader cannot prove which seat made the change', observed?.attribution, 'concurrent-observation')
+    t.eq('the batch includes the actual writer and its peer', observed?.concurrentRoles, ['analyser', 'analyser-2'])
+    t.ok('the observation is tied to a real turn of that batch', observed?.concurrentRoles?.includes(observed.role) && !!observed.invocationId)
+    t.eq('the retained evidence is a quarantine', observed?.status, 'quarantined')
     t.ok('naming the stray file', (run.integrity?.latest?.changes?.paths ?? []).some((c) => c.path === 'accidental.txt'), JSON.stringify(run.integrity?.latest?.changes))
     t.eq('nothing was delivered', run.delivery ?? null, null)
     t.eq('the worktree was retained, not removed', run.workspace.state, 'retained')

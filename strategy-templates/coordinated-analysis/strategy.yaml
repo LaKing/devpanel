@@ -71,6 +71,7 @@ phases:
       role: analyser
       prompt: investigate.md
       output: investigationResult
+      concurrent: true
       context:
         - issue
         - project
@@ -86,6 +87,7 @@ phases:
       role: analyser-2
       prompt: investigate.md
       output: investigationResult
+      concurrent: true
       context:
         - issue
         - project
@@ -101,6 +103,7 @@ phases:
       role: analyser-3
       prompt: investigate.md
       output: investigationResult
+      concurrent: true
       context:
         - issue
         - project
@@ -116,6 +119,7 @@ phases:
       role: analyser-4
       prompt: investigate.md
       output: investigationResult
+      concurrent: true
       context:
         - issue
         - project
@@ -131,6 +135,7 @@ phases:
       role: analyser-5
       prompt: investigate.md
       output: investigationResult
+      concurrent: true
       context:
         - issue
         - project

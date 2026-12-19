@@ -1,11 +1,14 @@
 # Operator alerts
 
 devpanel can alert an operator's phone or desktop browser when work starts waiting on a person, with the
-dashboard closed. It alerts on two things only:
+dashboard closed. It alerts on three things only:
 
 - **a new owner question**: a run paused on a question for a person, a triage's questions to the owner before
   work starts, or a question from the top-level supervisor;
-- **a run that newly needs recovery**.
+- **a run that newly needs recovery**;
+- **a full verification that fell due** (`fullVerification.remindAfterDays` after the last cycle; tactical-playbooks.md
+  "Full verification cycles"): one alert per cycle that falls due. It opens the Full verification page, where a person
+  starts the run.
 
 Completion alerts, routine progress and native apps are not part of this. Manual pauses and full-verification
 pauses are not questions and do not alert.
@@ -114,7 +117,8 @@ The alert page lists every item it grouped, each with a link to its exact action
 - a run's question: the issue page at that run and pause (`?run=…&pause=…`);
 - a triage's question: `?run=…&wait=owner-input`;
 - a recovery: `?run=…&recovery=<when it began>`;
-- a supervisor question: the supervisor page (`?question=…`).
+- a supervisor question: the supervisor page (`?question=…`);
+- a full verification that is due: the Full verification page. It reads as handled once a cycle was started.
 
 Each page is behind the panel's sign-in like any other. When the item still waits, the page says so, scrolls to
 that action and marks it: the answer form, the triage's questions, or for a recovery the action the panel offers

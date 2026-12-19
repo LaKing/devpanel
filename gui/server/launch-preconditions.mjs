@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { hostSettings } from './config/host-settings.mjs'
 import { snapshotLockError, snapshotRepositories, unidentifiedMessage } from './runtime/source-lock.mjs'
-import { inspectLaunchState } from './supervisor-launch-state.mjs'
+import { inspectBaseConditions } from './supervisor-launch-state.mjs'
 import { streamGit } from './runtime/working-tree.mjs'
 
 /*
@@ -16,8 +16,8 @@ import { streamGit } from './runtime/working-tree.mjs'
  */
 export async function launchPreconditions ({ projectPath, workspace = {}, configHash = null, listLimit, selection = 0 }) {
   if (workspace.isolation === 'in-place') return null   // the checkout is the workspace; no base is cut
-  const state = await inspectLaunchState({ projectPath, workspace, configHash, listLimit })
-  if (state.code === 'DIRTY_BASE' || state.code === 'UNREADABLE_WORKTREE' || state.code === 'GIT_OUTPUT_LIMIT') {
+  const state = await inspectBaseConditions({ projectPath, workspace, configHash, listLimit })
+  if (state.code === 'DIRTY_BASE' || state.code === 'UNREADABLE_WORKTREE' || state.code === 'MOVING_WORKTREE' || state.code === 'GIT_OUTPUT_LIMIT') {
     return {
       code: state.code,
       message: state.code === 'DIRTY_BASE'

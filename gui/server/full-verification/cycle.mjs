@@ -1,3 +1,4 @@
+import { scheduleStages } from './schedule.mjs'
 // Full verification part: one cycle from its start to its end: freeze, wait, the stages, the outcome, the thaw,
 // and the announcement.
 import fs from 'node:fs/promises'
@@ -202,23 +203,19 @@ export function cyclePart (fv) {
       }
       await fv.bounded(record, 'record', fv.write(record))
       const runOne = (entry) => entry.mode === 'instance' ? fv.runInstanceStage(record, entry, infras.get(entry.project)) : fv.runStage(record, entry, protectedOnes)
-      const hosts = new Map()
-      for (const entry of record.projects.filter((e) => drivable(e) && e.state !== 'deferred')) hosts.set(entry.host, [...(hosts.get(entry.host) ?? []), entry])
-      // One stage at a time per staging host; hosts side by side (drive slots and instance slots still decide each drive).
-      await Promise.all([...hosts.values()].map(async (entries) => {
-        for (const entry of entries) {
-          if (record.interruption) { if (!entry.state) Object.assign(entry, { state: 'not-run', verdict: null, coverageEstablished: false }); continue }
-          await fv.bounded(record, `stage ${entry.project}`, runOne(entry)).catch((error) => {
-            if (!(error instanceof fv.CycleInterrupted)) throw error
-          })
+      const drive = async entry => {
+        if (record.interruption) {
+          if (!entry.state) Object.assign(entry, { state: 'not-run', verdict: null, coverageEstablished: false })
+          return
         }
-      }))
-      if (record.interruption) throw new fv.CycleInterrupted('interrupted')
-      // Then each deferred framework: derived from the instance entries whose snapshot materialized its checkout, or,
-      // when none did, refused or driven exactly as it would have been.
-      for (const [framework, instances] of [...pools].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        await fv.bounded(record, `stage ${entry.project}`, runOne(entry)).catch(error => {
+          // Let queued entries record that they never started on interruption.
+          if (!(error instanceof fv.CycleInterrupted) || !record.interruption) throw error
+        })
+      }
+      const deferred = async (entry, instances) => {
         if (record.interruption) throw new fv.CycleInterrupted('interrupted')
-        const entry = record.projects.find((e) => e.project === framework)
+        const framework = entry.project
         // Its lookup, derivation and refusal write are bounded like its drive (note 001).
         const next = await fv.bounded(record, `deferred ${framework}`, (async () => {
           const dir = await Promise.resolve().then(() => fv.projectPathOf(framework)).catch(() => null)
@@ -231,10 +228,15 @@ export function cyclePart (fv) {
           if (refusal) { Object.assign(entry, { state: 'refused', verdict: 'red', refusal, coverageEstablished: false }); await fv.write(record); return 'refused' }
           return 'drive'
         })())
-        if (next !== 'drive') continue
-        if (record.interruption) throw new fv.CycleInterrupted('interrupted')
-        await fv.bounded(record, `stage ${entry.project}`, runOne(entry))
+        if (next === 'drive') await drive(entry)
       }
+      await scheduleStages({
+        entries: record.projects.filter(e => drivable(e) && e.state !== 'deferred'),
+        pools: [...pools.keys()].sort().map(id => [record.projects.find(e => e.project === id), pools.get(id)]),
+        hostOf: entry => fv.pinnedHosts.get(entry.host)?.host ?? entry.host,
+        drive, deferred
+      })
+      if (record.interruption) throw new fv.CycleInterrupted('interrupted')
       // Every entry that is not verified through its instances counts, a project whose
       // configuration could not be read included: one red entry makes the cycle red.
       const judged = record.projects.filter((e) => !e.verifiedThrough)

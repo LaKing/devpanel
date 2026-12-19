@@ -8,6 +8,7 @@ import YAML from 'yaml'
 import { engineFixture, cleanupFixtures, scriptFor } from './fakes/fixture.mjs'
 import { installRemoteManager } from './fakes/remote-manager.mjs'
 import { createCycleGates } from '../server/cycle-gates.mjs'
+import { runGitStoreDir } from '../server/runtime/git-store.mjs'
 import { createSupervisor } from '../server/supervisor.mjs'
 import { wholeFreeze } from '../server/run-exclusivity.mjs'
 import { runChecks } from '../server/runtime/checks.mjs'
@@ -494,7 +495,8 @@ export default async function (t) {
         const snapshotted = { repositories: [common], worktrees: [f.projectPath] }
         // `store`: whether the host keeps a Git store, where a start's base snapshot is written instead of the project's own
         // repository (original AC7: only a start that needs no write before its delivery may start during a cycle).
-        const make = (policy, store = '/fixture/store.git') => createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot, gitStoreOf: () => store, ...(policy ? { seatFencePolicy: policy } : {}) })
+        const runStore = path.join(state, '.run-stores', 'devpanel-project.git')
+        const make = (policy, store = runStore) => createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot, gitStoreOf: () => store, ...(policy ? { seatFencePolicy: policy } : {}) })
         const start = (sup) => sup.start({ project: 'devpanel-project', issueId: f.issue.id, playbookId: 'implementation', configRoot: f.configRoot })
         // What the ready queue reads of the freeze for a triage's recommended playbook says what start() does.
         const { resolvePlaybook } = await import('../server/config/load.mjs')
@@ -521,13 +523,21 @@ export default async function (t) {
         const writesStore = await start(storeInS).catch((error) => error)
         t.eq('a store in the snapshotted set: its base snapshot would write there, so it is refused', [writesStore?.code, writesStore?.status], ['FULL_VERIFICATION_FREEZE', 409])
         storeInS.thaw('c15g')
-        const sup = make(() => CONTAINED)
+        const sup = createSupervisor({
+          issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot,
+          gitStoreOf: (project, snapshot) => runGitStoreDir(project, snapshot, { root: state, settings: { runGitStores: [project] } }),
+          seatFencePolicy: () => CONTAINED
+        })
         await sup.freeze('c15', { projects: ['devpanel-project'], snapshotted })
         t.eq('a contained one is read as free to start', await read(sup), null)
         const started = await start(sup)
-        t.ok('a contained writing run is admitted during the cycle when its base snapshot goes to a Git store the cycle does not snapshot (the admission path; this fixture provisions as before)', Boolean(started?.runId), JSON.stringify(started))
+        t.ok('a contained writing run is admitted during the cycle when its base snapshot goes to a Git store the cycle does not snapshot', Boolean(started?.runId), JSON.stringify(started))
         await sup.settle()
         const run = await store.readRun(f.issuePath, started.runId)
+        t.eq('the actual provision uses the admitted store', run.workspace?.repository?.source, await fs.realpath(runStore))
+        const ref = `refs/devpanel/base/${started.runId}`
+        const at = dir => exec('git', ['--git-dir', dir, 'rev-parse', '--verify', ref]).then(x => x.stdout.trim(), () => null)
+        t.eq('only the separate store has the base ref', [await at(runStore), await at(common)], [run.workspace.baseCommit, null])
         t.eq('it ran to its end while the cycle stayed frozen: no pause, no withheld turn, nothing requested', [run.status, run.pause?.kind ?? null, run.freezeRequested ?? null, sup.frozen()?.cycleId], ['completed', null, null, 'c15'], run.blockedReason)
         t.eq('no turn was withheld', (await store.readEvents(f.issuePath, started.runId)).events.filter((e) => e.type === 'turn-withheld').length, 0)
         sup.thaw('c15')
@@ -547,7 +557,7 @@ export default async function (t) {
         }
         // gitStoreOf is asked at admission and again by the provisioning ticket, right before provisionRun: the next policy
         // reading is the handoff's.
-        hand = createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot, gitStoreOf: () => { if (++storeCalls === 2) armed = true; return '/fixture/store.git' }, seatFencePolicy: swapping })
+        hand = createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot, gitStoreOf: () => { if (++storeCalls === 2) armed = true; return runStore }, seatFencePolicy: swapping })
         await hand.freeze('hA', { projects: ['devpanel-project'], snapshotted })
         const handed = await start(hand)
         await hand.settle()
@@ -560,7 +570,7 @@ export default async function (t) {
         // snapshot-preflight-writes: a run admitted before the cycle, whose provisioning would write into a store the cycle
         // snapshots, waits at the gate before provisionRun (the freeze is staged right as its destination is read) and
         // provisions after the thaw.
-        const storeInSnapshot = '/fixture/store-in-s.git'
+        const storeInSnapshot = path.join(state, 'store-in-s.git')
         let pre = null
         pre = createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot, seatFencePolicy: () => CONTAINED, gitStoreOf: () => {
           if (!pre.frozen()) pre.freeze('pv', { projects: ['devpanel-project'], snapshotted: { ...snapshotted, repositories: [...snapshotted.repositories, storeInSnapshot] } })

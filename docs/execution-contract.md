@@ -1938,10 +1938,22 @@ Blocking is a refusal, not a note: `inspectLaunchState` returns
 `UNREADABLE_WORKTREE` (or `MOVING_WORKTREE`) and admission refuses, so the fault
 is found before anything is paid for rather than while the base is being built.
 
+The supervisor uses the complete streamed binary diff and untracked entries
+to identify unchanged inputs across launch attempts. The preflight check
+reads the checkout again for the base policy, path and lock refusals. It
+has no use for a retry key, so it leaves out the diff used only for that key.
+A second unstable reading also refuses a direct start before any model probe.
+
 `workspace.excludes` (project or playbook) names pathspec globs a `working-tree`
 snapshot leaves out — runtime state, secret directories, symlinked dependency
 trees that `.gitignore`'s directory-only rules miss. They are absent from the
 base and the worktree, and recorded on `run.workspace.base.excludes`.
+
+During a single selection pass, links into one worktree share the lookup
+of its `info/exclude` and user excludes file. Each link still resolves its
+owner, lists its own files and records the applicable `.gitignore` hashes.
+Every fresh selection reads the paths and contents again, including the
+checks at delivery. Worktrees sharing a Git directory remain separate.
 
 The candidate, the fingerprint baseline and the delivered patch are all relative
 to the recorded base commit, so under `working-tree` a patch contains the
@@ -2164,7 +2176,11 @@ section's owner identity, plus the module, project and issue.
   of the new set — with `run.moduleLocks.waiting {modules, holders, since}`, a wait
   record beside the locks (rewritten at every poll), a `module-lock-wait` event when
   the wait begins and whenever its modules or holders change (not at every poll), and the time excused from the
-  wall clock like a drive-slot wait (`run.moduleLockWaits`). Before each poll the
+  wall clock like a drive-slot wait (`run.moduleLockWaits`). Releasing a module
+  locally wakes the runs waiting for its lock file. Every wakeup retries normal
+  acquisition and checks the current holder. The five-second poll remains for
+  releases in another process and for a missed notification. A stop during the
+  wait record write is checked before sleeping. Before each poll the
   run walks the waits-for graph; when it leads back to itself, the **youngest** run
   on the cycle (latest `startedAt`, then run id) gives up every lock it holds
   (`run.moduleLocks.yielded`, told to the next auditor) and waits to take its whole
@@ -2339,7 +2355,10 @@ leaves Git's `.lock` behind and the ref in place.
 same command without `--apply` (`gui/tools/retire-refs.mjs`) lists per repository what
 would go and what stays and why, takes no lock and writes nothing; `--project <id>`
 scopes it; an unknown argument or a `--project` without a name is refused before anything
-is read. It exits 1 on an aborted pass or a refused argument.
+is read. It exits 1 on an aborted pass or a refused argument. The same scope includes
+an existing dedicated run store under `<issues>/.run-stores`, even after its project
+leaves `runGitStores`. An alias or a store pointing to another common directory aborts
+enumeration. The same recorded-repository and delivery proofs apply to its refs.
 
 ## Escaped descendants
 
@@ -2688,6 +2707,14 @@ exposes `diagnostics.protocol` — attempt, classification, error, candidate cou
 so a reader decides from evidence rather than paying for a retry that changes
 nothing.
 
+For `authorArtifact` alone, a complete JSON fence may contain the answer under
+one outer key named `authorArtifact`. The engine removes exactly one such layer
+when the object has no siblings or duplicate keys at any depth. It checks the
+inner answer against the frozen schema and the usual revision and diagnostic
+rules. Distinct compliant answers still require repair. The original response
+is retained and `diagnostics.unwrapped` identifies the zero-based candidate
+indices. Stored decisions keep the interpretation recorded at the time.
+
 ### A repair says what was wrong
 
 A repair turn restates the contract **definition** — required fields, enums and
@@ -2695,12 +2722,9 @@ descriptions rendered from the snapshotted schema — and quotes the validator's
 error for the previous attempt. "Could not be read" told the first live authors
 nothing they could write to.
 
-A model cannot count characters, so a repair can converge on a length limit and
-still miss it. One case does not block: on the last attempt repair allows, a
-`handoff` is accepted when its `prompt` is at most 5% over the limit of the run's
-frozen contract, that length is its only violation, and the prompt lengths of the
-step's attempts (at least two) strictly shrink, all counted as the schema counts
-characters (code points). The output carries `tolerated`
+A single `handoff` candidate can exceed the frozen prompt limit by up to 5%
+on any attempt. Length in Unicode code points must be the only violation.
+The output carries `tolerated`
 (`limit`, `length`, `lengths`), the prompt is delivered whole, and the participant
 is still told the stated limit. Everything else, a `triageResult`'s `firstHandoff`
 included, is repaired and exhausted as before. The decision is made when the turn
@@ -2915,6 +2939,33 @@ each step is still derived from its own recorded attempts. The loader refuses
 revision or whose role writes code, and on a step that reads another concurrent
 step's output, so the order of the turns changes nothing recorded.
 
+Coordinated analysis runs the occupied analysts together before disposition.
+Deployment runs the initial post-release operator assessment alongside independent
+verifiers. Promotion still requires every staging assessment to accept. The
+production operator starts a separate phase after that gate. Its verifiers can
+then run together. Preparation and release commands stay serial.
+
+A code author receives the approved plan's review commitments in the
+plan-and-implement workflow. When both plan sections refer to the same recorded
+step and have identical text, a long plan appears in full under `plan.approved`
+and `plan.current` identifies it within the same prompt. A draft, a different
+recording, or a request for just one section always gets its own text.
+
+The planner and code author receive an index of open findings grouped by
+acceptance criterion. A link requires an explicit `contradicts` or a `criterion`
+equal to an ID from triage. The author's index labels earlier commitments
+separately. Earlier report numbers refer to substantial findings in accepted
+reviews in the active window. A seat's re-review replaces its initial answer.
+Repeated finding IDs count distinct phase and round pairs. The index is bounded
+and marks partial results. The full findings and every independent audit remain
+in force. The planner checks alternate paths while keeping source read-only.
+The revision preflight asks
+the author to identify how a changed test detects the defect and to check
+cleanup on success and failure. While a check runs, the author can perform
+independent read-only review where permitted. The revision and fixtures
+must remain stable until results and cleanup are complete. These reminders
+confer no approval and never execute instructions from a finding.
+
 **Two-seat sizing.** The triage strategy's `investigate` and `investigate-2` steps
 are concurrent. Each returns a `triageDisposition` with `size` (`minor | major`),
 `sizeReason`, `affectedModules` (`<collection>/<module>`) and `autonomy`; the
@@ -2964,8 +3015,8 @@ A run may stop for a human without ending. Three things ask:
   the exit condition holding, it asks `continue` or `stop` instead of blocking.
   The shipped Implementation and Plan and implement loops use
   `extend-if-converging` instead, which asks nobody: when the last regular round
-  left fewer substantial findings (a failed check counts as one) than the round
-  before it, and none of them is reopened, the loop gets exactly one more round,
+  left fewer substantial findings (a failed check counts as one) than every earlier round
+  in this loop, and none of them is reopened, the loop gets exactly one more round,
   derived from the record so a replay grants the same (an extra round already on
   the record stands); otherwise it ends as `rounds-exhausted`, after the full
   drive of the last revision when its audit holds an `awaitsCheck` finding. A finding is
@@ -2973,7 +3024,8 @@ A run may stop for a human without ending. Three things ask:
   seat that named it reviewed that round and none listed it as substantial. One
   that stays open from round to round is not reopened. `run.extensionDenied`
   (`phase`, `round`, `reopened`) records the ids and the run's explanation names
-  them;
+  them. For a stalled loop of at least three rounds without reopened findings,
+  the record includes the score history and previous best instead.
 - the coordinator itself, through `operatorRequest` on its `handoff`, as a last
   resort (below).
 
@@ -3675,12 +3727,42 @@ edits the same way, reason `output-limit`, for every retry the policy allows;
 
 ### Integrity capture cost
 
+During provisioning the panel discovers owners before taking the snapshot
+locks. It records ignore rules under lock. It checks each link and reads a
+single branch, HEAD and index state per owner checkout in each binding.
+It authorizes all selected targets before copying any file. Up to three link
+plans are read together. Regular files are copied in batches of up to eight
+concurrent operations. A failure drains the outstanding copies before unlock.
+An index entry below a directory replaced by a symlink cannot authorize
+reading through that link. Related exports create links after regular files.
+
+The private engine repository receives the pinned snapshot at depth one.
+The local transfer skips the search for new deltas and verifies the commit.
+The engine refreshes the base index once. The worker receives a separate
+copy before any seat starts.
+
 Tool-free coordination-only turns take no whole-tree capture; the next working
 turn compares against the last checkpoint, and a change found then is attributed
 to the uncaptured turns (`attribution: inferred-from-uncaptured-turns`). Captures
 reuse a file's hash from the same process's previous capture only when inode,
 size, mtime, ctime and permission bits are identical and the file was last
 changed more than 2 s before that capture began; anything else is re-read.
+
+Cold captures of at least 512 files can use a background reader. There are at
+most three readers across runs. When all are idle, a capture of at least 6,000
+files can use two and one of at least 9,000 can use three, within the caller's
+concurrency and available CPU limits. Each reader handles a contiguous part
+of the list and streams the file bytes through SHA-256. A link records its
+target string. A failed or incomplete read fails the capture. All readers exit
+before the caller receives the first error in file order or the complete list.
+Only a complete capture can populate the record for later reuse. The main
+thread applies the same path selection, mode rules, ordering and deletion
+checks as a serial read. A warm capture keeps the previous manifest local.
+
+When concurrent readers share a workspace, an integrity fault records the
+observer and all roles in the batch. The observation alone cannot identify
+the writer. The first quarantine retains its evidence and checkpoint, even
+when another reader finishes a clean capture after the fault.
 
 ### Operator pause and resume
 
@@ -3754,6 +3836,27 @@ allowances must be explicitly increased. Spent steps and tokens are never reset.
 Resume grants one additional review round or protocol repair when that is the
 exhausted limit.
 
+When a review loop exhausts its rounds, Resume checks the scores of the same
+phase in the current work window. Each score is the count of substantial findings
+plus one for a failed check or an operator continuation. After three or more
+rounds, the last score must beat every earlier one to count as progress. A denied
+extension for reopened findings also counts as stalled. The run view exposes
+`resumeRequirement` with the phase, window, zero-based round, prior best,
+scores and reopened findings. Old runs with recorded review rounds qualify too.
+
+To resume a stalled review, send `strategy.change` and `strategy.test` with Resume.
+Use distinct texts of up to 2000 characters each. Explain what will change and
+which test will show progress. The engine refuses missing or malformed answers
+with HTTP 422 and `RESUME_STRATEGY_REQUIRED` before granting any time or rounds.
+The recorded strategy appears in the prompts of the granted round only. Ordinary
+pauses, budget and format repairs, service recovery and a confirmed candidate
+proceeding directly to closure retain their existing rules.
+
+A stop request records the time, actor, origin and phase in `stopRequests` and
+the `stop-requested` event. Repeated clicks while stopping keep the first request.
+A later integrity hold preserves the request. Only a service shutdown can set the
+automatic restart marker.
+
 Changes are recorded in `resumeHistory` and `controlOverrides`, and each
 `resumeHistory` entry and `operator-resumed` event names its `actor` and `origin`
 (`panel` or `supervisor`, or `service-restart` with actor `service` for a resume at
@@ -3775,16 +3878,18 @@ refuses nor waits for them, and they may start.
 **How a cycle starts.** Only as a run of the Full verification playbook (`server/full-verification-run.mjs`,
 tactical-playbooks.md "Full verification cycles"): `startCycle` refuses a start that names no run
 (`FULL_VERIFICATION_NEEDS_RUN`). The entrances each start that run: "Full verification now" (the dashboard's button,
-`POST /api/verification/start`, answering 202 with the `run` it started); the delivery check once
-`fullVerification.afterDeliveries` deliveries no cycle covered happened on one stage; the top-level supervisor's
-`start_verification {previewId}` on a `preview_verification` preview, bound to its configHash; and an issue's start
-dialog. The first three hold the run in the day's cycle home `issues/<project>/.verification-<date>-cycle/` (never an
+`POST /api/verification/start`, answering 202 with the `run` it started); an issue's start
+dialog; and, only where `fullVerification.afterDeliveries` is set above 0, the delivery check once that many deliveries
+no cycle covered happened on one stage. The top-level supervisor has no action for it. The button and the delivery check hold the run in the day's cycle home `issues/<project>/.verification-<date>-cycle/` (never an
 issue; read by the run routes, the issue page and the startup reconcile, which settles one whose owner died as
-`cancelled` like any Full verification run). With `afterDeliveries: 0` the engine never starts a cycle on its own: the
-timing is people's and the top-level supervisor's. There is no daily cycle (`fullVerification.at` starts nothing). One
+`cancelled` like any Full verification run). With `afterDeliveries: 0`, the default, the engine never starts a cycle on its own: a
+person does, and the panel reminds them `fullVerification.remindAfterDays` (default 7) after the last one began. There is no daily cycle (`fullVerification.at` starts nothing). One
 cycle at a time: an entrance while a cycle or a Full verification run is live is refused `FULL_VERIFICATION_RUNNING`
 before anything is reserved, and the delivery check waits while such a run is being started or previews; after a refused
 start it asks again for that stage host only once more deliveries came (kept in the process).
+While the run reads its scope and change list, `run.cycleRun.preview.state` is `reading`. The
+run publishes this state before any freeze. Stop can interrupt either read. A late result
+cannot replace the cancelled preview or start work on a stage.
 The instance name of an entry driven on an instance of its own is stated in tactical-playbooks.md "Full verification
 cycles".
 
@@ -3811,7 +3916,7 @@ links and mounts are compared as real paths (a link through another link into S 
 In place and release runs stay whole because they write the checkout or the stage directly.
 Every other writing run of the scope is *contained*: its seat turns write only its own worktree,
 so they go on (no pause, no withheld turn, `run.freezeRequested` is never asked of it), and only
-two things of it wait, at gates, until the cycle thaws:
+two operations wait at gates, subject to the private instance exception below:
 
 - its **check drive on a staging host the cycle drives on** (each stage's HostName resolved once
   and pinned at the freeze; unresolvable: `STAGE_HOST_UNRESOLVED`; a release whose host moved
@@ -3826,11 +3931,26 @@ two things of it wait, at gates, until the cycle thaws:
   and integration recovery (until `followCheckouts` ends), apply-artifact. A write elsewhere,
   `worktree-diff` delivery and `commit` into a private repository proceed.
 
+**Private instance exception.** After the cycle claims its instance slots on a
+pinned host, a contained run may use spare slots for SSH modules and targeted
+checks on a different instance under the same root. The host must have no
+conflicting release stage. The project cap must be compatible with the cycle's
+cap and leave at least two slots. Slot zero remains reserved for verification,
+including any later framework stage. The optional `fullSuite.sharedSlotLimit`
+also applies to private checks. A held instance outside that range is removed
+before waiting. Higher occupied slots count against the budget for new slots.
+A drive that could install shared
+dependencies still waits. Eligible waiters wake and request admission again.
+The check records `parallelCycle`. Its ticket grants no additional write rights,
+and the next cycle drains it if still active. The source freeze, snapshot recheck
+and delivery conditions remain in force. The serial override is documented in
+project-infrastructure.md under “The full verification on a stage instance”.
+
 A wait is a wait, not a pause: nothing to answer, on the record (`run.cycleWait` while it lasts;
 `run.cycleWaits[]` and, for a drive, `driveSlotWaits` with `reason: full-verification` once
 closed) and in the explanation ("Waiting for full verification <id> before its drive" / "before
 its delivery"); excused from the wall clock like a slot wait, live (`openDriveWaits`) and
-persisted (run-metrics `checkIntervals`). It ends by itself at the thaw: `thaw` stamps every
+persisted (run-metrics `checkIntervals`). Remaining waits end at the thaw: `thaw` stamps every
 token of the cycle in the order the waits began (`to`, `endSeq`) in one synchronous step, each
 waiter persists only its own stamps, and none waits for another. A gate is asked synchronously
 and its ticket stays in `pending()` until released, so a freeze that begins meanwhile waits for
@@ -3862,12 +3982,17 @@ the thaw ends the wait and runs the recovery again, as it runs deferred reconcil
 
 **Starts during a cycle** (original AC7). A contained writing run of a scope project may start during a cycle only when
 its base snapshot needs no write into what the cycle snapshots. Provisioning writes `refs/devpanel/base/<run>`, a
-worktree registration and, for a working-tree base, objects into its destination repository: the project's Git store
-(`gitStore`, runtime/git-store.mjs) for a private-repository run (`fence.repository: 1`) when the host keeps one, else
-the project's own repository. A start whose destination is in what the cycle snapshots, or whose destination cannot be
-read, is refused 409 `FULL_VERIFICATION_FREEZE` until the cycle ends (supervisor.mjs `provisionWritesSnapshot`). The
-cycle snapshots every scope project's repository and its Git store, so in practice no writing run of a scope project
-starts during a cycle; the answer to original AC7 is that it may not. Runs already started go on as contained runs.
+worktree registration and, for a working-tree base, objects into its destination repository. A private Git worktree
+can use a dedicated run store (`runGitStores`, docs/host-config.md). Otherwise provisioning uses the normal panel
+Git store when configured or the project's own repository. Full verification and deployment keep their normal
+destinations. An unreadable or protected destination holds the start until the cycle ends. The queue checks the
+same location as admission. Immediately before provisioning the supervisor checks again and passes the store
+selected for that write ticket to the worktree provider. A configuration change cannot redirect the ticket.
+
+The dedicated store reads the source objects through Git alternates. The snapshot still takes the delivery
+locks for all source repositories while reading them. The worktree, private repositories and writable links
+still undergo classification. Publishing to a protected checkout waits for thaw, including a delivery from
+a run that began during verification. A release or in-place writer still waits for the entire cycle.
 
 | Operation, of a scope project | frozen, driving, outcome | thawed or interrupted |
 |---|---|---|
@@ -3880,7 +4005,7 @@ starts during a cycle; the answer to original AC7 is that it may not. Runs alrea
 | Start or continuation of a run that is or would be whole | refuse 409 `FULL_VERIFICATION_FREEZE` | proceed |
 | Resume, answer, Continue, refresh-checks of a contained run | proceed; drives and writes gated | proceed |
 | A drive already holding its ticket on a cycle host when the freeze begins (its instance replacement included) | finishes; the cycle waits for it | — |
-| A new drive of a contained run on a cycle host | waits, holding nothing on staging | proceeds, in the order the waits began |
+| A new drive of a contained run on a cycle host | eligible private checks may use spare slots as above. Other drives wait without holding an instance | proceeds, in the order the waits began |
 | A drive on another host, or a local target | proceed | proceed |
 | `worktree-diff` delivery; `commit` into a private repository | proceed | proceed |
 | `apply-to-source`, linked-worktree `commit`, publication, delivery return, reconcile | into S: wait; else proceed | proceed |
@@ -4191,6 +4316,19 @@ through its instances' links included):
   tree, uncommitted deliveries included, so its checkpoint commit does not bring them back here);
   another project's delivery only when a commit of the range carries it;
 - `uncommitted`: the paths of `entry.atSnapshot`.
+
+Preview and cycle change lists share a bounded pool of at most six concurrent patch reads.
+A packed patch is reused only for the same archive member and file version. A failed read or a
+version that changed during extraction cannot establish attribution. Each reading compares the
+deliveries in their original order. It prepares up to eight consecutive commits at a time,
+combining the paths requested for a tree and for its use as a parent. At most two trees
+per change list are prefetched concurrently. It groups literal paths by Git tree, falling back to individual
+lookups for ambiguous names, overlapping path prefixes, or a failed or malformed listing.
+For a revalidated delivery, a valid, nonempty list of changed paths for the same revision
+can rule out a patch that shares no paths with the range. A match still requires the
+content check. The delivery remains in the timeline and in later delivery chains.
+The time limit stops the reading from scheduling more work. Reads that already started can finish
+without changing the returned result. The preview never substitutes for the cycle's own snapshot.
 
 `changes.limits` states what it cannot see: a commit is read against the previous snapshot's HEAD,
 not its tested tree, so hand-made content that was already uncommitted (and tested) then reads as by

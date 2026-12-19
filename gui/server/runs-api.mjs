@@ -182,8 +182,8 @@ export async function readStepResponse (issues, project, issueId, number) {
 }
 
 /** Playbooks available to start, with their resolution state. */
-export async function listPlaybooks ({ root, includeDeprecated = false } = {}) {
-  const config = await loadConfig({ root })
+export async function listPlaybooks ({ root, includeDeprecated = false, config: loaded } = {}) {
+  const config = loaded ?? await loadConfig({ root })
   const out = []
   for (const id of config.playbooks.keys()) {
     if (config.playbooks.get(id).deprecated && !includeDeprecated) continue

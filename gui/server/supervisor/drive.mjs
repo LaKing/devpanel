@@ -79,6 +79,7 @@ export function drivePart (sup) {
         await record.reservationWrites?.catch(() => {})
         engine = await provisionRun(reservation, {
           projectPath, projectAlias,
+          gitStore: provisioning.store,
           harnesses,
           stepStore: { create: (options) => sup.issues.createStep(project, issueId, options) },
           workspaceProvider: gitWorktreeProvider,

@@ -245,7 +245,7 @@ const commands = {
         const { id, p } = await previewOf(project, wanted, playbook);
         console.log(describePreview(project, id, p).join('\n'));
         if (!p.configurationReady) fail('not started: the preview lists a blocking prerequisite');
-        const run = await api('POST', `${base(project)}/issues/${id}/runs`, { playbook, configHash: p.configHash });
+        const run = await api('POST', `${base(project)}/issues/${id}/runs`, { playbook, configHash: p.configHash, configInputs: p.configInputs });
         console.log(`started ${project}/${id} run ${run.runId ?? run.id ?? JSON.stringify(run)}`);
     },
 

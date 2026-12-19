@@ -59,7 +59,13 @@ export default async function (t) {
 
     t.section('2. seats are told about it and the fence mounts it read-only')
     delete process.env.DEVPANEL_FENCE
-    const spec = await engine.fenceSpec({ coordinationOnly: false, tooling: { writesCode: true, allowedRoots: [] }, scratchDir: engine.run.workspace.scratchPath })
+    const tooling = engine.toolingPolicy('implementer')
+    for (const role of ['implementer', 'auditor-1']) {
+      const roots = engine.toolingPolicy(role).allowedRoots
+      t.ok(role + ' can search the snapshot without granting the live checkout', roots.includes(related.snapshot) && !roots.includes(lib))
+    }
+    const spec = await engine.fenceSpec({ coordinationOnly: false, tooling, scratchDir: engine.run.workspace.scratchPath })
+    t.eq('only one mount per snapshot', spec.readOnly.filter((p) => p === related.snapshot).length, 1)
     t.ok('the snapshot is a read-only mount', spec.readOnly.includes(related.snapshot) && !spec.writable.includes(related.snapshot))
     await engine.drive()
     const implement = seen.find((s) => s.stepId === 'implement')

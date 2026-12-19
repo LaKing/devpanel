@@ -8,7 +8,7 @@ import { runChecks } from '../checks.mjs'
 import { changedRecurringScenarios } from '../targeted-tier.mjs'
 import { affectedModules, baseFiles, changedModules, moduleChecksums, modulesDrive, modulesSelftestFailures, revisionFiles } from '../modules-tier.mjs'
 import { gatingResult } from '../baseline-failures.mjs'
-import { clearWait, dropReservation, releaseModules, takeModules, writeWait, yieldsIn } from '../module-locks.mjs'
+import { clearWait, dropReservation, moduleReleaseVersion, releaseModules, takeModules, waitForModuleRelease, writeWait, yieldsIn } from '../module-locks.mjs'
 import { instanceName } from '../instance-drive.mjs'
 import { changedHooks, combinedSets, composeTree, parseReading, subscribersOf } from '../module-hooks.mjs'
 import { uuid } from './basics.mjs'
@@ -139,6 +139,7 @@ export class EngineRevisionModules {
         return false
       }
       const pending = wanted()
+      const version = moduleReleaseVersion()
       const got = await takeModules({ ...common, modules: pending, already: locks.held })
       if (!got.conflicts.length) {
         locks.held.push(...got.held)
@@ -186,11 +187,7 @@ export class EngineRevisionModules {
         await this.persist({ type: 'module-lock-yield', modules: given })
         continue
       }
-      await new Promise((resolve) => {
-        const onAbort = () => { clearTimeout(timer); resolve() }
-        const timer = setTimeout(() => { this.controller.signal.removeEventListener('abort', onAbort); resolve() }, this.moduleLockPollMs ?? 5000)
-        this.controller.signal.addEventListener('abort', onAbort, { once: true })
-      })
+      await waitForModuleRelease(locks.pool, got.conflicts, version, this.moduleLockPollMs ?? 5000, this.controller.signal)
     }
   }
 

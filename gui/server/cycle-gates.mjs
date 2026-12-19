@@ -41,6 +41,7 @@ export function createCycleGates ({ clock = { iso: () => new Date().toISOString(
       cycleId,
       projects: Array.isArray(projects) ? new Set(projects) : null,
       hosts: list,
+      sharedInstances: new Map(),
       hostNames: new Set(list.map((h) => h.host).filter(Boolean)),
       repositories: new Set((snapshotted?.repositories ?? []).map(normal)),
       worktrees: (snapshotted?.worktrees ?? []).map(normal),
@@ -98,14 +99,43 @@ export function createCycleGates ({ clock = { iso: () => new Date().toISOString(
    */
   const passes = (record) => !record || record.writes === false || (record.whole !== false && !record.classifying) || (freeze && record.cycleId && record.cycleId === freeze.cycleId)
   /** A held ticket lets a nested admission pass only when the cycle drains its holder (deadlock rule): a live drive ticket on a cycle host, or a live write ticket into the snapshot. */
-  const drains = (held) => Boolean(held && tickets.has(held.id) && ((held.kind === 'drive' && isCycleHost(held.host)) || (held.kind === 'write' && inScope(held.project) && touchesSnapshot(held.repositories ?? []))))
+  const drains = (held) => Boolean(held && tickets.has(held.id) && ((held.kind === 'drive' && held.parallelCycle !== freeze?.cycleId && isCycleHost(held.host)) || (held.kind === 'write' && inScope(held.project) && touchesSnapshot(held.repositories ?? []))))
+
+  // Once the cycle owns its slot, isolated checks may use the remaining slots.
+  // Never promote a ticket acquired this way into a checkout write on this cycle.
+  function sharesInstanceHost (host, instance) {
+    const owner = freeze?.sharedInstances.get(host)
+    const limit = owner?.sharedSlotLimit
+    // A held instance outside the shared range must take the ordinary
+    // release-and-wait path. A fresh request chooses a slot after admission.
+    if (limit != null && (limit <= 1 || (instance?.slot != null && (instance.slot < 1 || instance.slot >= limit)))) return false
+    return Boolean(owner && instance && owner.root === instance.root && instance.name !== owner.name &&
+      instance.cap <= owner.cap && instance.cap > 1)
+  }
+
+  function allowInstances (cycleId, host, owner) {
+    if (!isActive(cycleId) || !isCycleHost(host) || !owner?.root || !owner.name || !(owner.cap > 1)) return false
+    freeze.sharedInstances.set(host, owner)
+    // Resolve only these tokens. A waiter must ask again after persisting its wait.
+    queue = queue.filter(token => {
+      if (token.kind !== 'drive' || token.host !== host || !sharesInstanceHost(host, token.instance)) return true
+      token.ended = { to: clock.iso(), endSeq: null, released: true }
+      token.resolve(token.ended)
+      return false
+    })
+    return true
+  }
 
   function gateFor (record) {
     return {
       record,
-      tryDrive (host, { held = null } = {}) {
+      tryDrive (host, { held = null, instance = null } = {}) {
         if (!freeze || drains(held) || passes(record) || !inScope(record.project) || !isCycleHost(host)) return { ticket: take(record, 'drive', { host }) }
-        return { wait: enqueue(record, 'drive', { host }) }
+        if (!record.classifying && record.whole === false && sharesInstanceHost(host, instance)) {
+          const { sharedSlotLimit } = freeze.sharedInstances.get(host)
+          return { ticket: take(record, 'drive', { host, parallelCycle: freeze.cycleId, ...(sharedSlotLimit ? { sharedSlotLimit } : {}) }) }
+        }
+        return { wait: enqueue(record, 'drive', { host, ...(instance ? { instance } : {}) }) }
       },
       tryWrite (repositories = [], { held = null, action = null } = {}) {
         const repos = [...new Set((repositories ?? []).filter(Boolean).map(normal))]
@@ -160,6 +190,7 @@ export function createCycleGates ({ clock = { iso: () => new Date().toISOString(
 
   return {
     setFreeze,
+    allowInstances,
     thaw,
     release,
     cancel,

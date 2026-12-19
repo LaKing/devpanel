@@ -128,6 +128,11 @@ export function devicesPart (nt) {
     for (const item of found.items) {
       const out = { key: item.key, kind: item.kind, project: item.project, issueId: item.issueId, runId: item.runId, questionId: item.questionId, enteredAt: item.enteredAt, link: itemLink(item) }
       if (waiting.has(item.key)) { items.push({ ...out, state: 'waiting' }); continue }
+      // No record of its own: a cycle started since, or the reminder was turned off.
+      if (item.kind === 'verification-due') {
+        items.push(read.reminderRead === false ? { ...out, state: 'unknown' } : { ...out, state: 'handled', handled: { at: null, by: null, how: null, basis: 'not-recorded' } })
+        continue
+      }
       let row = null
       if (item.kind === 'supervisor-question') {
         const q = nt.getQuestion(item.questionId)

@@ -13,7 +13,7 @@ import { discardInstance, runBusy } from './stage-instance.mjs'
 import { compareCandidate } from './compare.mjs'
 import { runOne, runCommandSet, judge, settleReported } from './commands.mjs'
 
-export async function runCommandsOverSsh ({ connection, host, target, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries, keep = null, continueFrom = null, runId = null, onDriveWait = null }) {
+export async function runCommandsOverSsh ({ connection, host, target, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries, keep = null, continueFrom = null, runId = null, onDriveWait = null, afterStep = null }) {
   // Pinned to the host whose slot this drive holds: every invocation below uses it.
   const { command: SSH, args: sshArgs } = connection
   // A directory that is ours alone: named for the revision AND a fresh random
@@ -177,7 +177,7 @@ export async function runCommandsOverSsh ({ connection, host, target, rebuilt, d
     // and only does not execute what the smoke ran, so comparison and gating
     // read the records a fresh drive with these outcomes would leave: a smoke
     // command a fresh drive would have skipped reads as not run.
-    await runCommandSet({ commands: target.commands, result, signal, run: (command) => carried?.get(command.id) ?? instanceStep(command, (c) => runBusy(c, () => runOne({ command: c, cwd: null, dir, clock, signal, spawn: remoteSpawn }), { clock, signal, onWait: onDriveWait, host, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host, signal }) })
+    await runCommandSet({ commands: target.commands, result, signal, afterStep, run: (command) => carried?.get(command.id) ?? instanceStep(command, (c) => runBusy(c, () => runOne({ command: c, cwd: null, dir, clock, signal, spawn: remoteSpawn }), { clock, signal, onWait: onDriveWait, host, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host, signal }) })
   } finally {
     if (carried) {
       const { instance, smoke, plan } = continueFrom

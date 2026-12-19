@@ -56,6 +56,8 @@ export async function runChecks ({
   prepared = null,
   // Told as a wait for a test-drive slot begins and ends (drive-slots.mjs).
   onDriveWait = null,
+  onInstanceHeld = null,
+  onInstanceReady = null,
   // The full verification (cycle-gates.mjs): the run's gate, asked before a slot or an instance is taken on a
   // staging host; `beforeCycleWait(token)` must confirm the run holds nothing on that host before it waits
   // (false: the drive does not wait and ends unavailable); `resolved` is the cycle's own pinned connection.
@@ -172,13 +174,13 @@ export async function runChecks ({
 
     // 2. Commands, in the isolated candidate, or on the target host.
     // A tier on a stage instance (instance-drive.mjs) runs between taking the instance and settling what the drive left of it.
-    const instanced = { target, result, runId, runDir, clock, signal, onWait: onDriveWait, driveTiming, entries: changedEntries, gate: driveGate, beforeCycleWait: releaseHeld }
+    const instanced = { target, result, runId, runDir, clock, signal, onWait: onDriveWait, driveTiming, entries: changedEntries, onInstanceHeld, onInstanceReady, gate: driveGate, beforeCycleWait: releaseHeld }
     if (target.kind === 'local') {
-      await withStageInstance({ ...instanced, host: LOCAL_HOST }, (driven) => runCommandsLocally({ target: driven, cwd: rebuilt, dir, result, clock, signal, platform, runId, onDriveWait }))
+      await withStageInstance({ ...instanced, host: LOCAL_HOST }, (driven, afterStep) => runCommandsLocally({ target: driven, afterStep, cwd: rebuilt, dir, result, clock, signal, platform, runId, onDriveWait }))
     } else {
       const drive = await holdDriveSlot({ target, result, clock, runId, signal, onWait: onDriveWait, ...driveTiming, gate: target.stageInstance ? null : driveGate, beforeCycleWait: releaseHeld, resolved })
       try {
-        await withStageInstance({ ...instanced, host: drive.host, connection: drive.connection }, (driven) => runCommandsOverSsh({ connection: drive.connection, host: drive.host, target: driven, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries: check.entries, keep, continueFrom, runId, onDriveWait }))
+        await withStageInstance({ ...instanced, host: drive.host, connection: drive.connection }, (driven, afterStep) => runCommandsOverSsh({ afterStep, connection: drive.connection, host: drive.host, target: driven, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries: check.entries, keep, continueFrom, runId, onDriveWait }))
       } finally {
         await drive.release()
       }
@@ -212,6 +214,7 @@ export async function runChecks ({
   } catch (error) {
     result.error = error.name === 'AbortError' ? 'cancelled' : error.message
     result.result = 'unavailable'
+    if (error.code === 'INSTANCE_POOL_FULL') result.instancePoolFull = true
     if (error.code === 'HELD_INSTANCE_NOT_REMOVED') {
       result.cycleWait = { removal: result.cycleWaitRemoval ?? { passed: false } }
       result.retrySkipped = { reason: 'held-instance-not-removed' }

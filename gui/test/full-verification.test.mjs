@@ -1032,6 +1032,9 @@ export default async function (t) {
       const ended = await until(async () => { const r = await cycleFile(verificationDir); return r?.state === 'interrupted' && told.length ? r : null }, 'the end to be recorded and announced')
       t.eq('the end names the resume still pending at the bound', [ended.resume?.timedOut, ended.resume?.boundSeconds, ended.resume?.pending?.runId], [true, 3, 'r-p1'])
       t.eq('and is announced as interrupted', [told.length, told[0].cycleId, told[0].state], [1, a.id, 'interrupted'])
+      // onEnded runs before the final announcement write. Wait for the cycle
+      // itself to settle while the original resume is still deliberately stalled.
+      await fv.settle()
       w.supervisor.busyList = []
       const b = await startCycleByHand(fv, { by: 'tester' })
       t.ok('a new cycle starts, not refused as running', b.id && b.id !== a.id, JSON.stringify(b.id))

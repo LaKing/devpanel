@@ -22,6 +22,26 @@ export const DESTROY_ID = 'instance-destroy'
 
 const sha = (text) => crypto.createHash('sha256').update(text).digest('hex')
 
+// A busy response is safe to retry on the primary only before a test was
+// dispatched and when the rejected instance is accounted for.
+export function confirmedRemoval (receipt, expected, host, runId) {
+  return Boolean(host && runId && receipt?.passed === true && receipt.runId === runId &&
+    receipt.name === expected.name && receipt.root === expected.root && receipt.host === host)
+}
+
+export function spareRefusal (branch, expected, { id, host, runId }) {
+  if (!branch || branch.commands?.some(c => c.id === id)) return null
+  const instance = branch.stageInstance
+  if (!instance) return branch.instancePoolFull === true ? 'instances-full' : null
+  const steps = branch.commands?.filter(c => c.id === expected.start.id)
+  const start = steps?.[0]
+  if (steps?.length !== 1 || start.passed !== false || start.timedOut || start.signal ||
+      !expected.start.busyExitCodes?.includes(start.exitCode) || instance.state !== 'destroyed' ||
+      instance.name !== expected.name || instance.root !== expected.root || instance.host !== host || instance.fresh !== true ||
+      !confirmedRemoval(instance.destroyed, expected, host, runId)) return null
+  return 'stage-full'
+}
+
 /**
  * The instance of a run: its id, lower-cased, when that is a valid name (so the
  * stage's own listing shows which run an instance belongs to), else a hash of

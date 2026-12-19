@@ -65,7 +65,7 @@ export async function resolvePlaybook (id, { root = CONFIG_ROOT, config = null, 
   // Delivery validation must finish before deciding whether resolution succeeded.
   if (errors.length) return { ok: false, errors }
 
-  const resolved = buildResolved({ ...resolution, contributing: configContributions(resolution) })
+  const resolved = buildResolved({ ...resolution, ...configContributions(resolution) })
   const refused = await refuseUnrunnable(resolved, resolution)
   if (refused) return refused
 

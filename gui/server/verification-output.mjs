@@ -17,7 +17,7 @@ import path from 'node:path'
  */
 
 const refuse = (message, status) => Object.assign(new Error(message), { status })
-const DIR = /^full-verification(-rerun-\d+)?$/
+const DIR = /^full-verification(-rerun-\d+|-(browser|others)(-serial)?)?$/
 const COMMAND = /^[A-Za-z0-9._-]+$/
 
 async function commandsIn (checks, dirName) {
@@ -32,7 +32,8 @@ async function commandsIn (checks, dirName) {
     // A command that is running has both only for an instant; the live file says it has not ended.
     const known = found.get(match[1])
     if (known && known.running) continue
-    found.set(match[1], { key: `${dirName}/${match[1]}`, id: match[1], rerun: dirName !== 'full-verification', running: match[2] === 'live', bytes: stat.size, changedAt: stat.mtime.toISOString(), birth: stat.birthtimeMs || stat.mtimeMs })
+    found.set(match[1], { key: `${dirName}/${match[1]}`, id: match[1], rerun: dirName.startsWith('full-verification-rerun-'), ...(dirName.includes('-browser') ? { browser: true } : {}),
+      ...(dirName.includes('-others') ? { partition: 'others' } : {}), running: match[2] === 'live', bytes: stat.size, changedAt: stat.mtime.toISOString(), birth: stat.birthtimeMs || stat.mtimeMs })
   }
   return [...found.values()]
 }
@@ -62,7 +63,11 @@ export async function cycleOutput ({ cycle, project, command = null, after = 0, 
   const dirs = (await fs.readdir(checks).catch(() => [])).filter((name) => DIR.test(name)).sort((a, b) => a.length - b.length || a.localeCompare(b, undefined, { numeric: true }))
   const commands = []
   for (const dirName of dirs) commands.push(...(await commandsIn(checks, dirName)).sort((a, b) => a.birth - b.birth))
-  const listed = commands.map(({ birth, ...rest }) => rest)
+  // The main directory also holds a copy of the browser log for baseline
+  // comparison. Keep the original key stable as the live log becomes final.
+  const copied = entry.browserDrive?.command
+  const listed = commands.filter(c => !copied || c.key !== 'full-verification/' + copied ||
+    !commands.some(other => (other.browser || other.partition === 'others') && other.id === copied)).map(({ birth, ...rest }) => rest)
   if (command == null) return { commands: listed, output: null }
 
   const wanted = listed.find((c) => c.key === command)

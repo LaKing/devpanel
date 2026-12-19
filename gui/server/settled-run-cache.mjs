@@ -33,6 +33,23 @@ import path from 'node:path'
 export const SETTLED_KEEP_MS = 5 * 60_000
 const UNSETTLED = ['preflighting', 'pending', 'running', 'stopping', 'paused']
 
+// Only the read overlaps. The caller still handles changes, failures and
+// ledger settlements in the order of ownership. Bound retained summaries too.
+export async function * monitoredRuns (tools, records) {
+  const width = 6
+  for (let i = 0; i < records.length; i += width) {
+    const batch = records.slice(i, i + width)
+    yield * await Promise.all(batch.map(async record => {
+      try {
+        const run = await tools.getRun(record.project, record.issueId, record.runId, { monitoring: true })
+        return { record, run }
+      } catch (error) {
+        return { record, error: error ?? new Error('Unreadable run') }
+      }
+    }))
+  }
+}
+
 async function signature (files) {
   const stats = await Promise.all(files.map((file) => fs.stat(file)))
   return stats.map((s) => `${s.mtimeMs}:${s.ctimeMs}:${s.size}:${s.ino}`).join('|')
@@ -57,14 +74,29 @@ export function settledRunCache ({ locate, read, isActive = () => false, filesOf
       return structuredClone(entry.value)
     }
     kept.delete(key)
-    const issue = await locate(project, issueId)
-    const files = filesOf(issue, project, issueId, runId)
-    const before = files ? await signature(files).catch(() => null) : null
-    const value = await read(issue, project, issueId, runId)
-    if (before && !UNSETTLED.includes(value.status) && !value.reconcilePending && !isActive(project, issueId)) {
-      while (kept.size >= maxEntries) kept.delete(kept.keys().next().value)
-      kept.set(key, { at: now(), files, signature: before, value: structuredClone(value) })
+    let located
+    try {
+      located = await locate(project, issueId)
+      return await observe(located)
+    } catch (error) {
+      // Packing publishes the bundle before moving the folder. A 404 in
+      // between must not drop a run from monitoring. Follow one confirmed
+      // change of location, signing the new files, never a corrupt record.
+      if (error?.status !== 404 && error?.code !== 'ENOENT' && !error?.packed) throw error
+      const next = await locate(project, issueId)
+      if (Boolean(next.packed) === Boolean(located?.packed)) throw error
+      return observe(next)
     }
-    return value
+
+    async function observe (issue) {
+      const files = filesOf(issue, project, issueId, runId)
+      const before = files ? await signature(files).catch(() => null) : null
+      const value = await read(issue, project, issueId, runId)
+      if (before && !UNSETTLED.includes(value.status) && !value.reconcilePending && !isActive(project, issueId)) {
+        while (kept.size >= maxEntries) kept.delete(kept.keys().next().value)
+        kept.set(key, { at: now(), files, signature: before, value: structuredClone(value) })
+      }
+      return value
+    }
   }
 }

@@ -170,6 +170,23 @@ export default async function (t) {
       t.eq('the outcome says so', record.outcome.flaky.map((i) => [i.issueId, i.noted]), [['flaky-old', true]])
     }
 
+    t.section('a lost rerun preserves the completed commands for diagnosis and leaves the verdict red')
+    {
+      const s = seams({ issuesDir: await temp('devpanel-fvr-lost-'), infra: { 'app-project': instanceInfra({ rerun: named }) },
+        suite: () => suiteFails(['b: breaks', 'c: wobbles', 'd: hangs']),
+        rerun: target => {
+          if (target.commands[0].run.includes('c: wobbles')) throw Error('connection lost')
+          return rerunAnswers({ 'b: breaks': 'pass' })(target)
+        } })
+      const { record, verificationDir } = await cycle(s)
+      const app = record.projects[0]
+      t.eq('no flaky decision or release on partial evidence', [app.verdict, record.verdict, app.rerun.state, app.rerun.error, app.flaky ?? null, s.calls.actions.length],
+        ['red', 'red', 'failed', 'connection lost', null, 0])
+      t.eq('the pass is diagnostic only and no third test started', [app.rerun.tests.map(r => [r.test, r.rerun]), s.calls.targets.length], [[['b: breaks', 'passed']], 3])
+      const saved = await readJson(path.join(verificationDir, record.date, record.id, 'app-project', 'drive.json'))
+      t.eq('the saved drive agrees with the cycle', saved.fullVerification.rerun, app.rerun)
+    }
+
     t.section('3. one test fails again: red; failing-tests.md lists only it and names the flaky one apart')
     {
       const s = seams({ issuesDir: await temp('devpanel-fvr-red-'), infra: { 'app-project': instanceInfra({ rerun: named }) }, suite: () => suiteFails(['b: breaks', 'c: wobbles']), rerun: rerunAnswers({ 'b: breaks': 'pass', 'c: wobbles': 'fail' }) })

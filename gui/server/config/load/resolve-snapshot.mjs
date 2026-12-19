@@ -1,31 +1,35 @@
 // Resolution steps: what the configHash is computed from, and the resolved playbook itself.
+// Each input has a name (`configInputs`, name -> hash): a start refused because the hash moved says which one did.
 import { canonicalOptions } from '../run-options.mjs'
 import { RELEASE_ENVIRONMENTS } from '../release-plan.mjs'
 import { localTarget, modulesTarget } from '../../infrastructure.mjs'
 import { REQUIREMENT_RANK, FENCE_POLICY, sha256 } from './basics.mjs'
 
 export function configContributions ({ runOptions, project, playbook, strategy, participants, release, intent, prompts, contracts }) {
-  const contributing = [
-    playbook.hash, strategy.hash, contracts.hash,
-    ...(project ? [project.hash] : []),
-    ...(intent ? [intent.hash] : []),
-    ...Object.values(participants).map((p) => p.model.hash),
-    ...Object.values(prompts).map((p) => p.hash)
-  ].sort()
+  const files = {
+    [`playbook ${playbook.id}`]: playbook.hash,
+    [`strategy ${strategy.id}`]: strategy.hash,
+    'output contracts': contracts.hash,
+    ...(project ? { [`project configuration ${project.id}`]: project.hash } : {}),
+    ...(intent ? { [`intent ${intent.id}`]: intent.hash } : {}),
+    ...Object.fromEntries(Object.entries(participants).map(([role, p]) => [`model ${p.model.id} of ${role}`, p.model.hash])),
+    ...Object.fromEntries(Object.entries(prompts).map(([name, p]) => [`prompt ${name}`, p.hash]))
+  }
+  const settings = {}
 
   // autoStart decides what happens after the run, not what the run does: a triage
   // with it stays in the same configuration group as one without.
   const { autoStart: _autoStart, ...hashedOptions } = runOptions
-  if (Object.keys(hashedOptions).length) contributing.push(sha256(JSON.stringify(canonicalOptions(hashedOptions))))
+  if (Object.keys(hashedOptions).length) settings['run settings'] = sha256(JSON.stringify(canonicalOptions(hashedOptions)))
   // A filled releaseId is what the run promotes: a different fill is a different run.
-  if (release?.releaseIdSource === 'filled') contributing.push(sha256(`filled-release:${release.releaseId}`))
+  if (release?.releaseIdSource === 'filled') settings[`staged release ${release.releaseId}`] = sha256(`filled-release:${release.releaseId}`)
   // The seat-access policy a run executes under is part of what it is, so a
   // policy step starts a new configuration group (harness/README.md "Seat hygiene").
-  contributing.push(sha256(`fence:${JSON.stringify(FENCE_POLICY)}`))
-  return contributing
+  settings['seat-access policy'] = sha256(`fence:${JSON.stringify(FENCE_POLICY)}`)
+  return { contributing: [...Object.values(files).sort(), ...Object.values(settings)], configInputs: { ...files, ...settings } }
 }
 
-export function buildResolved ({ cfg, runOptions, project, infrastructure, playbook, strategy, participants, blockers, release, fullVerification, playbookReq, repairCap, budgets, intent, phases, steps, prompts, contracts, autoClose, completion, sourceDeliveryChoice, toolingMounts, contributing }) {
+export function buildResolved ({ cfg, runOptions, project, infrastructure, playbook, strategy, participants, blockers, release, fullVerification, playbookReq, repairCap, budgets, intent, phases, steps, prompts, contracts, autoClose, completion, sourceDeliveryChoice, toolingMounts, contributing, configInputs }) {
   const resolved = {
     // Frozen per run: the adapters read it from the snapshot, so a run resolved
     // before a policy step keeps the policy it started with.
@@ -103,6 +107,7 @@ export function buildResolved ({ cfg, runOptions, project, infrastructure, playb
     contracts,
     liveExecution: { eligible: blockers.length === 0, blockers },
     configHash: sha256(contributing.join('\n')),
+    configInputs,
     resolvedAt: new Date().toISOString()
   }
   return resolved

@@ -104,7 +104,8 @@ export async function previewRun ({ playbookId, configRoot, issue = null, projec
     const cycle = cyclePreview
       ? await Promise.resolve().then(() => cyclePreview()).catch((error) => ({ error: error.message }))
       : { unread: 'read by the panel process only: the command-line preview carries neither the change list nor the runs the freeze would pause' }
-    return { ...engine, cycle }
+    const prerequisites = [...engine.prerequisites, ...cyclePrerequisites(cycle)]
+    return { ...engine, cycle, prerequisites, configurationReady: !prerequisites.some((p) => p.category === 'blocking') }
   }
   const stepsById = indexSteps(r.phases)
   const ctx = knownContext(issue, project, r.playbook)
@@ -289,6 +290,7 @@ export async function previewRun ({ playbookId, configRoot, issue = null, projec
     workspace: r.workspace,
     reviewPolicy: r.reviewPolicy,
     configHash: r.configHash,
+    configInputs: r.configInputs,
     prerequisites,
     ...(overlap ? { pathOverlap: overlap } : {}),
     ...(locks ? { moduleLocks: locks } : {}),
@@ -322,10 +324,21 @@ function previewEngineOnly (r) {
     checks: r.checks,
     limits: { budgets: {}, rounds: [] },
     configHash: r.configHash,
+    configInputs: r.configInputs,
     prerequisites,
     configurationReady: !prerequisites.some((p) => p.category === 'blocking'),
     liveEligible: r.liveExecution.eligible
   }
+}
+
+/**
+ * What the cycle's reading says about starting it (full-verification-run.mjs preview). A cycle whose scope cannot be decided
+ * refuses to start (FULL_VERIFICATION_SCOPE_UNREADABLE); a change list that could not be computed stops nothing.
+ */
+function cyclePrerequisites (cycle) {
+  if (cycle.scope === null && cycle.error) return [{ category: 'blocking', kind: 'cycle-scope-unreadable', detail: `The full verification would not start now: ${cycle.error}` }]
+  if (cycle.changes?.state !== 'failed') return []
+  return [{ category: 'information', kind: 'change-list-unavailable', status: 'unknown', detail: `What changed since the last verification could not be read (${cycle.changes.error}). The run can still be started: the cycle does not need this list.` }]
 }
 
 async function readBody (file) {

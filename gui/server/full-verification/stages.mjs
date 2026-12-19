@@ -7,8 +7,10 @@ import { TARGET_MISSING } from '../config/release-plan.mjs'
 import { writeJson } from '../runtime/persistence.mjs'
 import { stagedReleasePassed } from '../runtime/run-result.mjs'
 import { cycleRecords, driveFiles, DRIVE_DIR, fullTierRanOf, fullVerificationDrive, instanceCycleTarget, notOnInstanceOf, readReports, suiteRanOf } from '../runtime/full-verification-drive.mjs'
-import { flakyHistoryLines, judgeRerun, rerunCommands, rerunPlan, rerunSettings, RERUN_DIR } from '../runtime/full-verification-rerun.mjs'
+import { flakyHistoryLines, judgeRerun, partitionReruns, rerunCommands, rerunPlan, rerunSettings, rerunVerdicts, runRerunGroups, RERUN_DIR } from '../runtime/full-verification-rerun.mjs'
 import { fill, cycleInstanceName } from '../runtime/instance-drive.mjs'
+import { parallelBrowserDrive } from '../runtime/parallel-browser.mjs'
+import { parallelSelftestDrive } from '../runtime/parallel-selftest.mjs'
 import { runChecks } from '../runtime/checks.mjs'
 import { recordDrive } from '../runtime/selftest-history.mjs'
 import { gitStoreDir } from '../runtime/git-store.mjs'
@@ -77,8 +79,23 @@ export function stagesPart (fv) {
       // Interrupted while it read what the snapshot covers (late-cycle-work): no drive is begun after the bound. Nothing
       // is awaited between this check and the drive's start.
       if (record.interruption || fv.signalOf(record)?.aborted) throw new fv.CycleInterrupted('interrupted before the drive')
-      const check = await fullVerificationDrive({ target, workspace, runDir: home, runId: driveId, project: entry.project, stage: entry.stage, verificationDir: fv.verificationDir, clock: fv.clock, mode: 'instance', ...(fv.drive ? { drive: fv.drive } : {}),
+      const scope = { infra, cycleId: record.id, project: entry.project }
+      const selftests = parallelSelftestDrive({ ...scope, drive: fv.drive ?? runChecks })
+      const check = await fullVerificationDrive({ target, workspace, runDir: home, runId: driveId, project: entry.project, stage: entry.stage, verificationDir: fv.verificationDir, clock: fv.clock, mode: 'instance', drive: parallelBrowserDrive({ ...scope, drive: selftests }),
         signal: fv.signalOf(record), resolved: fv.pinOf(record, infra.staging?.ssh?.hostRef),
+        onInstanceHeld: owner => {
+          // Another instance stage (including a deferred framework) keeps slot zero.
+          // A shared release on an alias requires the whole host.
+          if (record.interruption || fv.signalOf(record)?.aborted || process.env.DEVPANEL_SERIAL_VERIFICATION === '1') return
+          const host = fv.pinOf(record, entry.host)?.host
+          if (!host || host !== owner.host || entry.instance.name !== owner.name) return
+          if (record.projects.some(other => other !== entry && !other.verifiedThrough && other.mode !== 'instance' && other.host &&
+            fv.pinOf(record, other.host)?.host === host)) return
+          const sharing = suite.sharedSlotLimit ? { ...owner, sharedSlotLimit: suite.sharedSlotLimit } : owner
+          if (fv.supervisor.gates?.allowInstances?.(record.id, host, sharing)) {
+            entry.parallelChecksAt = fv.clock.iso()
+          }
+        },
         onDriveWait: async (w) => {
           if (w.phase === 'start') entry.waiting = { reason: w.reason, since: w.from }
           else { entry.waits = [...(entry.waits ?? []), { reason: entry.waiting?.reason ?? null, from: w.from, to: w.to }]; delete entry.waiting }
@@ -90,12 +107,30 @@ export function stagesPart (fv) {
       const incomplete = infra.testDrive.modules.browser && !suite.browser
         ? { reason: 'BROWSER_CHECKS_UNBOUND', message: 'the project declares browser checks (testDrive.modules.browser) but modules.instance.fullSuite.browser names no whole browser run on an instance, so they did not run' }
         : null
+      const browserDrive = check.result?.browserDrive
+      const parts = check.result?.partitions
+      const released = check.result?.otherSelftests?.stageInstance?.destroyed
+      if (released?.reason === 'selftests-passed') entry.selftestCleanup = released
       const reports = [...target.commands, ...(target.finallyCommands ?? [])].filter((c) => c.report).map((c) => c.id)
       Object.assign(entry, {
         state: 'settled', endedAt: fv.clock.iso(),
         instance: { ...entry.instance, ...(check.result?.stageInstance ?? {}) },
         check: { ...fv.checkRecord(check, await fv.parsedFailures(home, check)), notOnInstance },
         suiteRan,
+        ...(parts ? { selftestPartitions: {
+          mode: parts.mode, count: parts.count, threads: parts.threads,
+          worker: parts.worker.name, others: parts.others.name, dir: parts.others.dir,
+          workerMs: parts.worker.command.durationMs, othersMs: parts.others.command.durationMs,
+          fallback: check.result.selftestFallback?.reason
+        } } : {}),
+        ...(check.result?.partitionFailure ? { partitionFailure: check.result.error } : {}),
+        ...(browserDrive ? { browserDrive: {
+          command: suite.browser.id, dir: browserDrive.dir, instance: browserDrive.stageInstance?.name,
+          mode: browserDrive.afterServices ? 'after-services' : browserDrive.stageInstance?.name === entry.instance.name ? 'serial' : 'parallel',
+          ...(check.result.browserFallback ? { fallback: check.result.browserFallback.reason } : {}),
+          result: browserDrive.result, durationMs: browserDrive.durationMs, destroyed: browserDrive.stageInstance?.destroyed,
+          ...(check.result.browserFailure ? { error: check.result.error } : {})
+        } } : {}),
         browser: suite.browser ? 'declared' : incomplete ? 'unbound' : 'not-declared',
         evidence: { dir: path.join(home, check.result?.dir ?? DRIVE_DIR), files: Object.keys(await driveFiles(home, check.result)).sort(), selftestReports: reports, browser: suite.browser ? [suite.browser.id] : [], collectors: (target.finallyCommands ?? []).map((c) => c.id) },
         ...(incomplete ? { incomplete } : {}),
@@ -105,7 +140,7 @@ export function stagesPart (fv) {
       if (entry.verdict !== 'green' && (record.interruption || fv.signalOf(record)?.aborted)) entry.rerun = { state: 'interrupted', reason: fv.RERUN_INTERRUPTED }
       else if (entry.verdict !== 'green') {
         await rerunFailed(record, { entry, infra, check, target, home, driveId, workspace })
-        if (entry.rerun?.state === 'ran') await writeJson(path.join(home, 'drive.json'), { driveId, cycleId: record.id, project: entry.project, fullVerification: { check, rerun: entry.rerun } })
+        if (entry.rerun?.drives?.length) await writeJson(path.join(home, 'drive.json'), { driveId, cycleId: record.id, project: entry.project, fullVerification: { check, rerun: entry.rerun } })
       }
     } catch (error) {
       if (fv.cutByInterruption(error)) Object.assign(entry, { state: 'interrupted', verdict: null, interrupted: { at: fv.clock.iso(), reason: error.message } })
@@ -114,6 +149,10 @@ export function stagesPart (fv) {
       // Only a drive whose whole suite ran proves the deliveries its snapshot holds (verification-trigger.mjs).
       entry.coverageEstablished = Boolean(entry.suiteRan) && entry.verdict !== 'incomplete' && entry.state === 'settled'
       const destroyed = await Promise.resolve().then(() => fv.destroyInstances(driveId, { reason: 'cycle-ended', clock: fv.clock })).catch((error) => [{ name: entry.instance.name, passed: false, error: error.message }])
+      const other = (destroyed ?? []).find(d => d?.name === cycleInstanceName(record.id, entry.project + '/selftest-others'))
+      if (other) entry.selftestCleanup = other
+      const browser = (destroyed ?? []).find(d => d?.name && d.name !== entry.instance.name && d !== other)
+      if (browser) entry.browserCleanup = browser
       const mine = (destroyed ?? []).find((d) => d?.name === entry.instance.name)
       entry.instance = { ...entry.instance, destroyed: mine ? { passed: mine.passed, at: mine.at ?? fv.clock.iso(), ...(mine.error ? { error: mine.error } : {}) } : (entry.instance.destroyed ?? { passed: true, at: fv.clock.iso(), held: false }) }
       if (workspace) {
@@ -144,20 +183,37 @@ export function stagesPart (fv) {
       if (plan.skip) { entry.rerun = { state: 'skipped', ...plan.skip, bound, ...(plan.reported !== undefined ? { reported: plan.reported } : {}) }; return }
       entry.rerun = { state: 'running', bound, reported: plan.reported, tests: [], drives: [] }
       await fv.write(record).catch(() => {})
-      for (const [i, group] of rerunCommands(plan.tests, settings).entries()) {
-        // Interrupted meanwhile (late-cycle-work): no further rerun drive is begun; the entry stays as the suite left it.
-        if (record.interruption || fv.signalOf(record)?.aborted) { Object.assign(entry.rerun, { state: 'interrupted', reason: fv.RERUN_INTERRUPTED }); return }
-        const rerunTarget = { ...target, commands: [fill(group.command, target.stageInstance)] }
+      const tests = partitionReruns(plan.tests, check.result.partitions)
+      const stopped = () => record.interruption || fv.signalOf(record)?.aborted
+      const groups = rerunCommands(tests, settings)
+      const reruns = await runRerunGroups(groups, stopped, async (group, i) => {
+        const name = group.tests[0].instance
+        const original = name && name !== target.stageInstance.name ? instanceCycleTarget(infra, name) : target
+        const rerunTarget = { ...original, commands: [fill(group.command, original.stageInstance)] }
         const result = await (fv.drive ?? runChecks)({ target: rerunTarget, revision: null, base: true, dirName: `${RERUN_DIR}-${i + 1}`, baseCommit: workspace.baseCommit, workspacePath: workspace.path, gitDir: workspace.gitDir ?? null, runDir: home, clock: fv.clock, runId: driveId,
           signal: fv.signalOf(record), resolved: fv.pinOf(record, infra.staging?.ssh?.hostRef) })
+        if (name && (result.baseCommit !== workspace.baseCommit || result.treeIdentity !== check.result.treeIdentity)) throw new Error('rerun snapshot differs from the partitioned suite')
         const judged = judgeRerun({ drive: result, command: rerunTarget.commands[0], tests: group.tests, reports: await readReports({ runDir: home, check: result, target: rerunTarget }), target: rerunTarget })
-        entry.rerun.drives.push({ dir: result.dir ?? null, command: group.command.id, result: result.result ?? null, at: result.at ?? fv.clock.iso(), tests: group.tests.map((t) => t.test) })
-        entry.rerun.tests.push(...judged.map((t) => ({ ...t, first: 'failed', dir: result.dir ?? null })))
+        return {
+          drive: { dir: result.dir ?? null, ...(name ? { instance: name } : {}), command: group.command.id, result: result.result ?? null, at: result.at ?? fv.clock.iso(), tests: group.tests.map((t) => t.test) },
+          tests: judged.map((t) => ({ ...t, first: 'failed', dir: result.dir ?? null }))
+        }
+      }, completed => {
+        entry.rerun.drives = completed.map(r => r.drive)
+        entry.rerun.tests = completed.flatMap(r => r.tests)
+      })
+      if (stopped() || reruns.length !== groups.length) {
+        Object.assign(entry.rerun, { state: 'interrupted', reason: fv.RERUN_INTERRUPTED })
+        return
       }
+      if (!tests.length || entry.rerun.tests.length !== tests.length) throw new Error('incomplete rerun evidence')
+      entry.rerun.tests = rerunVerdicts(entry.rerun.tests)
       const flaky = entry.rerun.tests.filter((t) => t.rerun === 'passed')
       Object.assign(entry.rerun, { state: 'ran', outcome: flaky.length === entry.rerun.tests.length ? 'all-passed' : 'some-not-passed' })
       if (flaky.length) {
-        entry.flaky = flaky.map(({ command, test, module, dir }) => ({ command, test, ...(module ? { module } : {}), dir }))
+        entry.flaky = flaky.map(({ command, test, module, dir, observations }) => ({
+          command, test, ...(module ? { module } : {}), dir, ...(observations ? { dirs: observations.map(o => o.dir) } : {})
+        }))
         try {
           const dir = path.join(fv.issues.ISSUES_DIR, entry.project, '.selftest-history')
           for (const line of flakyHistoryLines({ project: entry.project, driveId, flaky, suiteCheck: check.result, rerunAt: entry.rerun.drives.at(-1)?.at, baseCommit: workspace.baseCommit, at: fv.clock.iso() })) await recordDrive(dir, line, { now: fv.clock.now() })

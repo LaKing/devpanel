@@ -234,6 +234,7 @@ phases:
             - window
             - reports
             - findings.outstanding
+            - findings.plan
             - decisions
             - steps.brief-implement.output.prompt
             - plan.current

@@ -110,7 +110,7 @@ export const plural = (n, one, many) => (n === 1 ? one : many)
 /** The flaky tests of an entry, apart from its failing ones: failed in the whole suite, passed when rerun alone. */
 const flakySection = (flaky) => ['## Flaky: failed in the whole suite, passed alone on the same instance', '',
   'These do not make the stage red; each is recorded in the project\'s selftest history as a failure and a pass on one tree.', '',
-  ...flaky.map((f) => `- \`${f.command}: ${f.test}\` (rerun in \`${f.dir ?? 'unknown'}\`)`), ''].join('\n')
+  ...flaky.map((f) => `- \`${f.command}: ${f.test}\` (rerun in \`${f.dirs?.join('\`, \`') ?? f.dir ?? 'unknown'}\`)`), ''].join('\n')
 
 /** Why an entry's failed tests were or were not rerun, in a line. */
 const rerunLine = (rerun) => !rerun ? null
@@ -159,6 +159,16 @@ export function redIssueReport ({ record, entry, name, stage, failures, unread =
   if (entry.check) {
     lines.push(`- Full check: ${entry.check.result ?? 'no result'}, gate ${entry.check.gating}${entry.check.baseline?.cycleId ? `, compared with cycle ${entry.check.baseline.cycleId}` : ', no previous green cycle to compare with'}`)
     if (entry.check.selftestVerdict) lines.push(`- Selftest comparison: ${entry.check.selftestVerdict}${entry.check.selftestReason ? ` (${entry.check.selftestReason})` : ''}`)
+  }
+  if (entry.selftestPartitions) {
+    const p = entry.selftestPartitions
+    lines.push(`- Verified ${p.count} selftest results on ${p.threads} threads in ${p.mode} mode. The worker on ${p.worker} took ${Math.round(p.workerMs / 1000)} s. The remaining threads on ${p.others} took ${Math.round(p.othersMs / 1000)} s.${p.fallback ? ' Fallback reason ' + p.fallback + '.' : ''}`)
+  }
+  if (entry.partitionFailure) lines.push('- Incomplete selftest evidence. ' + entry.partitionFailure)
+  if (entry.selftestCleanup?.passed === false) lines.push('- Selftest instance removal failed for ' + entry.selftestCleanup.name)
+  if (entry.browserDrive) {
+    const b = entry.browserDrive
+    lines.push(`- Browser checks ran in ${b.mode} mode on ${b.instance ?? 'an unavailable instance'} with result ${b.result}. Evidence is in ${b.dir}.${b.error ? ' ' + b.error : ''}`)
   }
   if (rerunLine(entry.rerun)) lines.push(rerunLine(entry.rerun))
   const moving = entry.snapshotDuringEdits ? movingPaths(entry.snapshotMotion) : []

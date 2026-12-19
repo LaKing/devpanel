@@ -7,6 +7,7 @@ import * as store from '../store.mjs'
 import { openPlanReviewHold } from '../owner-holds.mjs'
 import { wallClockRefusal, wallClockStanding } from '../wall-clock.mjs'
 import { uuid } from './basics.mjs'
+import { resumeRequirement, resumeStrategy } from '../resume-strategy.mjs'
 import { agentSteps } from './steps.mjs'
 
 export class EngineControl {
@@ -176,10 +177,12 @@ export class EngineControl {
   }
 
   /** Keep the immutable launch snapshot and record explicit continuation allowances separately. */
-  async resumeExecution ({ budgets = {}, stoppedAt = null, unrecordedBarrier = [], actor = 'operator', origin = 'panel', acceptShortWallClock = false, guardShortWallClock = true } = {}) {
+  async resumeExecution ({ budgets = {}, strategy = null, stoppedAt = null, unrecordedBarrier = [], actor = 'operator', origin = 'panel', acceptShortWallClock = false, guardShortWallClock = true } = {}) {
     await this.assertJournal()
     const refusal = resumeUnavailable(this.run)
     if (refusal) throw Object.assign(new Error(refusal), { status: 409 })
+    const enteredClosure = this.run.blockedReason === 'rounds-exhausted' && this.confirmedLatest()
+    const plan = enteredClosure ? null : resumeStrategy(resumeRequirement(this.run), strategy)
     // Escaped descendants first: no writer resumes until they are proved gone
     // or a person acknowledged them, nor onto a checkout another run bars
     // (in the barrier file, or held by the supervisor when it could not be written).
@@ -205,7 +208,6 @@ export class EngineControl {
     const overrides = structuredClone(this.run.controlOverrides ?? {})
     // Older code could block an approved revision the coordinator then confirmed as
     // rounds-exhausted: no round is owed, replay goes on to closure.
-    const enteredClosure = previousReason === 'rounds-exhausted' && this.confirmedLatest()
     if (previousReason === 'rounds-exhausted' && !enteredClosure) {
       // The loop the run stopped in; a run whose last turn was outside it (the confirmation)
       // names it through the step that recorded its candidate, else its last loop turn.
@@ -223,6 +225,7 @@ export class EngineControl {
     this.run.controlOverrides = overrides
     this.applyControlOverrides()
     const entry = { at: this.clock.iso(), actor, origin, previousStatus, previousReason, previousLimits: this.run.budgets.limits, limits, suspendedMs, overrides, ...(wallClock ? { wallClock } : {}), ...(consultOnly ? { consultOnly } : {}), ...(enteredClosure ? { enteredClosure } : {}) }
+    if (plan) entry.strategy = { ...plan, targetRound: overrides.rounds[plan.phase] - 1 }
     this.run.resumeHistory ??= []
     this.run.resumeHistory.push(entry)
     this.run.controlSuspendedMs = (this.run.controlSuspendedMs ?? 0) + suspendedMs

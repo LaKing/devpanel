@@ -14,6 +14,26 @@ import * as store from '../store.mjs'
 import { run } from './basics.mjs'
 
 /**
+ * What differs between the configuration a preview showed and the one resolved now, by the names of its inputs
+ * (config/load/resolve-snapshot.mjs). `previewed` is the preview's `configInputs` as the caller sent it back: it only
+ * words the refusal, the hash decides it. A caller that sent none, or none that differs, is told both hashes instead.
+ */
+function configDifference (previewed, resolved, expected) {
+  const now = resolved.configInputs
+  const before = previewed && typeof previewed === 'object' ? previewed : {}
+  const names = Object.keys(before).filter((name) => /^[\w .()-]{1,200}$/.test(name))
+  if (names.length) {
+    const parts = [
+      ['changed', names.filter((name) => Object.hasOwn(now, name) && now[name] !== before[name])],
+      ['not in the preview', Object.keys(now).filter((name) => !Object.hasOwn(before, name))],
+      ['only in the preview', names.filter((name) => !Object.hasOwn(now, name))]
+    ].filter(([, list]) => list.length)
+    if (parts.length) return parts.map(([what, list]) => `${what}: ${list.join(', ')}`).join('; ')
+  }
+  return `previewed ${String(expected).slice(0, 80)}, now ${resolved.configHash}; the start named no input of the preview that differs`
+}
+
+/**
  * Reserve a run: resolve the playbook, take ownership, write durable state.
  *
  * Nothing here spends anything. It exists so that everything which follows —
@@ -32,6 +52,8 @@ export async function reserveRun ({
   clock = systemClock,
   status = 'preflighting',
   expectConfigHash = null,
+  // The preview's `configInputs`, when the caller has them: what a refusal names as different.
+  expectConfigInputs = null,
   runOptions = {},
   // The staged release a production start was filled with (release-selection.mjs),
   // resolved again here so the snapshot names the release the start was shown.
@@ -67,7 +89,7 @@ export async function reserveRun ({
   // the preview and the start would otherwise run as something nobody read.
   if (expectConfigHash && resolution.resolved.configHash !== expectConfigHash) {
     throw Object.assign(
-      new Error('the playbook changed since it was previewed — review it again before starting'),
+      new Error(`the configuration changed since it was previewed (${configDifference(expectConfigInputs, resolution.resolved, expectConfigHash)}) — review it again before starting`),
       { status: 409, expected: expectConfigHash, actual: resolution.resolved.configHash }
     )
   }

@@ -4,13 +4,13 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { acquire } from './runtime/lock.mjs'
-import { createTopSupervisor } from './top-supervisor.mjs'
+import { createTopSupervisor, startPreviews, supervisorCatalog } from './top-supervisor.mjs'
 import { CONFIG_ROOT, loadConfig, resolvePlaybook } from './config/load.mjs'
 import { hostSettings } from './config/host-settings.mjs'
-import { getRun, listPlaybooks, listRuns, preview, readStepResponse } from './runs-api.mjs'
-import { resolveWithRelease, selectStagedRelease } from './release-selection.mjs'
+import { getRun, listRuns, preview, readStepResponse } from './runs-api.mjs'
+import { selectStagedRelease } from './release-selection.mjs'
 import { summariseIssue, summarisePackedRun, summarisePreview, summariseRun, summariseStep } from './supervisor-summary.mjs'
-import { projectInfrastructure, inspectEnvironment } from './infrastructure.mjs'
+import { inspectEnvironment } from './infrastructure.mjs'
 import { inspectLaunchState } from './supervisor-launch-state.mjs'
 import { buildOverview } from './supervisor-overview.mjs'
 import { setIssueDependencies, openDependencies } from './issue-dependencies.mjs'
@@ -21,7 +21,6 @@ import { conflictsWith, readWaits, reservedAgainst } from './runtime/module-lock
 import { projectPath } from './project-path.mjs'
 import { exclusivityOf } from './run-exclusivity.mjs'
 import { createRecommendedStarts } from './recommended-starts.mjs'
-import { performanceForModel } from './model-performance.mjs'
 import { createAvailabilityStore } from './runtime/failure.mjs'
 import { deployStaging, deploymentReport } from './staging-deployment.mjs'
 import { deploymentCoverage, stagingPendingReport, writeDeploymentNotes } from './staging-coverage.mjs'
@@ -31,44 +30,12 @@ import { standingSyncs } from './runtime/sync-records.mjs'
 import { latestRefusal } from './runtime/refused-seat.mjs'
 
 // pollMs: only a test passes it (top-supervisor.idle-reads.test.mjs); the service polls at createTopSupervisor's default.
-export async function topSupervisorService ({ issues, supervisor, modelPerformance = null, emit, changed, decisions = null, consult = null, verification = null, handoffs = null, codingPlaybook = async () => false, pollMs }) {
+export async function topSupervisorService ({ issues, supervisor, modelPerformance = null, emit, changed, decisions = null, consult = null, handoffs = null, codingPlaybook = async () => false, pollMs }) {
  const configRoot=process.env.DEVPANEL_CONFIG_ROOT ?? CONFIG_ROOT
+ const {resolveStart,autoStartPreview}=startPreviews({issues,configRoot})
  const models=async()=>[...(await loadConfig({root:configRoot})).roster.values()].filter(m=>['claude','codex'].includes(m.harness))
- // Which models a run's SEATS may be filled with — a different question from
- // which model the supervisor itself runs on. Without this the supervisor sees
- // only each playbook's defaults and concludes, wrongly, that they are the only
- // choices; runOptions.participants accepts any verified roster id.
- /*
-  * The seat catalogue: every model a run's seats may be filled with, with the
-  * evidence behind each claim rather than a bare id.
-  *
-  * Verified and available are deliberately different questions. Verified is a
-  * standing fact about whether runtime access was ever proven, and carries when
-  * and how it was proven so its freshness can be judged; available is about now,
-  * and comes from the host-wide record of models seen exhausted. A model can be
-  * verified and unavailable, and reading either as the other wastes a start.
-  *
-  * What is NOT here stays absent rather than guessed: the roster records no
-  * price; the performance field carries an explicit hello-world measurement.
-  * Observed cost and duration per seat are real
-  * measurements that live in the overview, keyed by role and model.
-  */
  const availability=createAvailabilityStore(path.join(issues.ISSUES_DIR ?? process.env.DEVPANEL_ISSUES_DIR ?? '.','.availability.json'))
- const seatModels=async()=>Promise.all([...(await loadConfig({root:configRoot})).roster.values()].map(async m=>{
-  const cooling=await availability.check(m.id).catch(()=>null)
-  return {
-   id:m.id,title:m.title??m.id,harness:m.harness,profile:m.profile??'default',account:m.account??null,
-   contextWindow:m.contextWindow??null,efforts:m.efforts??null,defaultEffort:m.defaultEffort??null,
-   verified:m.verification?.status==='verified',
-   verification:{status:m.verification?.status??'unknown',at:m.verification?.verifiedAt??null,method:m.verification?.method??null},
-   available:!cooling,
-   performance:performanceForModel(modelPerformance?.snapshot(),m),
-   unavailable:cooling?{until:cooling.exhaustedUntil,assumed:Boolean(cooling.assumed),reason:cooling.reason??null}:null,
-   // The roster's own prose: what it is, how it is reached, and what about it is
-   // unmeasured. Choosing a seat well needs that, not just an id.
-   notes:typeof m.notes==='string'?m.notes.trim().slice(0,800):null
-  }
- }))
+
  // What a finished triage recommends and what start() would refuse it for now, for the ready queue (recommended-starts.mjs).
  const recommendedStarts=createRecommendedStarts({...(handoffs?{operatorRequest:(project,issue)=>handoffs.operatorRequest({project,issueId:issue.id})}:{}),availability:supervisor.availability?.check?supervisor.availability:availability,freezeHolds:async(project,resolved)=>supervisor.freezeHolds?.(project,resolved)??null,
   resolve:async(playbook,project,config,runOptions)=>{const r=await resolvePlaybook(playbook,{root:configRoot,config,projectId:project,runOptions});return r.ok?r.resolved:null},
@@ -80,8 +47,8 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
   if (!['claude','codex'].includes(args.harness)) throw new Error('Unsupported supervisor harness')
   return (await import(pathToFileURL(path.join(harnessDir,`${args.harness}.mjs`)).href)).invoke(args)
  }}
- const full=async(project,issueId,runId)=>{
-  const issue=await issues.getIssue(project,issueId)
+ const full=async(project,issueId,runId,located)=>{
+  const issue=located??await issues.getIssue(project,issueId)
   return getRun(issue.path,runId,{issues,project,issueId,isActive:supervisor.isActive(project,issueId),liveCheckSince:supervisor.liveCheckSince(project,issueId,runId)})
  }
  // The supervisor sees summaries; the panel's full view stays behind get_step.
@@ -89,7 +56,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
  // run record: monitoring and the start gate read the ending and the cost from there, so packing between two polls
  // is an ordinary ending and not a vanished run. Steps stay in the bundle; restore the issue to read them.
  const read=async(issue,project,issueId,runId)=>{
-  if(!issue.packed)return summariseRun(await full(project,issueId,runId))
+  if(!issue.packed)return summariseRun(await full(project,issueId,runId,issue))
   const record=await issues.readRunRecord(project,issueId,runId)
   if(!record)throw Object.assign(new Error('no such run'),{status:404})
   return summarisePackedRun({runId,project,issueId,record})
@@ -127,7 +94,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
    }}:{}),
    retryInput:a=>supervisor.retryInput(a), recover:a=>supervisor.recover(a), refreshChecks:a=>supervisor.refreshChecks(a), acceptCheckResult:a=>supervisor.acceptCheckResult(a), reconcileDelivery:a=>supervisor.reconcileDelivery(a), continueRun:a=>supervisor.continueRun(a),
    availability:supervisor.availability,recordExhausted:a=>supervisor.availability.recordExhausted(a),
-   projects:()=>issues.listProjects(),projectIds:()=>issues.listProjectIds(),playbooks:()=>listPlaybooks({root:configRoot}),seatModels,
+   projects:()=>issues.listProjects(),projectIds:()=>issues.listProjectIds(),...supervisorCatalog({root:configRoot,availability,modelPerformance}),
    // Every project on the panel, never a selection: a management reading that
    // omits a project is how the supervisor came to report work as non-existent.
    overview:async({focus=[]}={})=>{let config=null;return buildOverview({projects:(await issues.listProjects()).map(p=>p.id),focus,listIssues:(p,o)=>issues.listIssues(p,o),openDependencies,
@@ -175,7 +142,6 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
      stagingSyncs:()=>standingSyncs(),
      refusedSeat:issue?()=>latestRefusal(issue.path):null})
    },
-   infrastructure:project=>projectInfrastructure(project,{root:configRoot}),
    inspectEnvironment:a=>inspectEnvironment(a,{root:configRoot}),
    deployStaging:async(a,{signal}={})=>{
     const issue=await issues.getIssue(a.project,a.issueId)
@@ -217,6 +183,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
     if(text&&text.length>200000)throw Object.assign(new Error('file exceeds 200000 characters; read it on the panel'),{status:413})
     return {step:a.step,name:a.name,text}
    },
+   autoStartPreview,
    preview:async a=>{
     const issue=await issues.getIssue(a.project,a.issueId)
     return summarisePreview(await preview(a.playbook,{configRoot,issue,project:{id:a.project,path:projectPath(a.project)},runOptions:a.runOptions??{},deliveryActions:supervisor.deliveryActions,
@@ -225,17 +192,8 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
      moduleLocks:()=>supervisor.moduleLockReading({project:a.project,issueId:a.issueId}),
      modulesCoverage:target=>supervisor.modulesCoverage({project:a.project,projectPath:projectPath(a.project),issueId:a.issueId,issuePath:issue.path,target})}))
    },
-   // The Full verification playbook (full-verification-run.mjs): its preview with what the cycle would verify, what
-   // changed and what its freeze would pause, and its start through the same entrance as POST /api/verification/start.
-   ...(verification?{
-    previewVerification:async()=>{
-     const result=await preview('full-verification',{configRoot,cyclePreview:()=>verification.preview()})
-     return result?.ok?{...summarisePreview(result),cycle:result.cycle??null}:result
-    },
-    startVerification:a=>verification.startEntrance({trigger:'supervisor',by:a.by,expectConfigHash:a.expectConfigHash})
-   }:{}),
    launchState:async p=>{
-    const resolved=await resolveWithRelease(p.playbook,{root:configRoot,runOptions:p.runOptions,projectId:p.project},()=>selectStagedRelease({project:p.project,projectPath:projectPath(p.project),listIssues:(q,o)=>issues.listIssues(q,o)}))
+    const resolved=await resolveStart(p)
     if(!resolved.ok)return {blockedReason:resolved.errors.map(e=>e.message).join('; ')}
     if(resolved.resolved.configHash!==p.configHash)return {blockedReason:'Configuration changed since preview; preview again before starting'}
     if(resolved.resolved.kind==='engine-only')return {blockedReason:'engine-only playbooks cannot be started',code:'ENGINE_ONLY_NOT_RUNNABLE'}
@@ -245,7 +203,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
     try {return await supervisor.start({project:p.project,issueId:p.issueId,playbookId:p.playbook,expectConfigHash:p.configHash,runOptions:p.runOptions,configRoot,supervisorLaunchId:p.launchId})}
     catch(error){if([400,404,409,422].includes(error.status))error.started=false;throw error}
    },
-   stop:a=>supervisor.stop(a),
+   stop:a=>supervisor.stop({ ...a, actor: 'supervisor', origin: 'supervisor' }),
    answer:a=>supervisor.answer(a),
    addNote:a=>mutate(()=>issues.createStep(a.project,a.issueId,{name:'supervisor-note',text:a.text,format:'md'})),
    createIssue:a=>mutate(()=>issues.createIssue(a.project,{input:a.input,openedBy:{user:'supervisor'},...(a.fromInquiry?{fromInquiry:a.fromInquiry}:{})})),

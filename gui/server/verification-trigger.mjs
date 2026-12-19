@@ -2,7 +2,7 @@
  * The full verification's delivery trigger (docs/tactical-playbooks.md "Full verification
  * cycles"): a cycle starts by itself once `afterDeliveries` deliveries to the source
  * have happened on one stage since the last cycle that covered them (host settings
- * `fullVerification.afterDeliveries`, default 10, 0 = off).
+ * `fullVerification.afterDeliveries`, default 0 = off).
  *
  * A delivery stops counting only when a cycle entry of its project established coverage
  * (`coverageEstablished`: the whole suite ran, full-verification-drive.mjs suiteRanOf) on a
@@ -26,7 +26,7 @@
  * is made after it. Deliveries retire per project while the hold above is judged per stage, so an application
  * entry that established coverage lifted that hold while a derived framework entry's deliveries kept
  * counting, and the same ten started cycle after cycle. No later cycle clears this one. Only automatic
- * starts ask here: a hand start and a supervisor start are never held.
+ * starts ask here: a hand start is never held.
  *
  * A green cycle whose commit was withheld (a checkout moved after its snapshot, full-verification.mjs
  * `commitWithheld` on the entry) retires only the deliveries its snapshot held the bytes of

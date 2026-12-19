@@ -148,7 +148,7 @@ export default async function (t) {
       return run.active?.length > 0
     }, { label: 'a turn to be in flight' })
 
-    const stopped = await stage.request(`${runsRoute(issue.id)}/${runId}/stop`, { method: 'POST' })
+    const stopped = await stage.request(`${runsRoute(issue.id)}/${runId}/stop`, { method: 'POST', body: JSON.stringify({ actor: 'ada' }) })
     t.eq('the stop request is accepted', stopped.status, 200)
     t.eq('and answers "stopping", not "stopped"', stopped.body.status, 'stopping')
 
@@ -167,6 +167,8 @@ export default async function (t) {
     }, { label: 'termination to be confirmed' })
 
     t.eq('it settles as cancelled', finished.status, 'cancelled')
+    t.eq('a repeated stop keeps the first actor', finished.stopRequests.map(r => [r.actor, r.origin]), [['ada', 'panel']])
+    t.eq('the journal records the request once', finished.events.filter(e => e.type === 'stop-requested').map(e => e.actor), ['ada'])
     t.eq('with an unresolved outcome', finished.outcome, 'unresolved')
     t.ok('and an end time', Boolean(finished.endedAt), finished.endedAt)
     t.eq('a cleanly cancelled run can resume or start anew', finished.supportedActions, ['resume', 'start-new'])
@@ -360,6 +362,7 @@ export default async function (t) {
 
     const detail = await stage.run(issue.id, settled.runId)
     t.eq('source integrity is explicitly quarantined', detail.integrity.status, 'quarantined')
+    t.eq('quarantine keeps the request even without an identity', detail.stopRequests.map(r => r.actor), ['operator'])
     t.eq('the failed attempt is attributed to the implementer', detail.integrity.latest.role, 'implementer')
     // This is the whole point: nothing was fingerprinted, because nothing was
     // answered. Reading "no revisions" as "no work" is what loses the file.

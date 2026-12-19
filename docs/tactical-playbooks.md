@@ -118,7 +118,7 @@ in particular) it is recorded as ignored (`coordinatorEffects[step].ignored`) an
 the plan simply takes its next loop round, so `maxRounds` stays in force. Plan
 and implementation review exhaust by rule (`extend-if-converging`, 2026-10-01):
 after its rounds (ten for plan review since 2026-11-18, five for implementation review) a loop whose last round left fewer substantial findings than
-the one before, none of them reopened after an earlier round closed it, gets one
+every previous round, none of them reopened after an earlier round closed it, gets one
 more round without asking; otherwise the run ends unresolved, keeping the work so
 far, and its explanation names any reopened finding and says whether the full drive
 reached the last revision. An audit on the last allowed round holding an
@@ -440,10 +440,8 @@ a start is refused with `ENGINE_ONLY_NOT_RUNNABLE` before anything is locked,
 reserved or probed (`supervisor.start`, and again in `reserveRun`). Preflight
 never probes a harness for an engine-only playbook. The top-level supervisor's
 `preview` of one carries no previewId, so `start_run` never reaches the start gate
-or the spending ledger. The Full verification playbook is the one engine-only
-playbook the supervisor starts, by its own pair of actions: `preview_verification {}`
-gives its preview with a previewId and `start_verification {previewId}` starts that
-run ("Full verification cycles" below); an operator starts it from the panel.
+or the spending ledger. A person starts the Full verification playbook from the
+panel ("Full verification cycles" below); the supervisor has no action for it.
 
 ## Configuring releases
 
@@ -615,20 +613,21 @@ changes delivered since the last cycle, together. **Every cycle is a run of the 
 - **"Full verification now"**: the dashboard's and `/verification`'s button, which is `POST /api/verification/start`.
   The answer (202) names the run it started, `{run: {project, issueId, runId}, status}`; the cycle begins once the
   run has read its preview, and its record names the run (`record.run`).
-- **After every ten deliveries** to the source on one stage since the last cycle that covered them (the host settings'
-  `fullVerification.afterDeliveries`, default 10). **0 means the engine never starts a cycle on its own**: the timing is
-  then left to people (the button) and the top-level supervisor.
-- **The top-level supervisor**: `preview_verification {}` returns the playbook's preview (what the cycle would verify,
-  what changed, which runs its freeze would pause) with a previewId; `start_verification {previewId}` starts that run,
-  bound to the preview's configHash. A start that names no such preview is refused, and `start_run` refuses this kind of
-  preview (docs/top-level-supervisor.md "Starting a full verification cycle").
 - **An issue's start dialog** or its start API: the run is then held on that issue.
+- **A number of deliveries**, only where the host settings set `fullVerification.afterDeliveries` above 0 (default 0):
+  the engine starts the run once that many deliveries no cycle covered happened on one stage.
 
-The first three hold the run in the day's **cycle home**, `issues/<project>/.verification-<UTC date>-cycle/` (id
+**A person starts a cycle, and the panel says when.** `fullVerification.remindAfterDays` (default 7; 0 turns it off)
+after the last cycle that ran to its end began, whatever its verdict, the next one is due: Needs attention lists it, the
+dashboard card says so, and each opted-in device gets one alert (docs/operator-alerts.md). The item stays until a cycle is
+started. An interrupted or failed cycle moves no date, and an installation where no cycle ever ended is not reminded. The
+top-level supervisor has no action that starts a cycle.
+
+The button and the delivery count hold the run in the day's **cycle home**, `issues/<project>/.verification-<UTC date>-cycle/` (id
 `verification-<date>-cycle`; `issues.js` `ensureCycleHome`), of the first project of the cycle's scope (else the first
 project): like the Deployment run home beside it, it holds runs and is never an issue, and the issue page, the run routes
-and the startup reconcile read it. The cycle's `trigger` names the entrance: `hand`, `deliveries`, `supervisor`, or
-`playbook` for the start dialog (older records may say `schedule`). One cycle runs at a time: an entrance while a cycle
+and the startup reconcile read it. The cycle's `trigger` names the entrance: `hand`, `deliveries`, or
+`playbook` for the start dialog (older records may say `schedule` or `supervisor`). One cycle runs at a time: an entrance while a cycle
 or a Full verification run is live is refused (409 `FULL_VERIFICATION_RUNNING`) before anything is reserved, and the
 delivery check waits while such a run is being started or still previewing. There is no daily cycle any more:
 `fullVerification.at` and `timeZone` are still accepted and start nothing.
@@ -644,7 +643,9 @@ other.
   what the cycle would verify (its scope), what changed since the last verification (the change list, read now, before any
   snapshot) and which live runs its freeze would pause (`wouldPause`: whole without any reading, i.e. in place, release,
   unreadable or unconfined; `mayContinue`: decided at the freeze). The command-line preview (`npm run preview`) carries
-  neither the change list nor the would-pause list: only the panel process reads live runs.
+  neither the change list nor the would-pause list: only the panel process reads live runs. A change list that could not
+  be computed (it has 2 minutes) leaves the preview startable, with a notice that says so: the cycle does not need it. A
+  scope that cannot be decided is a blocking prerequisite, as the cycle itself would refuse it.
 - **Live output** is the verification output feed for the run's own cycle (`GET /api/verification/output?cycle=<id>`),
   the same terminal as on the Full verification page. Each stage entry says where its output is; an entry with nothing
   driven (refused, derived, not run, verified through its instances) shows no terminal and says why.
@@ -660,14 +661,14 @@ other.
 **Configure it** in the host settings (docs/host-config.md "Host settings"); every key is optional:
 
 ```json
-{ "fullVerification": { "afterDeliveries": 10 } }
+{ "fullVerification": { "remindAfterDays": 7 } }
 ```
 
-`afterDeliveries: 0` leaves the timing entirely to people and the top-level supervisor. `at` and `timeZone` (HH:MM and
+`remindAfterDays: 0` turns the reminder off. `afterDeliveries` above 0 makes the engine start cycles itself. `at` and `timeZone` (HH:MM and
 an IANA zone, given together) are still accepted so existing settings load, but start nothing: the panel logs a warning at
 start when `at` is set, and `timeZone` only dates the cycle record.
 
-**The delivery count** is per stage (a staging host, summing the projects that stage there)
+**The delivery count** (only where `afterDeliveries` is above 0) is per stage (a staging host, summing the projects that stage there)
 and counts the deliveries to the source since `COVERAGE_BASELINE` (staging-coverage.mjs) that
 no cycle has tested yet. A delivery stops counting only when a cycle entry of its project
 ran the whole suite (`coverageEstablished`) on a snapshot taken after it: the entry lists it as
@@ -686,7 +687,7 @@ stayed uncovered there. One delivery made after that cycle began releases it, wh
 still at least `afterDeliveries`; no later cycle does. An example: an application's entry
 established coverage, but the framework's derived entry did not, because an instance of its pool on another
 host did not come up; the framework's deliveries keep counting and wait for a new one. Both
-holds are on the engine's own start only: a hand start and a supervisor start are never held. The panel counts after
+holds are on the engine's own start only: a hand start is never held. The panel counts after
 each run's end and every 15 minutes, never while a cycle runs or admission is frozen. Only a
 stage a cycle can verify counts. The staging pending list (staging releases) is a separate
 reading and a cycle changes nothing there.

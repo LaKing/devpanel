@@ -93,15 +93,16 @@ export function drivePart (ts) {
           }
           for (const e of droppedCarried) console.warn('review-rounds event dropped: run record gone', { runId: e.runId, phase: e.phase, threshold: e.threshold })
         }
-        const queueReading = await ts.queueForPrompt()
+        const projects = await ts.tools.projects()
+        const queueReading = await ts.queueForPrompt(projects)
         const remaining = remainingBudget(ts.state, { policy: ts.spending, usage: ts.spending.active ? ts.ledger.usage() : null, wakeCalls: ts.state.wake ? ts.ledger.wakeCalls(ts.state.wake.id) : 0 })
-        const context = await ts.contextForPrompt(remaining.history)
+        const context = await ts.contextForPrompt(remaining.history, projects)
         const prompt = JSON.stringify({
           // A reply discarded because its call came back on another session was written without this context.
           history: ts.state.session ? undefined : ts.chat.entries.filter((m) => !m.side && !m.discarded).slice(-30).map(({role,text,action})=>({role,text,action})),
           event,
           replyFormat: 'exactly one JSON object {"message": string, "action": object|null}; prose outside it is allowed, a reply without it is rejected and repaired once',
-          projects: await ts.tools.projects(),
+          projects,
           focus: ts.state.focus ?? [], campaign: ts.state.campaign ?? null, limits: ts.state.limits,
           remaining: { ...remaining, history: context.fields.history },
           ...queueReading.field,

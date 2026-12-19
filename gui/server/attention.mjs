@@ -84,13 +84,14 @@ export async function attentionList ({ listProjects, listIssues, now = Date.now(
 
 /**
  * Everything the Needs attention inbox lists: the top-level supervisor's open questions first (nothing else can
- * answer them), then attentionList. One reading for the inbox (/api/attention) and the notifier, so an alert is
+ * answer them), then a full verification that is due (`getReminder`, full-verification/reminder.mjs: only a person
+ * starts it), then attentionList. One reading for the inbox (/api/attention) and the notifier, so an alert is
  * derived from the same classification. `getTopSupervisor` is read at every call: the service is created after
  * the routes and the notifier. `unreadProjects` names projects whose issues could not be listed, `unreadRuns`
  * run records newer than an issue's latest that could not be read, and `questionsRead` whether the supervisor
- * answered: an item missing from an unread source is not handled, and the reading is not `complete`.
+ * answered, `reminderRead` whether the cycle records could be read: an item missing from an unread source is not handled, and the reading is not `complete`.
  */
-export async function attentionItems ({ listProjects, listIssues, getTopSupervisor = () => null, now = Date.now() }) {
+export async function attentionItems ({ listProjects, listIssues, getTopSupervisor = () => null, getReminder = async () => null, now = Date.now() }) {
   let questions = []
   let questionsRead = true
   try {
@@ -102,8 +103,22 @@ export async function attentionItems ({ listProjects, listIssues, getTopSupervis
       ...(q.brief ? { brief: q.brief } : {}), ...(q.consult ? { consult: q.consult } : {})
     }))
   } catch { questionsRead = false }
+  const due = []
+  let reminderRead = true
+  try {
+    const r = await getReminder()
+    // Keyed by the last cycle: one alert per cycle that falls due, however long it then waits.
+    if (r?.due) {
+      due.push({
+        kind: 'verification-due', key: `verification-due:${r.last.id}`, enteredAt: r.dueAt, enteredBasis: 'recorded',
+        project: null, issueId: null, issueName: 'Full verification', since: r.dueAt, waitingMs: Math.max(0, now - Date.parse(r.dueAt)),
+        headline: `Due: ${r.days} day${r.days === 1 ? '' : 's'} since the last cycle`,
+        detail: `The last cycle, ${r.last.id}, ended ${r.last.verdict ?? 'without a verdict'}. Start the next one on the Full verification page.`
+      })
+    }
+  } catch { reminderRead = false }
   const unreadProjects = []
   const unreadRuns = []
   const listed = await attentionList({ listProjects, listIssues, now, unread: unreadProjects, unreadRuns })
-  return { items: [...questions, ...listed], unreadProjects, unreadRuns, questionsRead, complete: !unreadProjects.length && !unreadRuns.length && questionsRead }
+  return { items: [...questions, ...due, ...listed], unreadProjects, unreadRuns, questionsRead, reminderRead, complete: !unreadProjects.length && !unreadRuns.length && questionsRead && reminderRead }
 }

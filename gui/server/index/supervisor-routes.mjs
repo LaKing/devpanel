@@ -89,7 +89,7 @@ export function supervisorRoutes (ctx) {
     res.status(202).json(started)
   }))
 
-  const readAttention = () => attentionItems({ listProjects: issues.listProjects, listIssues: issues.listIssues, getTopSupervisor: () => ctx.topSupervisor })
+  const readAttention = () => attentionItems({ listProjects: issues.listProjects, listIssues: issues.listIssues, getTopSupervisor: () => ctx.topSupervisor, getReminder: async () => ctx.fullVerification?.reminder() ?? null })
 
   ctx.app.get('/api/attention', ctx.route(async (_req, res) => {
     const { items } = await readAttention()

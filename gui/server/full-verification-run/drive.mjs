@@ -41,11 +41,18 @@ export function drivePart (cr) {
     else signal.addEventListener('abort', onAbort, { once: true })
     if (detached) return
 
-    // The first timeline entry: what the cycle would verify, what changed, and what its freeze would pause.
-    run.cycleRun = { ...(run.cycleRun ?? {}), program: PROGRAM, preview: await cr.preview() }
-    applyView(run, shown(null), cr.clock.iso())
-    await write()
-    progress()
+    // The run can spend a full change-list budget here, before any cycle
+    // exists. Show that wait without claiming to have frozen a checkout.
+    const showPreview = async preview => {
+      if (detached) return
+      run.cycleRun = { ...(run.cycleRun ?? {}), program: PROGRAM, preview }
+      applyView(run, shown(null), cr.clock.iso())
+      await write()
+      if (!detached) progress()
+    }
+    await showPreview({ state: 'reading', readAt: cr.clock.iso(), changesMs: cr.changesMs })
+    if (detached) return
+    await showPreview(await cr.preview({ signal }))
     if (detached) return
 
     let begun

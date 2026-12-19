@@ -117,15 +117,17 @@ function resolve (data, { root, file, pending, impliedDataRoot = null }) {
     projectsRoot: data.projectsRoot ?? path.dirname(path.resolve(root)),
     dataRoot: data.dataRoot ? expandHome(data.dataRoot) : impliedDataRoot,
     gitStore: data.gitStore === true,
+    runGitStores: data.runGitStores ?? [],
     nestedRepositories: data.nestedRepositories ?? 'gitlink',
     resumeAfterShutdown: data.resumeAfterShutdown !== false,
     // The top-level supervisor's review-rounds wake (top-supervisor.mjs): counts of non-approving rounds of a loop, ascending.
     supervisor: { reviewRoundWakes: [...(data.supervisor?.reviewRoundWakes ?? [3])].sort((a, b) => a - b) },
     // The full verification (server/full-verification.mjs); null: no scheduled cycle.
     fullVerification: data.fullVerification?.at ? { at: data.fullVerification.at, timeZone: data.fullVerification.timeZone } : null,
-    // The full verification's delivery trigger (server/verification-trigger.mjs): a cycle per this many deliveries on a stage; 0 is off.
+    // The full verification's delivery trigger (server/verification-trigger.mjs): a cycle per this many deliveries on a stage; 0, the default, is off.
+    // remindAfterDays: days after the last cycle began when the panel tells a person that the next is due (full-verification/reminder.mjs); 0 is off.
     // maxWaitMinutes: how long whatever a frozen full verification waits for may take before the cycle ends interrupted (note 001).
-    verificationTrigger: { afterDeliveries: data.fullVerification?.afterDeliveries ?? 10, maxWaitMinutes: data.fullVerification?.maxWaitMinutes ?? 240 },
+    verificationTrigger: { afterDeliveries: data.fullVerification?.afterDeliveries ?? 0, remindAfterDays: data.fullVerification?.remindAfterDays ?? 7, maxWaitMinutes: data.fullVerification?.maxWaitMinutes ?? 240 },
     projectDiscovery: data.projectDiscovery ? { pattern: data.projectDiscovery.pattern, markers: data.projectDiscovery.markers ?? DEFAULT_PROJECT_MARKERS } : null,
     proxyLogin: {
       usersDir: data.proxyLogin?.usersDir ? data.proxyLogin.usersDir.replaceAll('{hostname}', os.hostname()) : null,

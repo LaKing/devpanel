@@ -40,7 +40,12 @@ export function resolveEngineOnly (playbook, { errors, runOptions, project, infr
   if (errors.length) return { ok: false, errors }
   const operations = [...new Set(playbook.phases.map((p) => p.engine))]
   const engineProgram = engineProgramOf(playbook.phases)
-  const contributing = [playbook.hash, ...(project ? [project.hash] : []), sha256(`fence:${JSON.stringify(FENCE_POLICY)}`)].sort()
+  // Named as a seat playbook's are (resolve-snapshot.mjs configContributions).
+  const configInputs = {
+    [`playbook ${playbook.id}`]: playbook.hash,
+    ...(project ? { [`project configuration ${project.id}`]: project.hash } : {}),
+    'seat-access policy': sha256(`fence:${JSON.stringify(FENCE_POLICY)}`)
+  }
   const resolved = {
     kind: ENGINE_ONLY,
     fence: { ...FENCE_POLICY },
@@ -68,7 +73,8 @@ export function resolveEngineOnly (playbook, { errors, runOptions, project, infr
         file: playbook.file
       }]
     },
-    configHash: sha256(contributing.join('\n')),
+    configHash: sha256(Object.values(configInputs).sort().join('\n')),
+    configInputs,
     resolvedAt: new Date().toISOString()
   }
   return { ok: true, resolved: deepFreeze(resolved), errors: [] }

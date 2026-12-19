@@ -22,7 +22,7 @@ export function startPart (sup) {
    * Reserve a run and return. Everything expensive happens afterwards, inside a
    * run the caller can already see and stop.
    */
-  async function start ({ project, issueId, playbookId, expectConfigHash = null, runOptions = {}, configRoot: root = sup.configRoot, supervisorLaunchId = null, pregateOverride = null, cycle = null, signal = null }) {
+  async function start ({ project, issueId, playbookId, expectConfigHash = null, expectConfigInputs = null, runOptions = {}, configRoot: root = sup.configRoot, supervisorLaunchId = null, pregateOverride = null, cycle = null, signal = null }) {
     if (sup.shuttingDown) throw Object.assign(err(503, 'the server is shutting down'), { started: false, retryable: true })
     // The cycle's own runs pass; a start of another cycle never does. Whether any other start
     // writes is known once its playbook resolves, below: a read-only one is admitted while frozen.
@@ -103,7 +103,7 @@ export function startPart (sup) {
         reservation = await reserveRun({
           playbookId, supervisorLaunchId,
           issue: { project, id: issueId, name: issue.name ?? null, openedOn: issue.openedOn ?? null, path: issue.path },
-          issuePath: issue.path, configRoot: root, expectConfigHash, runOptions, status: 'running'
+          issuePath: issue.path, configRoot: root, expectConfigHash, expectConfigInputs, runOptions, status: 'running'
         })
         return
       }
@@ -148,7 +148,9 @@ export function startPart (sup) {
         // the paid preflight: 13 runs died with 0 steps on a dirty checkout or an
         // escaping link, each after paying to probe its models first.
         const blocked = await launchPreconditions({ projectPath, workspace: resolution.resolved.workspace ?? {}, configHash: resolution.resolved.configHash, selection: resolution.resolved.fence?.selection ?? 0 })
-        if (blocked) throw Object.assign(err(422, blocked.message, { code: blocked.code }), { started: false, retryable: false, class: 'environment' })
+        if (blocked) throw Object.assign(err(422, blocked.message, { code: blocked.code }), {
+          started: false, retryable: blocked.code === 'MOVING_WORKTREE', class: 'environment'
+        })
       }
       // The Triage pre-gate: asked before anything is reserved, so a hold leaves
       // no run behind. Only an operator may start past a hold, and only with a
@@ -211,6 +213,7 @@ export function startPart (sup) {
         issuePath: issue.path,
         configRoot: root,
         expectConfigHash,
+        expectConfigInputs,
         runOptions,
         stagedRelease: stagedRelease?.releaseId ? stagedRelease : null,
         unrecordedBarrier: await sup.unrecordedBarrier(path.dirname(issue.path)),

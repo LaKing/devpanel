@@ -23,6 +23,9 @@ import { drivePart } from './top-supervisor/drive.mjs'
 import { consultsPart } from './top-supervisor/consults.mjs'
 import { reviewWakesPart } from './top-supervisor/review-wakes.mjs'
 import { pollPart } from './top-supervisor/poll.mjs'
+export { supervisorCatalog } from './top-supervisor/catalog.mjs'
+export { startPreviews } from './top-supervisor/start-preview.mjs'
+export { readingPart }
 export { releaseAuthorization } from './top-supervisor/basics.mjs'
 const OWN_FAILURE_BASE_MS = Number(process.env.DEVPANEL_SUPERVISOR_RETRY_MS ?? 30_000)
 const SYSTEM_CLOCK = { now: () => Date.now(), setInterval, clearInterval }

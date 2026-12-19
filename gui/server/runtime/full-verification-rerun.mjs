@@ -1,6 +1,7 @@
 import { isSuiteLevel, selftestStates } from './baseline-failures.mjs'
 import { exitedOnItsOwn, takesAllFilters } from './modules-tier.mjs'
 import { shellQuote } from './ssh.mjs'
+import { orderedReads } from './ordered-reads.mjs'
 
 /*
  * The rerun of failed tests alone in a full verification on a stage instance
@@ -50,6 +51,7 @@ export function rerunPlan ({ settings, incomplete = false, check, suiteRan, suit
   if (settings.skip) return { skip: settings.skip }
   if (incomplete) return skip('incomplete', 'the entry is incomplete (a declared check did not run), so no rerun can make it green')
   const result = check?.result
+  if (result?.browserFailure || result?.partitionFailure || result?.result === 'unavailable') return skip('not-a-test-failure', result.error ?? 'the drive did not establish valid evidence')
   if (result?.stageInstance?.state !== 'live') return skip('not-a-test-failure', `the instance did not stay up after the suite (${result?.stageInstance?.state ?? 'no instance'}): a failed create, start or ready is not a failed test`)
   if (!suiteRan) return skip('not-a-test-failure', 'the whole suite did not answer on its own with a readable selftest report (it did not run, timed out, was killed, or its report did not parse)')
   const skipped = (result.skipped ?? []).find((s) => s.required !== false)
@@ -75,6 +77,71 @@ export function rerunPlan ({ settings, incomplete = false, check, suiteRan, suit
 /** The module a failed test belongs to for grouping: the tester's own word, else the first segment of its name, else null. */
 const moduleOf = (t) => t.module ?? (t.test.includes('/') ? t.test.split('/')[0] : null)
 
+// A key can fail on several threads, even on both instances. Keep the
+// distinct-test bound in rerunPlan and require evidence from each original.
+export function partitionReruns (tests, partitions) {
+  if (!partitions) return tests
+  return tests.flatMap(t => {
+    const instances = new Map()
+    for (const { test, thread } of partitions.failed) {
+      if (test !== t.test) continue
+      const { name } = thread === 'worker' ? partitions.worker : partitions.others
+      if (!instances.has(name)) instances.set(name, [])
+      instances.get(name).push(thread)
+    }
+    if (!instances.size) throw new Error('missing instance for failed test ' + t.test)
+    return [...instances].map(([instance, threads]) => ({ ...t, instance, threads }))
+  })
+}
+
+// Two different instances have independent leases and collectors. Keep all
+// commands using the same instance serial, including the one-slot fallback.
+// A rejected command stops further dispatch but drains any sibling in flight.
+export async function runRerunGroups (groups, stopped, drive, onSettled) {
+  const lanes = new Map()
+  const results = []
+  for (const [index, group] of groups.entries()) {
+    const name = group.tests[0].instance
+    if (!lanes.has(name)) lanes.set(name, [])
+    lanes.get(name).push({ index, group })
+  }
+  let failed = false
+  try {
+    await orderedReads([...lanes.values()], 2, async lane => {
+      for (const { index, group } of lane) {
+        if (failed || stopped()) return
+        try { results[index] = await drive(group, index) } catch (error) {
+          failed = true
+          throw error
+        }
+      }
+    })
+  } finally {
+    // Keep diagnostic evidence for completed commands even when a sibling
+    // rejects. Only the successful return path can change the verdict.
+    onSettled?.(results.filter(Boolean))
+  }
+  return results.filter(Boolean)
+}
+
+// A shared key is flaky only after a pass on *each* original instance.
+// Retain the per-instance observations for diagnosis but emit one verdict
+// and one history entry per test, just like the unpartitioned suite.
+export function rerunVerdicts (rows) {
+  const keys = new Map()
+  for (const row of rows) {
+    const key = JSON.stringify([row.command, row.test])
+    if (!keys.has(key)) keys.set(key, [])
+    keys.get(key).push(row)
+  }
+  return [...keys.values()].map(observations => {
+    if (observations.length === 1) return observations[0]
+    const worst = observations.find(r => r.rerun === 'failed') ?? observations.find(r => r.rerun !== 'passed') ?? observations[0]
+    const { instance, threads, ...common } = worst
+    return { ...common, observations }
+  })
+}
+
 /**
  * The rerun commands: one per test (`{{test}}`, `{{filter}}`), or one per module holding only that
  * module's failed tests (`{{tests}}`, `{{filters}}`; a test whose module is unknown runs alone). Each
@@ -86,8 +153,9 @@ export function rerunCommands (tests, { template, placeholder }) {
   for (const t of tests) {
     const module = ['tests', 'filters'].includes(placeholder) ? moduleOf(t) : null
     if (module === null) { groups.push([t]); continue }
-    if (!byModule.has(module)) { byModule.set(module, []); groups.push(byModule.get(module)) }
-    byModule.get(module).push(t)
+    const key = JSON.stringify([t.instance, module])
+    if (!byModule.has(key)) { byModule.set(key, []); groups.push(byModule.get(key)) }
+    byModule.get(key).push(t)
   }
   return groups.map((group, i) => {
     const { timeoutSecondsPerFilter: each, ...one } = template
@@ -119,6 +187,16 @@ export function judgeRerun ({ drive, command, tests, reports = [], target }) {
   return tests.map((t) => {
     const s = states.get(t.test)
     if (s === 'FAIL') return { ...t, rerun: 'failed' }
+    if (t.threads) {
+      const rows = reports.flatMap(r => Array.isArray(r.report) ? r.report : [])
+      const missing = t.threads.some(thread => {
+        const found = rows.filter(row => row?.test === t.test && row.thread === thread)
+        return found.length !== 1 || found[0].skipped || found[0].error || found[0].stack
+      })
+      if (missing || drive.stageInstance?.name !== t.instance || drive.stageInstance.fresh !== false || drive.stageInstance.replaced) {
+        return { ...t, rerun: 'not-observed', why: 'the original instance and failing threads did not all report a pass' }
+      }
+    }
     if (s !== 'PASS') return { ...t, rerun: 'not-observed', why: `the rerun's report does not name it as run${s === 'SKIP' ? ' (skipped)' : ''}` }
     if (record.passed || failedHere) return { ...t, rerun: 'passed' }
     return { ...t, rerun: 'not-observed', why: `the rerun command exited ${record.exitCode} while its report fails no test of its group` }

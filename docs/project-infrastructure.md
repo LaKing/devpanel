@@ -536,6 +536,101 @@ the tier's `finallyCommands` and these:
             - { id: collect-log, run: 'cat {{instance}}/runtime/log/current/project.log' }
 ```
 
+For independent suites, set `modules.instance.fullSuite.parallelBrowser: true`.
+The default is serial. Enable it only when the browser can start on a clean
+instance without data from the selftests and both commands can run concurrently
+without sharing mutable external fixtures. The test command itself must provide
+the selftest report. Browser and collector commands cannot declare reports in
+this mode. Each instance runs its own collectors.
+
+The selftests claim a slot first. A second instance runs the browser using the
+same snapshot, pinned host and drive ID, with a separate reconstruction and
+instance name. Both trees must have the same content hash. If the pool is full,
+or the host refuses the second start as busy and cleanup succeeds, the browser
+runs on the live selftest instance after the suite. A one-slot configuration
+uses the original serial drive. An executed browser failure cannot trigger a
+serial retry or be cleared by a passing selftest rerun.
+
+The cycle entry records `browserDrive` with its mode, duration, result and
+fallback reason. The output page reads both branches. The browser directory is
+`checks/full-verification-browser` or `checks/full-verification-browser-serial`.
+The main evidence directory also holds the browser command log and stdout for
+baseline comparisons. A completed browser releases its slot before selftest
+reruns. A separate browser instance needs a successful removal receipt for
+its host, root, name and run. The serial fallback keeps the primary instance.
+
+When the create command reports a base release digest or a golden copy,
+every fresh instance in the same verification must report matching values.
+The host's creation message must identify that instance's name and root.
+Duplicate, malformed or conflicting markers prevent a combined pass. This
+also applies to split selftests. Providers that emit neither marker keep
+the host, source and command checks described here.
+
+Set `DEVPANEL_SERIAL_VERIFICATION=1` on the service to disable browser
+and selftest splitting and concurrent private checks during verification.
+
+Verification claims its requested slots or receives a refusal before the
+cycle wakes private checks. On a memory-constrained host, set
+`modules.instance.fullSuite.sharedSlotLimit` to limit competing private checks
+during verification. With a normal four-slot pool and a shared limit of two,
+slot zero stays reserved and a private check may use slot one once it is free.
+An occupied higher slot also counts against the budget. A limit of one keeps
+all private checks on that host waiting for thaw. Omit the limit to use all
+spare slots. This setting does not evict other running work, reduce the
+verification suite's own slots or change the pool size after the cycle.
+
+#### Run the worker and the other service threads on separate instances
+
+Set `modules.instance.fullSuite.parallelSelftest` to `true` for the
+`@boilerplate/tooling/stage-module-selftest.sh {{instance}} <starter> --all`
+command with a direct selftest report. Use this only for instances with
+independent data and no shared external fixtures. It needs two slots. A browser
+runs on the second instance after the service selftests, alongside the longer
+worker drive. A confirmed reservation refusal moves both commands to the first
+instance, in order. The browser has its own command result and both log files
+even when it shares an instance. A selftest rerun cannot clear a browser error.
+Set `parallelBrowser` as well to give the browser a third slot. Below the
+requested cap or without the partition driver the suite uses the ordinary
+full command, with the separate browser if configured and possible.
+
+With all three drives enabled, the worker takes its slot and boots first.
+Its successful readiness probe starts both shorter drives alongside the
+worker tests. This avoids three simultaneous cold frontend builds. A failed
+probe starts neither sibling and establishes no coverage. With two drives
+only, the second may start as soon as the first holds its slot.
+
+Each instance lists **all** service threads, tests and planned skips. One runs
+the worker and the other runs the remaining threads. Each thread keeps its
+original scheduling rules and test order. The extra slot is optional. If a
+slot is unavailable or the host rejects the extra start as busy and confirms
+removal, the first instance runs the remainder after a complete worker result.
+Any uncertainty about execution or cleanup blocks this fallback.
+
+The secondary instance releases its slot as soon as its tests and collectors
+pass and its own inventory is complete. With the browser on that instance,
+the worker can finish first. Its instance can then be released on the same
+terms once the service instance has passed readiness and no longer needs a
+fallback. A failure keeps its instance available for named reruns.
+The join checks both inventories again, including the saved
+output of a released instance. Failed removal prevents a green verdict.
+
+The two outputs end in `selftest.partition`. Each includes a versioned plan and
+its own results. The engine requires identical inventories, a matching host,
+base commit and content hash, successful required collectors, and exactly one
+verdict per assigned thread and test. Both commands must exit on their own
+with a code that agrees with their failures. A partial suite cannot count as
+coverage or receive an inherited pass. A complete suite produces the usual
+`selftest.report` for comparison. Both original inventories and outputs stay
+in the checksummed evidence directory. Read the other instance's logs under
+`checks/full-verification-others` or `checks/full-verification-others-serial`.
+The cycle entry records counts, instances, times and fallback in
+`selftestPartitions`. Named reruns go to each instance where the test failed.
+The two instances may rerun tests concurrently. Each instance runs one command
+at a time. A shared key receives one verdict and one history entry per drive.
+The rerun record keeps each instance's observations. Every original failing
+thread must pass on its own instance before the key can count as flaky.
+The cycle waits for both commands to settle before it releases the instances.
+
 Every command names the instance (`{{instance}}` or `{{instanceName}}`); none takes
 `{{files}}`, `{{filter}}` or `{{filters}}`; the tier's own `finallyCommands` must name it too
 once `fullSuite` is declared, and a selftest report must be collected (the suite or a
@@ -771,6 +866,10 @@ the host settings (default 4, counted across projects, lowered by a project's
 `modules.instance.max`; keep it at or below the stage's own cap). A run over it waits for an
 instance to be destroyed, with the same record and wall-clock rule as a slot wait. Such
 drives do not queue behind a base-instance drive either, so use one mode per staging host.
+
+Returning a slot wakes local waiters for the same host and pool. Each retries
+normal admission, including the verification gate and the disk locks. The
+one-second poll remains for releases in other processes and missed notices.
 
 A modules-tier drive in base-instance mode loads its candidate into the host's stage instance, so it holds the
 host whole: it takes the host's admission lock (`exclusive.lock` beside the slots), then

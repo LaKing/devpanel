@@ -8,6 +8,7 @@ import { previewRun } from '../server/runtime/preview.mjs'
 import { createFullVerification } from '../server/full-verification.mjs'
 import { createCycleRuns, cycleRunView } from '../server/full-verification-run.mjs'
 import { createSupervisor, supportedActions } from '../server/supervisor.mjs'
+import { reserveRun } from '../server/runtime/launch.mjs'
 import { explainRun } from '../server/runtime/run-explanation.mjs'
 import { runResult } from '../server/runtime/run-result.mjs'
 import { awaitsAutoResume } from '../server/runtime/run-control.mjs'
@@ -74,7 +75,7 @@ const CHANGES = { computedAt: '2026-11-25T10:00:00.000Z', limits: [], repositori
  * runs until it is aborted or released, and the run wrapper. `fvSupervisor` is the supervisor as the cycle sees it,
  * its resume of paused runs recorded instead of driven.
  */
-async function panel ({ root, dir, issueIds, paused = [], harnessDir, changesOf = async () => CHANGES }) {
+async function panel ({ root, dir, issueIds, paused = [], harnessDir, changesOf = async () => CHANGES, changesMs = undefined }) {
   const issuesDir = path.join(dir, 'issues')
   const verificationDir = path.join(issuesDir, '.verification')
   const issuePath = (id) => path.join(issuesDir, P, id)
@@ -162,7 +163,7 @@ async function panel ({ root, dir, issueIds, paused = [], harnessDir, changesOf 
     emit: (event) => cycleRuns?.noteChanged(event),
     onEnded: (notice) => { calls.ended.push(notice) }
   })
-  cycleRuns = createCycleRuns({ fullVerification: fv, supervisor, issues, verificationDir, changesOf, log: { warn () {} } })
+  cycleRuns = createCycleRuns({ fullVerification: fv, supervisor, issues, verificationDir, changesOf, changesMs, log: { warn () {} } })
   supervisor.setEngineRunner('full-verification', cycleRuns)
   return { supervisor, fv, cycleRuns, calls, release, issuePath, verificationDir, issues }
 }
@@ -221,7 +222,7 @@ export default async function (t) {
       t.eq('interrupted in its stages: later phases skipped, thaw done', [stopped.status, stopped.phases.map((p) => p.state)], ['cancelled', ['done', 'done', 'interrupted', 'skipped', 'done']])
       const failed = cycleRunView({ record: { ...base, state: 'failed', error: 'boom', seatsIdleAt: 't1', startedAt: 't1', endedAt: 't9', projects: [] }, phases: PHASES, observed: {} })
       t.eq('failed', [failed.status, failed.phases[2].state], ['failed', 'failed'])
-      t.eq('a live run offers Stop, an ended one nothing', [supportedActions({ status: 'running', engineProgram: 'full-verification' }, { active: true }), supportedActions({ status: 'cancelled', engineProgram: 'full-verification' })], [['stop'], []])
+      t.eq('a live run offers Stop, a stopping one nothing, an ended one a new run', [supportedActions({ status: 'running', engineProgram: 'full-verification' }, { active: true }), supportedActions({ status: 'stopping', engineProgram: 'full-verification' }), supportedActions({ status: 'cancelled', engineProgram: 'full-verification' })], [['stop'], [], ['start-new']])
     }
 
     t.section('AC1, AC2, AC4, AC7: a start from an issue of a project in the scope runs the cycle as one run; Stop ends it as an interrupted cycle')
@@ -270,7 +271,7 @@ export default async function (t) {
       const words = explainRun(ended)
       t.ok('the explanation says it was stopped, and by whom', /Stopped by tester/.test(words.detail), words.detail)
       t.ok('a Stop does not read as a wait bound', !/wait bound/.test(JSON.stringify(words)), JSON.stringify(words))
-      t.eq('nothing is offered on it any more, and the run lock is free', [supportedActions(ended), await fs.stat(path.join(w.issuePath('wrapper'), '.run.lock')).then(() => 'held', () => 'free')], [[], 'free'])
+      t.eq('only a new run is offered after it, and the run lock is free', [supportedActions(ended), await fs.stat(path.join(w.issuePath('wrapper'), '.run.lock')).then(() => 'held', () => 'free')], [['start-new'], 'free'])
       firstCycle = record.id
       firstRun = { ...w, runId: started.runId }
       w.release()
@@ -301,7 +302,7 @@ export default async function (t) {
       const recovered = await b.supervisor.reconcile()
       const settled = await readJson(runFile)
       t.eq('reconcile settles the run instead of marking it recovery-required', [settled.status, settled.blockedReason ?? null, recovered.length, Boolean(settled.cycleRun.ownerLost)], ['cancelled', null, 0, true])
-      t.eq('it offers no recover', supportedActions(settled), [])
+      t.eq('it offers no recover, only a new run', supportedActions(settled), ['start-new'])
       await b.fv.recover()
       const mirrored = await b.cycleRuns.recover()
       const final = await readJson(runFile)
@@ -372,6 +373,33 @@ export default async function (t) {
       await released(w, first.value.run)
     }
 
+    t.section('Stop while the change list is waiting interrupts the cycle without admitting a drive')
+    {
+      const dir = await temp('devpanel-fvrun-stop-preview-')
+      const held = Promise.withResolvers()
+      const entered = Promise.withResolvers()
+      const w = await panel({ root, dir, issueIds: ['wrapper'], harnessDir, changesOf: () => { entered.resolve(); return held.promise } })
+      const started = await w.supervisor.start({ project: P, issueId: 'wrapper', playbookId: 'full-verification', configRoot: root })
+      const file = path.join(w.issuePath('wrapper'), 'runs', started.runId, 'run.json')
+      try {
+        await entered.promise
+        t.eq('no freeze while previewing', w.supervisor.frozen(), null)
+        const stopping = w.supervisor.stop({ project: P, issueId: 'wrapper', runId: started.runId, actor: 'tester' })
+        t.eq('the preview receives Stop before any disk write can finish', [...w.supervisor.active.values()].find(r => r.runId === started.runId).controller.signal.aborted, true)
+        await stopping
+        const ended = await until(async () => {
+          const r = await readJson(file).catch(() => null)
+          return r?.status === 'cancelled' ? r : null
+        }, 'stop without releasing the change list')
+        await w.supervisor.settle()
+        t.eq('stop and thaw completed, no stage started', [ended.cycleRun.interruption?.by, w.supervisor.frozen(), w.calls.drives.length], ['tester', null, 0])
+        t.eq('the stopped preview names its requester', ended.stopRequests.map(r => [r.actor, r.origin]), [['tester', 'operator']])
+        held.resolve(CHANGES)
+        await new Promise(resolve => setImmediate(resolve))
+        t.eq('late result ignored', (await readJson(file)).cycleRun.preview.error, 'Preview stopped before the freeze.')
+      } finally { held.resolve(CHANGES) }
+    }
+
     t.section('auditor-1.cycle-home-not-reconciled: a cycle-home run whose owner went away during its preview, before any cycle, is settled at the next start')
     {
       const dir = await temp('devpanel-fvrun-entrance-crash-')
@@ -380,12 +408,20 @@ export default async function (t) {
       const a = await panel({ root, dir, issueIds: [], harnessDir, changesOf: () => previewing.then(() => CHANGES) })
       const started = await a.cycleRuns.startEntrance({ trigger: 'hand', by: 'tester' })
       const runFile = path.join(a.issuePath('x'), '..', `.${started.run.issueId}`, 'runs', started.run.runId, 'run.json')
-      await until(async () => (await readJson(runFile).catch(() => null))?.status === 'running', 'the run to be recorded running')
+      const reading = await until(async () => {
+        const run = await readJson(runFile).catch(() => null)
+        return run?.cycleRun?.preview?.state === 'reading' ? run : null
+      }, 'the run to show its preview while the change list is waiting')
+      const pending = reading.cycleRun.phases[0].detail.preview
+      t.eq('the first entry tells the operator about the read before the freeze', [reading.status, pending.state, pending.readAt, pending.changesMs], ['running', 'reading', reading.cycleRun.preview.readAt, 120000])
+      t.eq('a read in progress makes no claim about the result or pauses', [pending.changes, pending.wouldPause], [undefined, undefined])
       t.eq('still previewing: busy, no cycle yet', [a.cycleRuns.busy(), (await readJson(runFile)).cycleRun?.cycleId ?? null], [true, null])
       const stopping = a.supervisor.shutdown({ graceMs: 5000 })
+      t.eq('shutdown detaches the preview in the same turn', [...a.supervisor.active.values()].find(r => r.runId === started.run.runId).controller.signal.aborted, true)
       finishPreview()
       await stopping
       const leftBehind = await readJson(runFile)
+      t.eq('a service stop stays distinct from a manual one', leftBehind.stopRequests.map(r => [r.actor, r.origin]), [['service-shutdown', 'service']])
       t.ok('the shutdown left it live, with no cycle record', ['running', 'stopping'].includes(leftBehind.status) && !leftBehind.cycleRun?.cycleId, JSON.stringify({ status: leftBehind.status, cycleRun: leftBehind.cycleRun }))
       t.eq('no cycle was ever started', await a.fv.recordOf('none'), null)
 
@@ -393,12 +429,76 @@ export default async function (t) {
       await b.supervisor.reconcile()
       const settled = await readJson(runFile)
       t.eq('reconcile finds it in the cycle home and settles it cancelled, owner lost, never recovery-required', [settled.status, settled.blockedReason ?? null, Boolean(settled.cycleRun?.ownerLost)], ['cancelled', null, true])
-      t.eq('it offers no recover', supportedActions(settled), [])
+      t.eq('it offers no recover, only a new run', supportedActions(settled), ['start-new'])
       t.eq('the next entrance is admitted', (await b.cycleRuns.startEntrance({ trigger: 'hand', by: 'tester' })).status, 'running')
       b.release()
       await until(async () => (await b.fv.latest()).cycle?.state === 'ended', 'the next cycle to end')
       await b.fv.settle()
       await released(b, (await b.fv.latest()).cycle.run)
+    }
+
+    t.section('a person\'s start from a fresh preview: accepted when nothing changed, also when its change list timed out; a refusal names what changed')
+    {
+      const config = await sandbox()
+      const projectFile = path.join(config, 'projects', `${P}.yaml`)
+      await fs.mkdir(path.dirname(projectFile), { recursive: true })
+      await fs.writeFile(projectFile, `id: ${P}\nworkspace:\n  base: head\n`)
+      const dir = await temp('devpanel-fvrun-fresh-')
+      const w = await panel({ root: config, dir, issueIds: ['wrapper'], harnessDir: path.join(config, 'harness'), changesOf: () => new Promise(() => {}), changesMs: 20 })
+      const home = await w.issues.ensureCycleHome(P, '2026-12-12')
+      // As the preview route and the start dialog do: the holder's project, then the hash and its inputs sent back.
+      const previewIn = (issue, playbookId = 'full-verification') => previewRun({ playbookId, configRoot: config, issue, project: { id: P, path: dir }, cyclePreview: () => w.cycleRuns.preview() })
+      const startIn = (issue, p) => w.supervisor.start({ project: P, issueId: issue.id, playbookId: 'full-verification', expectConfigHash: p.configHash, expectConfigInputs: p.configInputs }).catch((error) => error)
+      const runFileOf = (run) => path.join(dir, 'issues', P, `.${run.issueId}`, 'runs', run.runId, 'run.json')
+      const toEnd = async (run) => {
+        const ended = await until(async () => { const r = await readJson(runFileOf(run)).catch(() => null); return r?.endedAt ? r : null }, 'the run to end')
+        await w.fv.settle()
+        await released(w, run)
+        return ended
+      }
+
+      const fresh = await previewIn(home)
+      t.eq('the change list timed out', fresh.cycle.changes, { state: 'failed', error: 'not computed within 0 s' })
+      t.eq('the preview stays startable and says so', [fresh.configurationReady, fresh.prerequisites.map((p) => [p.category, p.kind]), /can still be started/.test(fresh.prerequisites[0]?.detail)], [true, [['information', 'change-list-unavailable']], true])
+      t.ok('its hash covers the project: without it the hash is another', fresh.configHash !== (await previewRun({ playbookId: 'full-verification', configRoot: config })).configHash)
+      w.release()
+      const started = await startIn(home, fresh)
+      t.eq('the start dialog on a cycle home: accepted', started.status, 'running', started.message)
+      const ended = await toEnd({ project: P, issueId: home.id, runId: started.runId })
+      t.eq('the cycle ran to its end without the list', [ended.status, ended.cycleRun.state, ended.cycleRun.phases[0].detail.preview.changes.state], ['completed', 'ended', 'failed'])
+      t.eq('the home offers the next start', supportedActions(ended), ['start-new'])
+      const entrance = await w.cycleRuns.startEntrance({ trigger: 'hand', by: 'tester' })
+      t.eq('the dashboard start: accepted too', entrance.status, 'running')
+      t.eq('and its cycle runs to its end', (await toEnd(entrance.run)).status, 'completed')
+
+      const runsBefore = (await fs.readdir(path.join(home.path, 'runs'))).length
+      await fs.writeFile(projectFile, `id: ${P}\nworkspace:\n  base: working-tree\n`)
+      const refused = await startIn(home, fresh)
+      t.eq('a project configuration edited since is refused by its name', [refused.status, refused.message], [409, `the configuration changed since it was previewed (changed: project configuration ${P}) — review it again before starting`])
+      await fs.appendFile(path.join(config, 'playbooks', 'full-verification.yaml'), '# edited\n')
+      const both = await startIn(home, fresh)
+      t.ok('so is every input that changed', both.message.includes(`(changed: playbook full-verification, project configuration ${P})`), both.message)
+      const bare = await startIn(home, await previewRun({ playbookId: 'full-verification', configRoot: config }))
+      t.ok('a preview made without the project (the refusals of 2026-12-12) is told so', bare.message.includes(`(not in the preview: project configuration ${P})`), bare.message)
+      const now = await previewIn(home)
+      const hashOnly = await startIn(home, { configHash: fresh.configHash })
+      t.ok('a start that sends the hash alone is told both hashes', hashOnly.message.includes(fresh.configHash) && hashOnly.message.includes(now.configHash), hashOnly.message)
+      t.eq('a refusal reserves nothing', (await fs.readdir(path.join(home.path, 'runs'))).length, runsBefore)
+
+      // A seat playbook shares the check: the seat whose model changed and the edited prompt are named.
+      const seats = await previewIn(home, 'analysis')
+      const [role, model] = Object.entries((await resolvePlaybook('analysis', { root: config, projectId: P })).resolved.participants).map(([r, p]) => [r, p.model])[0]
+      await fs.appendFile(model.file, '# edited\n')
+      const prompt = Object.entries(seats.prompts)[0]
+      await fs.appendFile(prompt[1].file, 'edited\n')
+      const seatRefusal = await reserveRun({ playbookId: 'analysis', issue: { project: P, id: 'wrapper' }, issuePath: w.issuePath('wrapper'), configRoot: config, expectConfigHash: seats.configHash, expectConfigInputs: seats.configInputs }).catch((error) => error)
+      t.ok('a seat playbook\'s refusal names its model and prompt', seatRefusal.status === 409 && seatRefusal.message.includes(`model ${model.id} of ${role}`) && seatRefusal.message.includes(`prompt ${prompt[0]}`) && !/not in the preview|only in/.test(seatRefusal.message), seatRefusal.message)
+
+      const scope = w.fv.scope
+      w.fv.scope = async () => ({ projects: [], unreadable: [{ path: '/projects', code: 'EACCES', message: 'the projects root cannot be read' }] })
+      const blocked = await previewIn(home)
+      w.fv.scope = scope
+      t.eq('a scope that cannot be decided is not startable, and says why', [blocked.configurationReady, blocked.prerequisites.map((p) => [p.category, p.kind]), /projects root cannot be read/.test(blocked.prerequisites[0]?.detail)], [false, [['blocking', 'cycle-scope-unreadable']], true])
     }
 
     t.section('recordOf reads an earlier cycle')

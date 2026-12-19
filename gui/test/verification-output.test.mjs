@@ -53,6 +53,29 @@ export default async function (t) {
   const withRerun = await cycleOutput({ cycle, project: 'd250' })
   t.eq('with its directory in the key', [withRerun.commands.at(-1).key, withRerun.commands.at(-1).rerun], ['full-verification-rerun-1/rerun-tests-rerun-1', true])
 
+  t.section('browser logs remain readable while selftests run')
+  await put('checks/full-verification-browser/browser.live', 'browser started')
+  const browser = await cycleOutput({ cycle, project: 'd250', command: 'full-verification-browser/browser' })
+  const item = browser.commands.find(c => c.browser)
+  t.eq('independent log, never a rerun', [item.running, item.rerun, browser.output.text], [true, false, 'browser started'])
+  await put('checks/full-verification/browser.log', 'copy')
+  cycle.projects.find(p => p.project === 'd250').browserDrive = { command: 'browser' }
+  t.eq('the copied log is listed only once', (await cycleOutput({ cycle, project: 'd250' })).commands.filter(c => c.id === 'browser').length, 1)
+  await put('checks/full-verification-others/combined.log', 'browser after services')
+  await put('checks/full-verification/combined.log', 'copy')
+  cycle.projects.find(p => p.project === 'd250').browserDrive = { command: 'combined' }
+  const shared = await cycleOutput({ cycle, project: 'd250', command: 'full-verification-others/combined' })
+  t.eq('shared browser keeps its original log', [shared.commands.filter(c => c.id === 'combined').map(c => c.key), shared.output.text],
+    [['full-verification-others/combined'], 'browser after services'])
+
+  t.section('the second selftest log stays bound to its own directory')
+  for (const suffix of ['others', 'others-serial']) {
+    const key = 'full-verification-' + suffix + '/full-suite'
+    await put('checks/' + key + '.live', 'admin started')
+    const partial = await cycleOutput({ cycle, project: 'd250', command: key })
+    t.eq(suffix, [partial.commands.find(c => c.key === key)?.partition, partial.output.text], ['others', 'admin started'])
+  }
+
   t.section('refusals')
   t.eq('a project with no drive in the cycle', (await refused(() => cycleOutput({ cycle, project: 'framework' })))?.status, 404)
   t.eq('a project the cycle does not have', (await refused(() => cycleOutput({ cycle, project: 'nope' })))?.status, 404)

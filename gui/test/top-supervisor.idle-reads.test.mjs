@@ -119,7 +119,20 @@ export default async function (t) {
     const supervisor = { isActive: () => false, liveCheckSince: () => null, checkoutHolder: async () => null, availability: { recordExhausted: async () => {} }, deliveryActions: {} }
     Object.assign(saved, { issues: process.env.DEVPANEL_ISSUES_DIR, projects: process.env.DEVPANEL_PROJECTS_DIR, harness: process.env.DEVPANEL_HARNESS_DIR })
     process.env.DEVPANEL_HARNESS_DIR = harnessDir
-    try { service = await topSupervisorService({ issues, supervisor, emit: () => {}, changed: () => {}, pollMs: 50 }) } finally { restoreEnv() }
+    // Hold only the supervisor's lookup. The archive still takes the real
+    // issue locks and publishes its bundle while the poll has a folder path.
+    const crossing = owned[7]
+    let hold
+    const observed = { ...issues, async getIssue (project, id, ...args) {
+      const row = await issues.getIssue(project, id, ...args)
+      if (hold && project === crossing.project && id === crossing.issueId && !row.packed) {
+        const pending = hold
+        hold = null
+        await pending
+      }
+      return row
+    } }
+    try { service = await topSupervisorService({ issues: observed, supervisor, emit: () => {}, changed: () => {}, pollMs: 50 }) } finally { restoreEnv() }
     await service.start({ model: 'opus-5-5', message: 'wait', limits: { maxCalls: 50, maxRuns: 200, maxConcurrent: 3, maxStartsPerIssue: 20 } })
     const idle = () => service.get().status === 'active' && !service.get().pending
     await until(() => invocations.length >= 1 && idle())
@@ -186,6 +199,22 @@ export default async function (t) {
     t.ok('the packed issue is read again once, from its bundle', absorbed.opened.every((f) => f.includes(archived.issueId)), absorbed.opened.join(', '))
     const afterPack = await window(3)
     t.eq('and idle again: nothing opened', afterPack.opened.slice(0, 12), [])
+
+    t.section('an owned issue moves to its bundle during a poll')
+    before = invocations.length
+    const messages = faults().length
+    let release
+    hold = new Promise(resolve => { release = resolve })
+    try {
+      await issues.setIssueDisposition(crossing.project, crossing.issueId, { value: 'resolved', evidence: 'test', by: 'operator' })
+      t.ok('the poll has selected the live folder', await until(() => hold === null))
+      await issues.setIssueArchived(crossing.project, crossing.issueId, true)
+    } finally { release() }
+    t.ok('the next listing observes the completed archive', await until(() => events().slice(before).includes('issues-changed')))
+    await until(() => idle())
+    await window(2)
+    t.ok('the archived run stays under observation', Boolean(owner(crossing.runId)))
+    t.eq('no false fault or disappearance during the move', [faults().length - messages, events().slice(before).includes('run-unreadable')], [0, false])
 
     t.section('each outside change reaches the next listing')
     counting = false

@@ -995,6 +995,19 @@
                       "$ref": "#/$defs/checkTarget/properties/commands/items",
                       "description": "The whole selftest suite on the instance, naming {{instance}} or {{instanceName}}."
                     },
+                    "parallelBrowser": {
+                      "type": "boolean",
+                      "description": "Run an independent browser check on a second private instance of the same snapshot when capacity permits. Requires a selftest report on test and no report on browser or collectors."
+                    },
+                    "sharedSlotLimit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Bound the slots available to private checks during verification on this host, including the reserved verification slot. One keeps private checks waiting. Does not change the normal pool size or the verification drives themselves."
+                    },
+                    "parallelSelftest": {
+                      "type": "boolean",
+                      "description": "Run the worker and the other service threads on separate private instances. Requires the stage-module-selftest.sh --all command, partition inventories and a direct selftest report. A browser runs after the other services unless parallelBrowser requests a third slot."
+                    },
                     "browser": {
                       "$ref": "#/$defs/checkTarget/properties/commands/items",
                       "description": "Optional: the whole browser-check run on the instance, naming {{instance}} or {{instanceName}}."

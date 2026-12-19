@@ -708,13 +708,23 @@ export default async function (t) {
     t.eq('its report says what went', [last.fenceStubsRemoved, Object.hasOwn(last, 'fenceStubsLeft')], [['.zshrc'], false])
 
     const endings = async (id) => (await readEvents(f.issuePath, engine.runId)).events.filter((e) => e.type === 'turn-integrity' && e.invocationId === id)
+    const overlapping = { invocationId: 'overlapping' }
     const late = { invocationId: 'late' }
     const silent = { invocationId: 'silent' }
     const partial = { invocationId: 'partial', cursor: { recordsRevision: true } }
-    for (const pending of [late, silent, partial]) t.ok(`${pending.invocationId} begins`, await engine.beginIntegrity('implementer', pending))
-    await stub('.ripgreprc')
+    for (const pending of [overlapping, late, silent, partial]) t.ok(`${pending.invocationId} begins`, await engine.beginIntegrity('implementer', pending))
     const { latest, checkpoint } = engine.run.integrity
-    engine.run.integrity.status = 'quarantined'
+    // Let a sibling quarantine the run during the clean turn's asynchronous
+    // baseline read, after endIntegrity's first check but before its commit.
+    const before = overlapping.integrityBefore
+    Object.defineProperty(overlapping, 'integrityBefore', { get () {
+      queueMicrotask(() => { engine.run.integrity.status = 'quarantined' })
+      return before
+    } })
+    t.eq('a clean result racing quarantine is refused', await engine.endIntegrity('implementer', overlapping, 'completed'), false)
+    t.eq('the racing result cannot replace the original evidence', [engine.run.integrity.status, engine.run.integrity.latest, engine.run.integrity.checkpoint], ['quarantined', latest, checkpoint])
+    t.eq('the disk report records the refusal', (await readIntegrity(engine.integrityDir(), 'overlapping-after-report')).status, 'quarantined')
+    await stub('.ripgreprc')
     t.eq('a turn ending in a quarantined run is not accepted', await engine.endIntegrity('implementer', late, 'completed'), false)
     const [ended] = await endings('late')
     const lateReport = await readIntegrity(engine.integrityDir(), `${ended.after}-report`)

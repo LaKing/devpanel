@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { startRun, releaseWorkspace } from '../server/runtime/launch.mjs'
+import { materializeContext } from '../server/runtime/engine.mjs'
 import { engineFixture, scriptFor, blocking, cleanupFixtures } from './fakes/fixture.mjs'
 
 export const name = 'engine — what a participant is actually given, and what a review owes the plan'
@@ -41,6 +42,24 @@ const revisingPlans = (base) => (turn) => turn.stepId === 'plan' && turn.round >
   : base(turn)
 
 export default async function (t) {
+  t.section('one authoritative plan in a turn, with both labels intact')
+  {
+    const body = 'Exact approved text.\n' + 'Long unabridged plan including checks. '.repeat(5)
+    const refs = ['plan.current', 'issue', 'plan.approved']
+    const plan = { current: body, approved: body, currentStep: '003', approvedStep: '003' }
+    const render = (overrides = {}, names = refs, skip = []) => materializeContext(names,
+      { plan: { ...plan, ...overrides }, issue: 'scope' }, { skip: new Set(skip) })
+    const one = render()
+    t.eq('matching plans use one verbatim body', one.split(body).length - 1, 1)
+    t.ok('both sections are accounted for in the prompt', one.includes('### plan.current\nSame recorded plan as plan.approved') && one.includes('### plan.approved\n' + body) && one.includes('### issue\nscope'))
+    t.eq('the order of the sections does not change the result', render({}, [...refs].reverse()).split(body).length - 1, 1)
+    t.eq('two different steps with identical prose remain separate', render({ currentStep: '004' }).split(body).length - 1, 2)
+    t.eq('a missing identity is never sufficient', render({ currentStep: null, approvedStep: null }).split(body).length - 1, 2)
+    t.ok('a one-character change keeps both texts', render({ current: body + '!' }).includes('### plan.current\n' + body + '!'))
+    t.ok('a template that rendered approved still gets current verbatim', render({}, refs, ['plan.approved']).includes('### plan.current\n' + body))
+    t.ok('an isolated current plan is never an indirect reference', render({}, ['plan.current']).endsWith(body))
+    t.ok('the planner still sees a draft before any approval', render({ approved: null, approvedStep: null }).includes('### plan.current\n' + body))
+  }
   // ------------------------------------------------------------ materialized context
   t.section('1. an authored prompt arrives with the named context, verbatim')
   {
@@ -427,7 +446,7 @@ export default async function (t) {
     await releaseWorkspace(engine)
   }
 
-  t.section('9. a handoff repair that converges on the prompt limit does not block the run')
+  t.section('9. small handoff overruns do not spend a repair')
   {
     const attempts = (run) => run.steps.filter((s) => s.stepId === 'brief-implement').map((s) => s.attempt)
     const briefing = (sizes, extra = {}) => {
@@ -440,10 +459,10 @@ export default async function (t) {
     const f = await engineFixture({ script: briefing([2700, 2450, 2402]) })
     const engine = await start(f)
     const run = await engine.drive()
-    t.eq('the recorded case: three attempts, the last at 2402', attempts(run), [1, 2, 3])
+    t.eq('the recorded case: one repair suffices', attempts(run), [1, 2])
     t.eq('the run went on and closed', `${run.outcome}/${run.blockedReason ?? null}`, 'resolved/null')
-    const last = run.steps.find((s) => s.stepId === 'brief-implement' && s.attempt === 3)
-    t.eq('the output says what was tolerated', engine.outputs[last.number].tolerated, { path: '/prompt', limit: 2400, length: 2402, lengths: [2700, 2450, 2402] })
+    const last = run.steps.find((s) => s.stepId === 'brief-implement' && s.attempt === 2)
+    t.eq('the output says what was tolerated', engine.outputs[last.number].tolerated, { path: '/prompt', limit: 2400, length: 2450, lengths: [2700, 2450] })
     await releaseWorkspace(engine)
 
     // Counted in characters, as the schema counts: one emoji is two UTF-16 units.
@@ -455,22 +474,15 @@ export default async function (t) {
     }
     const mixed = (emojis, plain) => '😀'.repeat(emojis) + 'x'.repeat(plain)
 
-    const fm = await engineFixture({ script: texts(['x'.repeat(2700), 'x'.repeat(2450), mixed(121, 2281)]) })
+    const fm = await engineFixture({ script: texts([mixed(121, 2281)]) })
     const em = await start(fm)
     const rm = await em.drive()
     t.eq('2402 characters in 2523 UTF-16 units: the run went on and closed', `${rm.outcome}/${rm.blockedReason ?? null}`, 'resolved/null')
     await releaseWorkspace(em)
 
-    const fn = await engineFixture({ script: texts([mixed(150, 2300), mixed(50, 2400), 'x'.repeat(2460)]) })
-    const en = await start(fn)
-    const rn = await en.drive()
-    t.eq('[2450, 2450, 2460] characters: the same attempts', attempts(rn), [1, 2, 3])
-    t.eq('[2450, 2450, 2460] characters: the same block, though UTF-16 lengths shrink', `${rn.status}/${rn.blockedReason}`, 'blocked/protocol-repair-exhausted')
-    await releaseWorkspace(en)
-
     const blocked = [
       ['far over the limit', briefing([4000, 3500, 3000])],
-      ['not converging', briefing([2402, 2402, 2402])],
+      ['outside tolerance', briefing([2521, 2521, 2521])],
       ['a short miss with another violation', briefing([2700, 2450, 2402], { extra: true })]
     ]
     for (const [label, script] of blocked) {

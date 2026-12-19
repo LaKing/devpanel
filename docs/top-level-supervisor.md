@@ -426,7 +426,10 @@ only when that moved.
   of its `run.json` and its issue's `issue.json`, or, for a packed issue, of the bundle's
   `<id>.runs.json` and `<id>.json` (`server/settled-run-cache.mjs`). The summary is read
   again when one of them changed, or a file is gone (a run deleted, an issue packed or
-  restored). Monitoring compares only what `run.json` holds, so it keeps a summary
+  restored). If a record disappears during a read, the supervisor checks
+  the location again. It follows a move between a folder and its bundle
+  once, using the new files for the next poll. Missing runs and malformed
+  records retain their usual handling. Monitoring compares only what `run.json` holds, so it keeps a summary
   whatever its age; `get_run` still reads a kept summary again after five minutes, for
   what is derived from the clock.
 - **Each issue folder of every project** (the issue listing, `server/issues.js`): the
@@ -601,12 +604,15 @@ and one asked for a model it cannot see will refuse work it was able to do —
 telling the user a model "is not available here" when the seat would have taken
 it.
 
-The catalogue is evidence, not labels:
+For each prompt the supervisor reads one project list, shares one configuration
+across project infrastructure, playbooks and seats, and reads all model holds
+and performance samples once. The next prompt and each `get_context` request
+read their inputs afresh. Start admission still checks the current state.
 
 | Field | Says |
 |---|---|
 | `verified` / `verification` | whether runtime access was ever proven, **when**, and by what method — so its freshness can be judged |
-| `available` / `unavailable` | whether it is usable *now*, from the host-wide record of exhausted models, with when it is expected back |
+| `available` / `unavailable` | whether the host reports an active hold and when it ends. An unreadable record gives `available: null` with the reason in `unavailable` |
 | `contextWindow`, `efforts`, `defaultEffort` | capacity and the effort levels actually proven; `efforts: null` means none are, so no effort should be sent |
 | `harness`, `profile` | the runtime it is reached through |
 | `performance` | latest operator-triggered hello-world sample: startup, response and total milliseconds, status, timestamp, usage and configuration staleness |
@@ -851,6 +857,17 @@ new preview and its own `start_run`. A disposition, a later run or a New session
 kept only the time: that stays an offer with `at` alone, which names no playbook, options or cost and takes none from the
 recommendation. It waits for what holds every start of the issue, and for the modules its triage named.
 
+**An automatic start.** The supervisor resolves the recommendation to read the configuration
+hash and spending ceiling. This internal request has no displayed preview, so it avoids reading
+overlapping paths, previous work and coverage estimates just to format advice. The normal start
+gate still verifies capacity, spending, session limits and the current configuration. The run
+supervisor still checks admission, including module ownership and verification freezes.
+When the recommendation reaches the supervisor it joins the same admission queue
+as an explicit start. A later request cannot overtake it during resolution. It
+reserves no capacity or budget until admission succeeds. A stopped or replaced
+activation cannot launch the delayed recommendation. An explicit preview
+continues to show the full readings.
+
 **A refused automatic start.** A triage with autoStart attempts its recommendation once
 (`runs/<id>/auto-start.json`, execution-contract.md "autoStart"), and nothing attempts it again. The
 refusal says whether it was temporary (`retryable`). While that triage is the issue's latest run, its
@@ -1023,39 +1040,16 @@ after it, with at least 30 delivered issues each, beside the quality figures of 
 
 ### Starting a full verification cycle
 
-Every cycle is a run of the Full verification playbook (tactical-playbooks.md "Full verification cycles"). Its
-entrances are "Full verification now" (the dashboard's button, `POST /api/verification/start`), the engine's delivery
-check after `fullVerification.afterDeliveries` deliveries per stage, an issue's start dialog, and the supervisor. With
-`afterDeliveries: 0` the engine never starts one on its own: when a cycle runs is then decided by people and by the
-supervisor.
-
-The supervisor starts one from a preview, in two actions:
-
-- `preview_verification {}` returns the Full verification playbook's preview: its configHash, its phases, and `cycle`
-  (the projects it would verify, what changed since the last verification, which live runs its freeze would pause).
-  It is stored with its kind and a `previewId`. It names no project or issue.
-- `start_verification {previewId}` starts that run through the same entrance as the button
-  (`full-verification-run.mjs startEntrance`, `trigger: 'supervisor'`, `by: 'top-level supervisor (<model>)'`), bound to
-  the preview's configHash, and returns `{run: {project, issueId, runId}, status}`. The run is held in the day's cycle home
-  (`verification-<date>-cycle`, never an issue). A preview is used once.
-
-A start that names no such preview is refused ("A Full verification preview is required"), and so is one naming an issue
-preview. The other readers of a stored preview refuse a Full verification one: `start_run` ("start_verification starts
-it") and `ask_release_authorization`. The plain `preview` of the playbook on an issue still carries no previewId and
-points to this pair.
-
-The start does not go through the start gate or the spending ledger, and is not an owned run (`stop_run` does not reach
-it): the run has no seats and spends nothing on models, and the button and the delivery check are not charged either.
-What bounds it is the preview binding and one cycle at a time: while a cycle or a Full verification run is live, the start
-is refused `FULL_VERIFICATION_RUNNING` before anything is reserved. Each start is recorded in `state.verificationStarts`
-(the last 20) for accounting. A cycle closes admission to the writing runs of the projects it verifies until it ends, so
-the supervisor starts one when what was delivered needs verifying together, not by routine. Its end arrives as the
-`verification-ended` event below.
+A cycle is a person's to start (owner decision, 2026-12-15): the supervisor has no action for it. A person starts the
+Full verification playbook run on the dashboard, on `/verification` or from an issue's start dialog. The panel itself
+reminds people when the next cycle is due (tactical-playbooks.md "Full verification cycles"), so the supervisor does not
+ask for one by routine. The `preview` of the playbook on an issue carries no previewId, and `start_run` never starts it.
+The end of a cycle still arrives as the `verification-ended` event below.
 
 ### When a full verification cycle ends
 
-A cycle (tactical-playbooks.md "Full verification cycles": a Full verification playbook run, started after
-`afterDeliveries` deliveries per stage, by hand, by the supervisor or from an issue) freezes only the projects it verifies: those
+A cycle (tactical-playbooks.md "Full verification cycles": a Full verification playbook run, which a
+person starts) freezes only the projects it verifies: those
 with a stage it drives (`infrastructure.staging`, not `fullVerification: instances`) and the whole
 module pool of each (framework and instances; a pool with no driven stage stays outside),
 decided when it starts and kept as `scope` in its record. Within the scope, writing runs pause

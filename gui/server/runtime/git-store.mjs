@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { hostSettings } from '../config/host-settings.mjs'
+import { issuesRoot } from '../project-path.mjs'
 import { runProcess } from './process.mjs'
 import { engineGitEnv, HARDENED, LOCAL_TRANSPORT } from './engine-git.mjs'
 
@@ -36,6 +37,32 @@ export function gitStoreDir (project, settings = hostSettings()) {
   return path.join(settings.dataRoot, 'repos', `${project}.git`)
 }
 
+// Keep the cycle's own snapshot store separate from the refs and objects of
+// concurrent work. Resolve the real parent before comparing it with the freeze.
+// The queue asks this too, so no directory is created here.
+export async function runGitStoreDir (project, snapshot, { settings = hostSettings(), root = issuesRoot() } = {}) {
+  if (snapshot?.fence?.repository !== 1) return null
+  if (!settings.runGitStores?.includes(project) || snapshot.tactic === 'deployment' ||
+      snapshot.workspace?.isolation !== 'git-worktree') return gitStoreDir(project, settings)
+  return privateRunStorePath(project, root)
+}
+
+// An existing store may still hold refs of older runs after the project is
+// removed from runGitStores. The retention tool must find that same path.
+export async function privateRunStorePath (project, root = issuesRoot()) {
+  if (path.basename(project) !== project || ['.', '..'].includes(project)) throw new Error('Invalid run store project')
+  const parent = path.join(await fs.realpath(root), '.run-stores')
+  const store = path.join(parent, project + '.git')
+  for (const dir of [parent, store, path.join(store, 'objects'), path.join(store, 'refs')]) {
+    const stat = await fs.lstat(dir).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return null
+    })
+    if (stat && !stat.isDirectory()) throw new Error(`The run store needs an ordinary directory at ${dir}`)
+  }
+  return store
+}
+
 /**
  * Create the store if it is missing and point its alternates at the project
  * repository's objects (rewritten when the project moved). Returns
@@ -47,7 +74,7 @@ export async function ensureGitStore ({ dir, sourceRepository, stop = () => {} }
   const sourceObjects = path.join(source, 'objects')
   if (!await fs.stat(path.join(dir, 'objects')).then((s) => s.isDirectory(), () => false)) {
     stop()
-    await fs.mkdir(path.dirname(dir), { recursive: true })
+    await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 })
     stop()
     await git(['-c', 'init.defaultBranch=devpanel', 'init', '-q', '--bare', dir])
     // Nothing the panel writes here is garbage: runs name their snapshots by ref,

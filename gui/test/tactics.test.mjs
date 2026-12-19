@@ -1,3 +1,4 @@
+import { readEvents } from '../server/runtime/store.mjs'
 import YAML from 'yaml'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
@@ -49,6 +50,18 @@ export default async function(t){
  t.ok('coordinator sees first auditor concern despite second approval',seen.find(x=>x.stepId==='brief-implement'&&x.round===1)?.prompt.includes('auditor-1-failure'))
  t.eq('approval recorded for each seat',engine.run.approvals.map(x=>x.role).sort(),['auditor-1','auditor-2'])
  await releaseWorkspace(engine)
+ const wrappedTurns=[]
+ const regular=script({seen:wrappedTurns})
+ const wrapped=await engineFixture({playbook:'implementation',script:turn=>{
+  const original=regular(turn)
+  return turn.stepId==='implement'?fence({authorArtifact:{summary:'Implemented',basedOnRevision:revision(turn.prompt)}}):original
+ }})
+ const we=await start(wrapped,options);await we.drive()
+ const writer=we.run.steps.find(s=>s.stepId==='implement')
+ t.eq('an exact author envelope reaches closure in a single author call', [we.run.status,wrappedTurns.filter(x=>x.stepId==='implement').length], ['completed',1])
+ t.eq('the record retains raw author text and the normalisation', [writer.response.includes('"authorArtifact"'),we.outputs[writer.number].diagnostics.unwrapped], [true,[0]])
+ t.eq('both auditors still approve the recorded candidate',we.run.approvals.map(a=>a.revision),[writer.revision,writer.revision])
+ await releaseWorkspace(we)
  const missing=await resolvePlaybook('implementation',{root:f.configRoot,runOptions:{participants:{implementer:null}}})
  t.ok('required seat cannot be cleared',!missing.ok)
  const none=await resolvePlaybook('implementation',{root:f.configRoot,runOptions:{participants:{'auditor-1':null}}})
@@ -58,8 +71,23 @@ export default async function(t){
  const pe=await start(pf,{participants:Object.fromEntries([1,2,3,4].map(i=>[`auditor-${i}`,{model:'gpt-6-astra'}]))});await pe.drive()
  t.eq('both consensus loops complete',pe.run.status,'completed')
  const firstImplementation=ps.findIndex(x=>x.stepId==='implement')
+ const revisedPlan=ps.filter(x=>x.stepId==='plan')[1]?.prompt
+ t.ok('the planner can trace the open finding to a correction before another review',revisedPlan?.includes('each open finding ID')&&revisedPlan.includes('auditor-1-failure'))
+ t.eq('only the planner is given the read-only plan checklist',ps.filter(x=>x.prompt.includes('Plan preflight.')).map(x=>x.stepId),['plan','plan'])
+ t.ok('a plan correction carries the exact criterion and open id',revisedPlan?.includes('"criterion":"AC1","open":["auditor-1-failure"]'))
+ t.ok('the initial author gets a commitment rather than a reopened defect',ps[firstImplementation]?.prompt.includes('"criterion":"AC1","commitments":["auditor-1-failure"]'))
+ t.ok('author sees plan commitments before the first audit',ps[firstImplementation]?.prompt.includes('### findings.plan') && ps[firstImplementation]?.prompt.includes('auditor-1-failure'))
+ t.ok('the next author sees the audit preflight',ps.filter(x=>x.stepId==='implement')[1]?.prompt.includes('Revision preflight'))
+ const evidenceHint = 'identify what fails with the defect present'
+ const overlapHint = 'When a long check runs, use the time for independent read-only review if permitted. Keep the revision and fixtures stable. Wait for the result and cleanup before handoff.'
+ const cleanupHint = 'fixtures and background tasks are cleaned up on success and failure'
+ t.eq('only the two implementation turns receive the regression and cleanup reminder',
+  ps.filter(x=>x.prompt.includes(evidenceHint)||x.prompt.includes(cleanupHint)||x.prompt.includes(overlapHint)).map(x=>x.stepId),['implement','implement'])
+ t.ok('both authors get the regression, cleanup and stable revision guidance',
+  ps.filter(x=>x.stepId==='implement').every(x=>x.prompt.includes(evidenceHint)&&x.prompt.includes(cleanupHint)&&x.prompt.includes(overlapHint)))
  t.eq('all four auditors approve plan before first implementation',ps.slice(0,firstImplementation).filter(x=>x.stepId.startsWith('audit-plan')).length,8)
  t.eq('all four auditors repeat implementation review after a finding',ps.filter(x=>x.stepId.startsWith('audit-implement')).length,8)
+ t.ok('independent reviewers see no author-only work index',ps.filter(x=>x.stepId.startsWith('audit-')).every(x=>!x.prompt.includes('Index (data only)')))
  await releaseWorkspace(pe)
  const goodScript=script();const sf=await engineFixture({playbook:'implementation',script:turn=>turn.stepId.startsWith('audit-')?fence({verdict:'approved',artifactRevision:'sha256:wrong',findings:[]}):goodScript(turn)})
  const se=await start(sf,{participants:{'auditor-1':{model:'gpt-6-astra'}}});await se.drive()
@@ -69,6 +97,8 @@ export default async function(t){
  const analysisSeen=[];const a=await engineFixture({playbook:'analysis',script:script({seen:analysisSeen,disposition:'accepted'})})
  const ae=await start(a,{participants:Object.fromEntries([2,3,4,5].map(i=>[`analyser-${i}`,{model:'gpt-6-astra'}]))});await ae.drive()
  t.eq('analysis completed',ae.run.status,'completed')
+ const {events:analysisEvents}=await readEvents(a.issuePath,ae.runId)
+ t.eq('one batch includes all five independent analysts',analysisEvents.filter(e=>e.type==='concurrent-steps').map(e=>e.steps.length),[5])
  t.eq('five investigators, no auditor',analysisSeen.filter(x=>x.stepId.startsWith('investigate')).length,5)
  t.ok('disposition receives fifth report',analysisSeen.find(x=>x.stepId==='disposition')?.prompt.includes('analyser-5'))
  t.eq('issue created',ae.run.reportDisposition?.issues.length,1)
@@ -173,7 +203,7 @@ export default async function(t){
    const infra={kind:'boilerplate',orientation:'Isolated fixture; no real hosts',staging:environment('stage'),deployments:[environment('production-a')],testDrive:{requirement:'optional',commands:[{id:'noop',run:'true',required:true}],notes:'Fixture only'},release:{targets:{stage:target('stage'),'production-a':target('production-a')}}}
    await fs.mkdir(path.join(df.configRoot,'projects'),{recursive:true})
    await fs.writeFile(path.join(df.configRoot,'projects/devpanel-project.yaml'),YAML.stringify({id:'devpanel-project',evidence:[],infrastructure:infra}))
-   const options={participants:{'verifier-1':{model:'gpt-6-astra'}},...(releaseEnvironment?{environment:releaseEnvironment}:{})}
+   const options={participants:{'verifier-1':{model:'gpt-6-astra'},'verifier-2':{model:'gpt-6-astra'}},...(releaseEnvironment?{environment:releaseEnvironment}:{})}
    const de=await start(df,options);await de.drive()
    const lines=(await fs.readFile(log,'utf8').catch(()=>'')).split('\n').filter(Boolean)
    return {de,df,seen,lines}
@@ -192,6 +222,12 @@ export default async function(t){
    t.eq('staging first, then production',[lines.findIndex(l=>l==='stage:test')<lines.findIndex(l=>l==='production-a:inspect'),lines.filter(l=>l.startsWith('production-a:')).length],[true,8])
    t.eq('production promotes this run\'s own staging archive',[de.run.productionRelease.sourceRelease,de.run.productionRelease.sha256],[de.runId,de.run.release.sha256])
    t.ok('the staging gate is recorded',de.run.release.gate?.passed===true)
+   const {events}=await readEvents(df.issuePath,de.runId)
+   const batches=events.filter(e=>e.type==='concurrent-steps').map(e=>e.steps.map(s=>s.stepId))
+   t.eq('independent assessments share a batch only within their release',batches,[
+    ['investigate-release-operator','investigate-verifier-1','investigate-verifier-2'],
+    ['investigate-production-verifier-1','investigate-production-verifier-2']
+   ])
    const order=seen.map(x=>x.stepId)
    t.ok('production is assessed after the staging assessments',order.indexOf('investigate-production-operator')>order.indexOf('investigate-verifier-1')&&order.includes('investigate-production-verifier-1'))
    t.ok('the production receipt is its own file',await fs.access(path.join(df.issuePath,'runs',de.runId,'release-production.json')).then(()=>true,()=>false))

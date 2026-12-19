@@ -16,6 +16,63 @@ const preview = (issueId, project = 'p', configHash = 'config') => ({ project, i
 const fresh = (limits = {}) => ({ status: 'active', starts: 0, calls: 0, startsByIssue: {}, launches: [], failedLaunches: {}, ownedRuns: [], activationStarts: 0, activationId: 'activation', limits: { maxRuns: 10, maxStartsPerIssue: 2, maxConcurrent: 2, maxCalls: 20, ...limits } })
 
 export default async function (t) {
+  t.section('a handoff queues before resolution and takes no slot until admitted')
+  for (const outcome of ['pass', 'invalid', 'stopped']) {
+    const state = fresh({ maxConcurrent: 1 })
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const launched = []
+    let stopping = false
+    const gate = createStartGate({ getState: () => state, stopping: () => stopping, save: async () => {}, tools: {
+      start: async p => { launched.push(p.issueId); return { runId: 'run-' + p.issueId, status: 'running' } },
+      getRun: async () => ({ status: 'running' })
+    } })
+    const first = rejected(() => gate.start(async () => {
+      entered.resolve()
+      await release.promise
+      if (outcome === 'invalid') throw Error('unresolved')
+      return preview('handoff')
+    }))
+    await entered.promise
+    const next = rejected(() => gate.start(preview('later')))
+    await new Promise(resolve => setImmediate(resolve))
+    t.eq(outcome + ' pending resolution has no reservation, launch or charge', [state.launches.length, launched.length, state.starts], [0, 0, 0])
+    stopping = outcome === 'stopped'
+    release.resolve()
+    const [a, b] = await Promise.all([first, next])
+    if (outcome === 'pass') {
+      t.eq('the next start sees the occupied slot', [a, b?.retryable, launched, state.starts], [null, true, ['handoff'], 1])
+    } else if (outcome === 'invalid') {
+      t.eq('a failed resolution releases the queue and spends nothing', [a?.message, b, launched, state.starts], ['unresolved', null, ['later'], 1])
+    } else {
+      t.eq('a stop during resolution refuses both', [a?.retryable, b?.retryable, launched, state.starts], [true, true, [], 0])
+    }
+  }
+
+  t.section('monitoring reads overlap while slot changes and read failures keep launch order')
+  {
+    const state = fresh()
+    state.launches = Array.from({ length: 14 }, (_, n) => ({
+      id: String(n), project: 'p', issueId: 'i' + n, runId: 'r' + n, status: 'started', runStatus: 'running'
+    }))
+    let active = 0, peak = 0, checked = 0
+    const gate = createStartGate({ getState: () => state, save: async () => {}, tools: {
+      async getRun (project, issueId, runId, { monitoring }) {
+        if (monitoring) checked++
+        peak = Math.max(peak, ++active)
+        try {
+          if (runId !== 'r3') await new Promise(resolve => setImmediate(resolve))
+          if (['r1', 'r3'].includes(runId)) throw new Error('unreadable')
+          return { status: runId === 'r7' ? 'running' : 'completed' }
+        } finally { active-- }
+      }
+    } })
+    const error = await rejected(() => gate.refresh())
+    t.ok('failures in launch order', /r1: unreadable; r3: unreadable/.test(error?.message))
+    t.eq('only the two failures and the running attempt still count', concurrentStarts(state), 3)
+    t.eq('every read drained', [checked, active], [14, 0])
+    t.ok('bounded overlap', peak > 1 && peak <= 6)
+  }
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'supervisor-starts-'))
   const services = []
   try {

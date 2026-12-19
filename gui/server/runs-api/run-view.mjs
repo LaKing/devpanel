@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { acceptableCheck, reconcilePending, resumeUnavailable } from '../runtime/run-control.mjs'
 import * as store from '../runtime/store.mjs'
+import { resumeRequirement } from '../runtime/resume-strategy.mjs'
 import { runMetrics } from '../runtime/run-metrics.mjs'
 import { wallClockStanding } from '../runtime/wall-clock.mjs'
 import { triageSuggestion } from '../runtime/triage-suggestion.mjs'
@@ -66,6 +67,8 @@ export async function runControls ({ issuePath, runId, run, actions }) {
     autoResumeRefused: run.autoResumeRefused ?? null,
     resumeUnavailable: resumeUnavailable(run),
     resumeHistory: run.resumeHistory ?? [],
+    resumeRequirement: resumeRequirement(run),
+    stopRequests: run.stopRequests ?? [],
     suspendedMs: (run.controlSuspendedMs ?? 0) + (run.inputRetrySuspendedMs ?? 0) + (run.checkRefreshSuspendedMs ?? 0),
     failure: run.failure ?? null,
     failures: run.failures ?? [],
@@ -96,6 +99,7 @@ export function runMeasures ({ run, snapshot, outputs, counted, active, liveChec
     // Review rounds the engine decided, once each (engine.mjs recordReviewRounds): the top-level supervisor's
     // review-rounds wake counts them and carries their blocking findings.
     reviewRounds: run.reviewRounds ?? [],
+    ...(run.extensionDenied ? { extensionDenied: run.extensionDenied } : {}),
     // What the wall-clock budget has used, as Resume and Continue will read it.
     wallClock: counted.budgets?.limits?.wallClockMinutes
       ? { ...wallClockStanding(counted, outputs, Date.now(), { liveCheckSince, stoppedAt: Date.parse(run.pause?.at ?? run.endedAt ?? '') || null }), startedUnderRule: run.wallClockRule ?? null,

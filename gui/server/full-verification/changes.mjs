@@ -35,7 +35,8 @@ const inLink = (rel, at) => rel === at || rel.startsWith(`${at}/`)
  * - the deliveries since the last verification that it did not cover, and the paths git status listed after the snapshot.
  * `records` are the earlier cycle records, newest first. A checkout that cannot be read is `{checkout, error}`.
  */
-export async function cycleChanges ({ record, records, projectPathOf, listIssues, listHomes = null, git = readGit, clock = systemClock }) {
+export async function cycleChanges ({ record, records, projectPathOf, listIssues, listHomes = null, git: read = readGit, clock = systemClock, signal }) {
+  const git = async (args) => { signal?.throwIfAborted(); return read(args) }
   const ownMemo = new Map()
   const ownCheckout = (project) => {
     if (!ownMemo.has(project)) ownMemo.set(project, Promise.resolve().then(() => projectPathOf(project)).then((dir) => (dir ? realOf(dir) : null), () => null))
@@ -47,6 +48,7 @@ export async function cycleChanges ({ record, records, projectPathOf, listIssues
     return repos.get(checkout)
   }
   for (const entry of record.projects ?? []) {
+    signal?.throwIfAborted()
     const at = entry.atSnapshot
     if (!at?.checkouts) continue
     const own = await ownCheckout(entry.project)
@@ -95,6 +97,7 @@ export async function cycleChanges ({ record, records, projectPathOf, listIssues
 
   const repositories = []
   for (const repo of [...repos.values()].sort((a, b) => (a.checkout < b.checkout ? -1 : a.checkout > b.checkout ? 1 : 0))) {
+    signal?.throwIfAborted()
     const head = { checkout: repo.checkout, project: repo.project, readBy: [...repo.readBy].sort() }
     try {
       if (!repo.to?.commit) throw new Error(repo.error ? `the checkout could not be read after the snapshot: ${repo.error}` : 'no HEAD of this checkout was read at the snapshot')
@@ -110,8 +113,8 @@ export async function cycleChanges ({ record, records, projectPathOf, listIssues
           translate: (rel) => { const l = links.find((x) => inLink(rel, x.path)); return l ? [l.prefix, rel.slice(l.path.length + 1)].filter(Boolean).join('/') : null }
         }))
       ].map((s) => ({ ...s, listIssues, ...(listHomes ? { listHomes } : {}) }))
-      const { delivered, perCommit } = await commitDeliveries({ sources, commits: range.commits, readAt: treeReader(repo.checkout, { git }), since, snapshotAt: repo.to.at, verified: from?.covered ?? new Map() })
-      const checkpoints = await checkpointsOf(repo.checkout)
+      const { delivered, perCommit } = await commitDeliveries({ sources, commits: range.commits, readAt: treeReader(repo.checkout, { git }), since, snapshotAt: repo.to.at, verified: from?.covered ?? new Map(), signal })
+      const checkpoints = range.commits.length ? await checkpointsOf(repo.checkout) : new Map()
       const list = range.commits.map((c) => {
         const carried = perCommit[c.sha] ?? { runs: [], explained: [] }
         const checkpoint = checkpoints.get(c.sha) ?? null
@@ -131,9 +134,11 @@ export async function cycleChanges ({ record, records, projectPathOf, listIssues
         uncommitted: repo.uncommitted ?? { paths: [], total: 0 }
       })
     } catch (error) {
+      signal?.throwIfAborted()
       repositories.push({ ...head, error: error.message })
     }
   }
+  signal?.throwIfAborted()
   return { computedAt: clock.iso(), limits: CHANGE_LIMITS, repositories }
 }
 

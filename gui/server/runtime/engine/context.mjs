@@ -128,9 +128,16 @@ export const render = (template, ctx) =>
  */
 export function materializeContext (refs, ctx, { skip = new Set() } = {}) {
   const sections = []
+  // Both labels are declared by the implementation loop. Share their text
+  // only when this very block includes the approved draft in full.
+  const plan = ctx.plan
+  const samePlan = 'Same recorded plan as plan.approved in this context.'
+  const share = plan?.currentStep != null && plan.currentStep === plan.approvedStep &&
+    typeof plan.current === 'string' && plan.current.length > samePlan.length && plan.current === plan.approved &&
+    refs.includes('plan.approved') && !skip.has('plan.approved')
   for (const ref of refs) {
     if (skip.has(ref)) continue
-    const value = resolvePath(ctx, ref)
+    const value = share && ref === 'plan.current' ? samePlan : resolvePath(ctx, ref)
     const empty = value == null || (Array.isArray(value) && value.length === 0) || value === ''
     const body = empty
       ? '(nothing recorded yet)'

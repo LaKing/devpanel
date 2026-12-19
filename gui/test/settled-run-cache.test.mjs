@@ -78,6 +78,55 @@ export default async function (t) {
     const gone = settledRunCache({ locate: async () => ({ path: issuePath, packed: false }), read: async () => { throw Object.assign(new Error('no such run'), { status: 404 }) } })
     t.eq('a run that is gone still answers 404', (await gone('p', 'issue-a', 'r1').catch((e) => e)).status, 404)
 
+    t.section('monitoring follows one confirmed change of storage during a read')
+    {
+      const missing = Object.assign(new Error('no such run'), { status: 404 })
+      const corrupt = Object.assign(new Error('broken run'), { status: 503 })
+      const archive = path.join(dir, 'archive-record')
+      await write(archive, { runId: 'r1' })
+      let inBundle = false, loads = 0
+      const moving = settledRunCache({
+        locate: async () => ({ packed: inBundle }),
+        filesOf: issue => [issue.packed ? archive : runFile],
+        read: async issue => {
+          loads++
+          if (loads === 1) { inBundle = true; throw missing }
+          return { status: 'completed', packed: issue.packed }
+        }
+      })
+      const observe = () => moving('p', 'issue-a', 'r1', { monitoring: true })
+      t.eq('the new location supplies the summary', [(await observe()).packed, loads], [true, 2])
+      t.eq('the next poll signs the bundle even when the folder is gone', [(await observe()).packed, loads], [true, 2])
+      await fs.rm(archive)
+      inBundle = false
+      t.eq('restoring the issue drops the bundle summary', [(await observe()).packed, loads], [false, 3])
+
+      async function crossing (states, first, second) {
+        let lookups = 0, calls = 0
+        const follow = settledRunCache({
+          locate: async () => {
+            const state = states[lookups++]
+            if (state instanceof Error) throw state
+            return { packed: state }
+          },
+          filesOf: () => null,
+          read: async issue => {
+            const failure = ++calls === 1 ? first : second
+            if (failure) throw failure
+            return { status: 'completed', packed: issue.packed }
+          }
+        })
+        const value = await follow('p', 'issue-a', 'r1').catch(e => e)
+        return [value.status, value.packed, lookups, calls]
+      }
+      t.eq('a restore between lookup and read follows the folder', await crossing([true, false], missing), ['completed', false, 2, 2])
+      t.eq('an archive during lookup follows the bundle', await crossing([Object.assign(new Error('packed'), { packed: true }), true]), ['completed', true, 2, 1])
+      t.eq('missing from both places stays missing after a single retry', await crossing([false, true], missing, missing), [404, undefined, 2, 2])
+      t.eq('a missing record in the same folder is never read twice', await crossing([false, false], missing), [404, undefined, 2, 1])
+      t.eq('a malformed record is never mistaken for a move', await crossing([false, true], corrupt), [503, undefined, 1, 1])
+      t.eq('a damaged bundle is still a monitoring error', await crossing([false, true], missing, corrupt), [503, undefined, 2, 2])
+    }
+
     t.section('a monitoring read keeps a settled summary past the limit; a plain read (get_run) still refreshes it')
     await write(runFile, { runId: 'r1', status: 'completed', outcome: 'resolved' })
     await get(); before = reads

@@ -1,6 +1,7 @@
 // Top-level supervisor part: the poll that turns run changes into events, the end of an activation, and what a
 // stop settles.
 import { issuesChanged } from '../supervisor-payload.mjs'
+import { monitoredRuns } from '../settled-run-cache.mjs'
 import { deliveryReading, progressReading, runDelta } from '../supervisor-summary.mjs'
 import { alwaysWakes, holdOutside, holdProgress, splitByCampaign, summariseEvent } from '../decisions/wake-filter.mjs'
 import { fail, live } from './basics.mjs'
@@ -138,9 +139,8 @@ export function pollPart (ts) {
     if (ts.task || ts.state.status !== 'active') return
     try {
       ts.resolveReviewWakes()
-      for (const r of [...ts.state.ownedRuns]) {
-        let current
-        try { current = await ts.tools.getRun(r.project, r.issueId, r.runId, { monitoring: true }) } catch (e) {
+      for await (const { record: r, run: current, error: e } of monitoredRuns(ts.tools, [...ts.state.ownedRuns])) {
+        if (e) {
           // A run that is gone is terminal whatever it was last seen doing: its issue was packed (an answered
           // inquiry packs itself; an issue can be archived between two polls) or the run was deleted. It
           // can report nothing more, so it leaves monitoring. Seen live last, its ending was never observed,
@@ -223,11 +223,20 @@ export function pollPart (ts) {
    */
   async function autoStart ({ project, issueId, playbook, triageRunId }) {
     if (!['active', 'working'].includes(ts.state.status) || ts.state.finishing || ts.closing) throw Object.assign(fail(`The supervisor is ${ts.state.finishing ? 'finishing' : ts.state.status}; it starts nothing automatically`, 409), { code: 'supervisor-inactive', retryable: true })
-    const result = await ts.tools.preview({ project, issueId, playbook, runOptions: {} })
-    if (!result?.ok) throw fail(`The recommended playbook ${playbook} does not resolve: ${(result?.errors ?? []).map((e) => e.message).join('; ') || 'unknown error'}`, 422)
-    const maxCostUsd = result.limits?.budgets?.maxCostUsd ?? null
+    const request = { project, issueId, playbook, runOptions: {} }
+    const activation = ts.state.activationId
+    let maxCostUsd
+    const inputs = async () => {
+      const result = ts.tools.autoStartPreview ? await ts.tools.autoStartPreview(request) : await ts.tools.preview(request)
+      if (ts.state.activationId !== activation || !['active', 'working'].includes(ts.state.status) || ts.state.finishing || ts.closing) {
+        throw Object.assign(fail('The supervisor activation changed while resolving the automatic start', 409), { code: 'supervisor-inactive', retryable: true })
+      }
+      if (!result?.ok) throw fail(`The recommended playbook ${playbook} does not resolve: ${(result?.errors ?? []).map((e) => e.message).join('; ') || 'unknown error'}`, 422)
+      maxCostUsd = result.limits?.budgets?.maxCostUsd ?? null
+      return { ...request, configHash: result.configHash, maxCostUsd }
+    }
     // A spending window's refusal depends on what the start would have reserved: kept with it.
-    const started = await ts.startGate.start({ project, issueId, playbook, runOptions: {}, configHash: result.configHash, maxCostUsd }).catch((error) => { throw error.limit ? Object.assign(error, { maxCostUsd }) : error })
+    const started = await ts.startGate.start(inputs).catch((error) => { throw error.limit ? Object.assign(error, { maxCostUsd }) : error })
     ts.message('system', `Started ${playbook} on ${project}/${issueId} (run ${started.runId}), recommended by triage run ${triageRunId}.`)
     await ts.save()
     return started

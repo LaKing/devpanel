@@ -25,6 +25,8 @@ import { scriptFor } from './fixture.mjs'
  *                   author changes the workspace long before it responds
  *   hangOnAbortMs   how long the runtime takes to die after being cancelled —
  *                   a process that stops instantly never exercises "Stopping"
+ *   stopBarrier     { marker, step? } signals a live turn and waits for
+ *                   marker.release after an abort, with a bounded fallback
  *   failInvoke      message for a runtime that refuses to run at all
  *   probeDelayMs    how long a probe takes — preflight is paid, so stopping
  *                   during it has to be reachable from a test
@@ -60,10 +62,40 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
     clearTimeout(timer)
     reject(Object.assign(new Error('cancelled mid-turn'), { name: 'AbortError' }))
   }
+  if (signal?.aborted) return onAbort()
   signal?.addEventListener('abort', onAbort, { once: true })
 })
 
 export const id = 'fake'
+
+// In-process supervisor tests can keep a turn open until a specific lock or
+// pause has been observed. Each fixture has its own control file and waiters.
+const heldTurns = new Map()
+export function turnBarrier (control) {
+  const waiters = new Set()
+  return {
+    hold () { heldTurns.set(control, waiters) },
+    get waiting () { return waiters.size },
+    release () {
+      heldTurns.delete(control)
+      for (const waiter of waiters) waiter.resolve()
+    }
+  }
+}
+
+async function waitForRelease (waiters, signal) {
+  const waiter = Promise.withResolvers()
+  const abort = () => waiter.reject(Object.assign(new Error('cancelled mid-turn'), { name: 'AbortError' }))
+  const timer = setTimeout(() => waiter.reject(new Error('test did not release a held turn')), 30000)
+  waiters.add(waiter)
+  signal?.addEventListener('abort', abort, { once: true })
+  if (signal?.aborted) abort()
+  try { await waiter.promise } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+    waiters.delete(waiter)
+  }
+}
 
 export const capabilities = {
   sessionAssignment: 'preassign',
@@ -129,8 +161,15 @@ export async function invoke (args) {
   // observed while the turn is genuinely in flight.
   const delay = (stepId && cfg.delayFor?.[stepId] != null) ? cfg.delayFor[stepId] : (cfg.delayMs ?? 0)
   const noise = stepId ? cfg.noise?.[stepId] : null
+  const marker = !cfg.stopBarrier?.step || cfg.stopBarrier.step === stepId ? cfg.stopBarrier?.marker : null
   try {
-    if (noise) {
+    const waiters = heldTurns.get(process.env.DEVPANEL_FAKE_CONTROL)
+    if (waiters) await waitForRelease(waiters, args.signal)
+    if (marker) {
+      await fs.writeFile(marker, String(stepId))
+      await sleep(60000, args.signal)
+      throw new Error('test did not request a stop')
+    } else if (noise) {
       // The noise is the turn's work: it runs to the end, then any remaining delay.
       const started = Date.now()
       for (let i = 0; i < (noise.chunks ?? 0); i++) {
@@ -144,7 +183,10 @@ export async function invoke (args) {
   } catch (error) {
     // A runtime does not vanish the instant it is asked to. Confirming
     // termination is what makes "stopping" a state rather than an instant.
-    await new Promise((resolve) => setTimeout(resolve, cfg.hangOnAbortMs ?? 0))
+    if (marker && args.signal?.aborted) {
+      const deadline = Date.now() + 30000
+      while (Date.now() < deadline && !await fs.access(marker + '.release').then(() => true, () => false)) await sleep(30)
+    } else await new Promise((resolve) => setTimeout(resolve, cfg.hangOnAbortMs ?? 0))
     throw error
   }
 

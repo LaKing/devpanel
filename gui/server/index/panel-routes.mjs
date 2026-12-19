@@ -208,7 +208,8 @@ export function panelRoutes (ctx) {
     let projectRef = null
     if (project && issueId) {
       // Read without settling a pending repeat lookup: the preview writes nothing.
-      const found = await getIssue(project, issueId, { settle: false })
+      // A cycle home's start dialog previews too (issues.getRunHolder), as the start reads its holder.
+      const found = issues.isRunHomeId(issueId) ? await issues.getRunHolder(project, issueId) : await getIssue(project, issueId, { settle: false })
       issue = { name: found.name, openedOn: found.openedOn, path: found.path, project: found.project }
       projectRef = { id: project, path: projectPath(project) }
     }

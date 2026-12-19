@@ -91,6 +91,7 @@ async function setup ({ projects = ['p'], limits = LIMITS, dir = null, rows = nu
     getRun: async (_p, _i, runId) => structuredClone(h.runs[runId]),
     stop: async (r) => { h.runs[r.runId].status = 'cancelled' }
   }
+  h.tools = tools
   h.row = (project, id) => h.rows[project].find((i) => i.id === id)
   h.open = async () => { h.agent = await createTopSupervisor({ dir: h.dir, models: async () => [{ id: 'm', title: 'M', model: 'wire', defaultEffort: 'high', verification: { status: 'verified' } }], adapter, tools, pollMs: POLL, clock }) }
   await h.open()
@@ -123,6 +124,33 @@ const OLD = LEGACY.temporary['supervisor concurrency']
 const NEW = { ...OLD, refusal: { ...OLD.refusal, retryable: true } }
 
 export default async function (t) {
+  t.section('a handoff only reads start inputs and still passes the normal gate')
+  {
+    const h = await setup()
+    h.take = false
+    await h.begin()
+    const seen = []
+    const handoff = issueId => h.agent.autoStart({ project: 'p', issueId, playbook: 'prompt', triageRunId: 'original' })
+    h.tools.preview = async () => { throw Error('unexpected display preview') }
+    h.tools.autoStartPreview = async () => ({ ok: false, errors: [{ message: 'invalid recommendation' }] })
+    t.ok('failed resolution blocks the start', (await handoff('a').catch(e => e.message)).includes('invalid recommendation'))
+    h.tools.autoStartPreview = async () => ({ ok: true, configHash: 'changed', limits: { budgets: { maxCostUsd: 2 } } })
+    t.ok('the gate still checks for a changed configuration', (await handoff('b').catch(e => e.message)).includes('Configuration changed'))
+    t.eq('no attempts reached the launcher', h.starts, [])
+    h.tools.autoStartPreview = async a => {
+      seen.push(a)
+      return { ok: true, configHash: h.configHash, limits: { budgets: { maxCostUsd: 2 } } }
+    }
+    let launch
+    h.startGate = request => { launch = request }
+    await handoff('c')
+    t.eq('the gate kept the spending ceiling and verified hash', [launch.maxCostUsd, launch.configHash], [2, h.configHash])
+    t.eq('an autonomous start gets no extra options', seen, [{ project: 'p', issueId: 'c', playbook: 'prompt', runOptions: {} }])
+    t.eq('the next automatic start must wait for capacity', await handoff('d').then(() => null, e => e.retryable), true)
+    t.eq('launched once', h.starts, ['p/c'])
+    await h.close()
+  }
+
   t.section('a concurrency refusal written before this existed: one wake when a slot frees, and nothing starts by itself')
   {
     const h = await setup()

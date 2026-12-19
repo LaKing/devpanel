@@ -72,15 +72,15 @@ export function freezeClassifyPart (sup) {
    * refused; one that cannot be read counts as in it (snapshot-preflight-writes).
    */
   async function provisionDestination (project, projectPath, resolved) {
-    const store = resolved?.fence?.repository === 1 ? sup.gitStoreOf(project) : null
-    if (store) return store
+    const store = resolved?.fence?.repository === 1 ? await sup.gitStoreOf(project, resolved) : null
+    if (store) return { destination: store, store }
     const out = await runProcess({ command: 'git', args: ['-C', projectPath, 'rev-parse', '--path-format=absolute', '--git-common-dir'] }).catch(() => null)
     const dir = out?.code === 0 ? String(out.stdout ?? '').trim() : ''
-    return dir ? await fs.realpath(dir).catch(() => dir) : null
+    return { destination: dir ? await fs.realpath(dir).catch(() => null) : null, store: null }
   }
 
   async function provisionWritesSnapshot (project, projectPath, resolved) {
-    const destination = await provisionDestination(project, projectPath, resolved)
+    const { destination } = await provisionDestination(project, projectPath, resolved)
     return destination ? sup.gates.touchesSnapshot([destination]) : true
   }
 
@@ -91,12 +91,14 @@ export function freezeClassifyPart (sup) {
    * a stop meanwhile ends it. An unreadable destination is asked as the project checkout itself.
    */
   async function provisionTicket (record, projectPath) {
-    const destination = await provisionDestination(record.project, projectPath, snapshotOf(record))
+    const { destination, store } = await provisionDestination(record.project, projectPath, snapshotOf(record))
     const gate = sup.gates.gateFor(record)
     const run = record.reservation.run
     for (;;) {
       const answer = gate.tryWrite([destination ?? projectPath], { action: 'provisioning' })
-      if (answer.ticket) return answer.ticket
+      // Pin the destination through provisioning. A settings change during
+      // the reservation write must not redirect a ticket to a frozen repo.
+      if (answer.ticket) return { store, release: answer.ticket.release }
       const token = answer.wait
       const id = `provisioning:${token.cycleId}:${token.seq}`
       run.cycleWait = { kind: 'write', action: 'provisioning', cycleId: token.cycleId, repositories: token.repositories, since: token.from, id }

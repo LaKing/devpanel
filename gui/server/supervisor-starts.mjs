@@ -3,6 +3,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 
 import { admits, describeRefusal } from './runtime/spending-policy.mjs'
+import { monitoredRuns } from './settled-run-cache.mjs'
 
 const live = ['pending', 'preflighting', 'running', 'stopping']
 const fail = (message) => Object.assign(new Error(message), { status: 409 })
@@ -146,17 +147,16 @@ export function createStartGate ({ getState, save, tools, stopping = () => false
     // One unreadable run keeps its own slot (below) but does not stop the others being refreshed; the
     // failures are thrown together once every attempt has been read.
     const failures = []
-    for (const attempt of state.launches) {
-      try { await refreshAttempt(state, attempt) } catch (error) { failures.push(`${attempt.runId}: ${error.message}`) }
+    const attempts = state.launches.filter(a => ['started', 'finished'].includes(a.status))
+    for await (const reading of monitoredRuns(tools, attempts)) {
+      try { await refreshAttempt(state, reading) } catch (error) { failures.push(`${reading.record.runId}: ${error.message}`) }
     }
     if (failures.length) throw fail(`Cannot establish the state of owned runs: ${failures.join('; ')}`)
   }
 
-  async function refreshAttempt (state, attempt) {
-    if (!['started', 'finished'].includes(attempt.status)) return
+  async function refreshAttempt (state, { record: attempt, run, error }) {
     // An unreadable run is not evidence that a concurrent slot is free.
-    let run
-    try { run = await tools.getRun(attempt.project, attempt.issueId, attempt.runId, { monitoring: true }) } catch (error) {
+    if (error) {
       if (attempt.status === 'finished') return
       if (error.status === 404 || error.code === 'ENOENT') {
         if (await tools.wasDeleted?.(attempt)) {
@@ -192,8 +192,13 @@ export function createStartGate ({ getState, save, tools, stopping = () => false
   return {
     // Saved even when one launch could not be read: the others' refreshed state must not be lost with it.
     refresh: () => serial(async () => { try { await refresh(getState()) } finally { await save() } }),
-    start: async (preview) => {
+    start: async (input) => {
+      let preview
       const attempt = await serial(async () => {
+        // A triage handoff joins this queue when it arrives. Its read-only
+        // resolution must finish before the next start can claim its place.
+        // This takes no slot or budget until the normal admission below.
+        preview = typeof input === 'function' ? await input() : input
         const state = getState()
         if (stopping() || state.finishing) throw occupied('Supervisor is stopping or finishing; no further starts')
         await refresh(state)

@@ -56,8 +56,8 @@ export function readingPart (ts) {
   const openOwnedIssues = () => ts.state.ownedRuns.filter((r) => { const s = r.observedStatus ?? r.status; return !s || OPEN_RUN.includes(s) }).map((r) => `${r.project}/${r.issueId}`)
 
   /** The ready queue now (ready-queue.mjs), from a listing the caller already has, or read here. */
-  async function readQueue (listed = null) {
-    const issuesByProject = listed ?? Object.fromEntries(await Promise.all((await ts.tools.projects()).map(async ({ id }) => [id, await ts.tools.listIssues(id)])))
+  async function readQueue (listed, projects) {
+    const issuesByProject = listed ?? Object.fromEntries(await Promise.all(projects.map(async ({ id }) => [id, await ts.tools.listIssues(id)])))
     // A refused start stays on offer once it was offered, until it starts: declined or slow, it keeps its place.
     const refused = { ...ts.state.capacityOffered, ...ts.state.capacityRefused }
     const { holders, reportLevels, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null } = await ts.tools.readyQueueFacts(issuesByProject, { refused })
@@ -92,10 +92,10 @@ export function readingPart (ts) {
    * never given it (a new one, a substitute model's) gets it whole. A queue that cannot be read costs the
    * model that knowledge, never the call.
    */
-  async function queueForPrompt () {
+  async function queueForPrompt (projects) {
     if (!ts.tools.readyQueueFacts) return { field: {}, seen: null }
     try {
-      const queue = await readQueue()
+      const queue = await readQueue(null, projects)
       const shown = shownQueue(queue), fingerprint = queueFingerprint(shown)
       const last = ts.state.readyQueueShown, session = ts.state.session?.id ?? null
       const same = Boolean(last) && session !== null && last.session === session && last.fingerprint === fingerprint
@@ -111,18 +111,18 @@ export function readingPart (ts) {
    * session has not been sent those bytes, a marker naming get_context where it has. Read exactly as the
    * prompt always read them; what was sent is recorded only once the call has returned on this session.
    */
-  async function readContext (history) {
-    const projects = await ts.tools.projects()
+  async function readContext (history, projects) {
+    const catalog = ts.tools.promptCatalog ? await ts.tools.promptCatalog() : ts.tools
     return {
-      infrastructure: ts.tools.infrastructure ? Object.fromEntries(await Promise.all(projects.map(async ({ id }) => [id, await ts.tools.infrastructure(id).catch(() => null)]))) : null,
-      playbooks: await ts.tools.playbooks(),
-      ...(ts.tools.seatModels ? { seatModels: await ts.tools.seatModels() } : {}),
+      infrastructure: catalog.infrastructure ? Object.fromEntries(await Promise.all(projects.map(async ({ id }) => [id, await catalog.infrastructure(id).catch(() => null)]))) : null,
+      playbooks: await catalog.playbooks(),
+      ...(catalog.seatModels ? { seatModels: await catalog.seatModels() } : {}),
       history
     }
   }
 
-  async function contextForPrompt (history) {
-    return composeContext(await readContext(history), ts.state.contextSent ?? null, { sessionId: ts.state.session?.id ?? null, resendAfterChars: ts.resendAfterChars })
+  async function contextForPrompt (history, projects) {
+    return composeContext(await readContext(history, projects), ts.state.contextSent ?? null, { sessionId: ts.state.session?.id ?? null, resendAfterChars: ts.resendAfterChars })
   }
 
   /*

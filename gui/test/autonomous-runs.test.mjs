@@ -12,6 +12,7 @@ import { createOwnerInput } from '../server/owner-input.mjs'
 import { engineFixture, scriptFor, blocking, cleanupFixtures } from './fakes/fixture.mjs'
 import { patch } from './helpers.mjs'
 
+const strategy = { change: 'Track the original edge before deletion', test: 'A removed provider must still select its consumer' }
 const NL = String.fromCharCode(10)
 const fence = (obj) => ['```json', JSON.stringify(obj, null, 2), '```'].join(NL)
 const triage = (autonomy, extra = {}) => fence({ fit: true, reasoning: 'r', acceptanceCriteria: [{ id: 'AC1', statement: 'it works' }], autonomy, ...extra })
@@ -181,7 +182,7 @@ export default async (t) => {
     const engine = await launch(f)
     await engine.drive()
     t.eq('blocked after the extra round', `${engine.run.blockedReason}/${engine.run.steps.filter((s) => s.stepId === 'audit-implement-1').length}`, 'rounds-exhausted/3')
-    await engine.resumeExecution()
+    await engine.resumeExecution({ strategy })
     const resumed = await engine.drive()
     t.eq('resume runs a fourth round, which passes', `${resumed.status}/${resumed.steps.filter((s) => s.stepId === 'audit-implement-1').length}`, 'completed/4', resumed.blockedReason)
     await releaseWorkspace(engine)
@@ -206,7 +207,7 @@ export default async (t) => {
       t.eq('the record names the reopened id', run.extensionDenied, { phase: 'implement-review', round: 2, reopened: ['F1'] })
       const explained = explainRun(run)
       t.ok('the explanation names it', explained.detail.includes('Round 3 reopened F1'), explained.detail)
-      await engine.resumeExecution()
+      await engine.resumeExecution({ strategy })
       const resumed = await engine.drive()
       t.eq('resume still buys a round, which passes', `${resumed.status}/${resumed.extensionDenied ?? null}`, 'completed/null', resumed.blockedReason)
       await releaseWorkspace(engine)
@@ -231,6 +232,17 @@ export default async (t) => {
     {
       const { engine, run, audits } = await capped([[blocking('F1'), blocking('F2'), blocking('F3')], [minor('F1'), blocking('F2'), blocking('F3')], [blocking('F1')], []], 3)
       t.eq('downgraded below substantial, then back: reopened', `${run.blockedReason}/${audits()}/${run.extensionDenied?.reopened}`, 'rounds-exhausted/3/F1')
+      await releaseWorkspace(engine)
+    }
+
+    // New identifiers can hide oscillation. A local drop alone cannot buy another round.
+    {
+      const { engine, run, audits } = await capped([[blocking('A')], [blocking('B'), blocking('C')], [blocking('D')], []], 3)
+      t.eq('no new best', [run.blockedReason, audits(), run.extensionDenied?.weights], ['rounds-exhausted', 3, [1, 2, 1]])
+      t.ok('the operator sees the trend', explainRun(run).detail.includes('1 → 2 → 1'))
+      await engine.resumeExecution({ strategy })
+      const resumed = await engine.drive()
+      t.eq('explicit resume still works', [resumed.status, resumed.extensionDenied ?? null], ['completed', null])
       await releaseWorkspace(engine)
     }
 

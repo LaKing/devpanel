@@ -258,13 +258,26 @@ export default async function (t) {
     t.eq('with the refusal classified, since there is no run to carry it', [refusal.status, refusal.code, refusal.started], [422, 'DIRTY_BASE', false])
     t.ok('in the base policy\'s own words', /requires a clean checkout/.test(refusal.message ?? ''), refusal.message)
     t.eq('and nothing was probed', await dirty.probes(), 0)
+
+    const unstable = 'unstable-preflight-input'
+    await fs.writeFile(path.join(dirty.projectPath, unstable), 'present')
+    const stat = fs.lstat
+    try {
+      fs.lstat = async (file, ...args) => {
+        if (typeof file === 'string' && path.basename(file) === unstable) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+        return stat(file, ...args)
+      }
+      const refused = await dirty.start({ runOptions: { base: 'working-tree' } }).catch(error => error)
+      t.eq('a moving tree can be retried without charging a launch', [refused.code, refused.started, refused.retryable], ['MOVING_WORKTREE', false, true])
+      t.eq('no run or model probe', [await dirty.runs(), await dirty.probes()], [[], 0])
+    } finally { fs.lstat = stat }
   }
 
   // The top-level supervisor, with every tool stubbed except the ones under
   // test: `start` is the real supervisor, and `launchState`/`runProjectAction`
   // (when given) the real ones, so what is exercised is the production path and
   // not a copy of it.
-  async function coordinator (s, { launchState = null, script, until, calls = 12, mission = 'Run the issue' } = {}) {
+  async function coordinator (s, { launchState = null, script, calls = 12, mission = 'Run the issue' } = {}) {
     const { createTopSupervisor } = await import('../server/top-supervisor.mjs')
     const issueId = s.f.issue.id
     let remaining = (script ?? [
@@ -305,17 +318,21 @@ export default async function (t) {
     const agent = await createTopSupervisor({ dir: await temp('precond-sup-'), models: async () => [{ id: 'test-model', title: 'Test', model: 'wire', defaultEffort: 'high', verification: { status: 'verified' } }], adapter, tools, pollMs: 20 })
     const told = () => agent.get().messages.filter((m) => m.role === 'tool').map((m) => m.text).join(NL)
     await agent.start({ model: 'test-model', focus: ['devpanel-project'], message: mission, limits: { maxCalls: calls, maxRuns: 3, maxConcurrent: 1, maxStartsPerIssue: 2 } })
-    const done = until ?? (() => /no valid HEAD/.test(told()))
-    const end = Date.now() + 15000
-    while (!done(agent.get(), told())) {
-      if (Date.now() > end) break
-      await new Promise((r) => setTimeout(r, 20))
+    // listIssues is a fixed fixture. Wait for the actual chain of tool calls,
+    // then check their effects in the real issue store below.
+    let timer
+    try {
+      const late = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('the coordinator did not settle')), 15000)
+      })
+      await Promise.race([agent.settled(), late])
+      t.eq('the coordinator attempted every scripted action', remaining.length, 0)
+      return { state: agent.get(), told: told() }
+    } finally {
+      clearTimeout(timer)
+      await agent.stop().catch(() => {})
+      await agent.shutdown().catch(() => {})
     }
-    const state = agent.get()
-    const text = told()
-    await agent.stop().catch(() => {})
-    await agent.shutdown().catch(() => {})
-    return { state, told: text }
   }
 
   t.section('8. the coordinator\'s start_run meets the same gate, and its slot is released')
@@ -366,8 +383,7 @@ export default async function (t) {
           // Even asked plainly by the mission, this is not a verb the plane has.
           () => ({ type: 'run_project_action', project: 'devpanel-project', action: 'push' }),
           () => ({ type: 'create_issue', project: 'devpanel-project', input: 'The checkout has no commits; commit its starting files before runs can be cut from it.' })
-        ],
-        until: (state) => (state.observedIssues?.['devpanel-project'] ?? '').includes('checkout')
+        ]
       })
       t.ok('the start is refused and says what could clear it', /"resolvableBy":"commit-action"/.test(told), told.slice(0, 200))
       t.ok('running the commit action is not an action that exists', /Unknown or malformed supervisor action/.test(told) || state.messages.some((m) => /Unknown or malformed/.test(m.text ?? '')), told.slice(-300))
@@ -391,8 +407,7 @@ export default async function (t) {
           () => ({ type: 'preview', project: 'devpanel-project', issueId, playbook: 'implementation' }),
           (e) => ({ type: 'start_run', project: 'devpanel-project', issueId, previewId: e.result.previewId }),
           () => ({ type: 'create_issue', project: 'devpanel-project', input: 'The checkout at /projects/devpanel-project is not a git repository; initialise it and commit its starting files before runs can be cut from it.' })
-        ],
-        until: (state) => (state.observedIssues?.['devpanel-project'] ?? '').includes('checkout')
+        ]
       })
       t.ok('the refusal says no configured action can clear it', /"resolvableBy":"operator"/.test(told), told.slice(0, 200))
       const issues = await s.f.issues.listIssues('devpanel-project')

@@ -336,7 +336,7 @@ export function plan (snapshot, steps, outputs, { skip = null, checkResults = []
       weight[round] = findings + (review?.checksFailed || review?.operatorContinued ? 1 : 0)
       named[round] = t.named
       // One extra round, never asked for, when the last regular round made
-      // progress on the one before it and brought back nothing an earlier round
+      // progress beyond its previous best and brought back nothing an earlier round
       // had closed. Derived from the record, so a replay grants the same round;
       // an extra round already on the record (granted before reopenings counted)
       // stands.
@@ -344,8 +344,10 @@ export function plan (snapshot, steps, outputs, { skip = null, checkResults = []
       if (!satisfied && phase.loop.onExhausted === 'extend-if-converging' && round === base - 1 && round > 0) {
         const reopened = reopenedFindings(named, round)
         const ranExtra = steps.some((s) => s.phase === phase.id && s.role !== 'operator' && Number.isInteger(s.round) && s.round >= base)
-        if (weight[round] < weight[round - 1] && (reopened.length === 0 || ranExtra)) maxRounds = base + 1
-        if (reopened.length) extensionDenied = { phase: phase.id, round, reopened }
+        const best = Math.min(...weight.slice(0, round))
+        if (ranExtra || (weight[round] < best && !reopened.length)) maxRounds = base + 1
+        else if (reopened.length) extensionDenied = { phase: phase.id, round, reopened }
+        else if (round >= 2) extensionDenied = { phase: phase.id, round, reopened, best, weights: weight.slice() }
       }
       // The loop ends here with a finding still awaiting the full drive: the drive
       // runs on this revision first, whatever else the audit holds and even after a

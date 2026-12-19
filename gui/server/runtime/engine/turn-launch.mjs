@@ -11,6 +11,7 @@ import { classifyFailure } from '../failure.mjs'
 import { COORDINATOR_INSTRUCTIONS, TRIAGE_READ_INSTRUCTIONS } from '../coordination.mjs'
 import { brokerConfigured, openBrokerTurn } from '../../broker/index.mjs'
 import { childOutputScan } from '../tooling-commands.mjs'
+import { relatedSnapshots } from './basics.mjs'
 import { cursorKeyOf } from './steps.mjs'
 
 export class EngineTurnLaunch {
@@ -78,11 +79,13 @@ export class EngineTurnLaunch {
     // Every root the policy names exists before the runtime is asked to fence
     // it: the adapters canonicalise (and refuse) a root that is not there, and
     // a run without captured evidence never created its evidence folder.
+    const snapshots = relatedSnapshots(this.run.workspace)
     const turnTooling = readAccess || checksAccess
-      ? { ...this.toolingPolicy(), writesCode: false, allowedRoots: [turnScratch, ...(checksAccess ? checksRoots : [])], networkAccess: false }
+      ? { ...this.toolingPolicy(), writesCode: false, allowedRoots: [turnScratch, ...(readAccess ? snapshots : []), ...(checksAccess ? checksRoots : [])], networkAccess: false }
       : coordinationOnly ? null : this.toolingPolicy(role, step)
     for (const root of turnTooling?.allowedRoots ?? []) {
-      if (root.startsWith(store.runDir(this.issuePath, this.runId) + path.sep)) await fs.mkdir(root, { recursive: true })
+      // A missing snapshot must fail resolution, never become an empty project.
+      if (!snapshots.includes(root) && root.startsWith(store.runDir(this.issuePath, this.runId) + path.sep)) await fs.mkdir(root, { recursive: true })
     }
     // Before any fence, mount point or CLI: a host without the fence and
     // without the opt-in refuses every turn (macOS), and declared mounts

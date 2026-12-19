@@ -91,9 +91,9 @@ export function actionsPart (ts) {
         const result = await ts.tools.preview(a)
         if (!result.ok) return result
         // An engine-only playbook is not started by start_run: no preview is stored and no previewId given, so start_run is
-        // refused at its first check, before admission, the start gate, the ledger and every counter. The Full verification
-        // playbook has its own pair: preview_verification, then start_verification with that previewId.
-        if (result.kind === 'engine-only') return { ...result, startable: false, notStartable: result.liveEligible ? 'engine-only: start_run does not start engine-only playbooks; a full verification cycle is started with preview_verification {} and then start_verification {previewId}' : 'engine-only: the engine does not execute these engine steps; this playbook can be previewed, not started' }
+        // refused at its first check, before admission, the start gate, the ledger and every counter. A full verification
+        // cycle is a person's to start (owner decision, 2026-12-15): the supervisor has no action for it.
+        if (result.kind === 'engine-only') return { ...result, startable: false, notStartable: result.liveEligible ? 'engine-only: start_run does not start engine-only playbooks; only a person starts a full verification cycle, on the Full verification page' : 'engine-only: the engine does not execute these engine steps; this playbook can be previewed, not started' }
         const previewId = crypto.randomUUID()
         // A triage starts the playbook its sizing recommends when it closes
         // autonomous, unless the preview asked otherwise (autoStart: false). It is
@@ -106,32 +106,8 @@ export function actionsPart (ts) {
           ...(result.releasePlan ? { release: { mode: result.releasePlan.mode, environment: result.releasePlan.environment, releaseId: result.releasePlan.releaseId ?? null, releaseIdSource: result.releasePlan.releaseIdSource ?? null } } : {}) }
         return { ...result, runOptions, previewId }
       }
-      // The Full verification playbook's preview, held by no issue: its run goes into the day's cycle home
-      // (full-verification-run.mjs startEntrance). Stored with its kind, so only start_verification takes it.
-      case 'preview_verification': {
-        if (!ts.tools.previewVerification) throw fail('The full verification is not available in this service')
-        const result = await ts.tools.previewVerification()
-        if (!result.ok) return result
-        if (!result.liveEligible) return { ...result, startable: false, notStartable: 'the Full verification playbook cannot be started on this panel' }
-        const previewId = crypto.randomUUID()
-        ts.state.previews[previewId] = { kind: 'full-verification', playbook: 'full-verification', runOptions: {}, configHash: result.configHash }
-        return { ...result, previewId }
-      }
-      // Starts the run of a preview_verification preview, bound to its configHash. Outside the start gate and the ledger:
-      // the run has no seats and spends nothing on models, as the hand and delivery entrances are not charged either; one
-      // cycle (and one Full verification run) at a time is the bound, refused by the runner's admission.
-      case 'start_verification': {
-        const p = ts.state.previews[a.previewId]
-        if (!p || p.kind !== 'full-verification') throw fail('A Full verification preview is required: preview_verification gives one')
-        if (!ts.tools.startVerification) throw fail('The full verification is not available in this service')
-        const r = await ts.tools.startVerification({ by: `top-level supervisor (${ts.state.model?.id ?? 'model'})`, expectConfigHash: p.configHash })
-        delete ts.state.previews[a.previewId]
-        ts.state.verificationStarts = [...(ts.state.verificationStarts ?? []), { ...r.run, at: new Date().toISOString() }].slice(-20)
-        return r
-      }
       case 'start_run': {
         const p = ts.state.previews[a.previewId]
-        if (p?.kind === 'full-verification') throw fail('This is a Full verification preview: start_verification starts it')
         if (!p || p.project !== a.project || p.issueId !== a.issueId) throw fail('A matching preview is required')
         // Asked for, whatever becomes of it (handoffs.mjs): from here an issue whose automatic start was switched off waits for this.
         const coding = Boolean(await ts.tools.codingPlaybook?.(p.playbook))
@@ -248,7 +224,6 @@ export function actionsPart (ts) {
       case 'ask_release_authorization': {
         const p = ts.state.previews[a.previewId]
         if (!p) throw fail('A matching preview is required')
-        if (p.kind === 'full-verification') throw fail('A Full verification preview needs no release authorization: start_verification starts it')
         if (!PRODUCTION_MODES.includes(p.release?.mode)) throw fail('Only a production or staging-then-production release needs the operator\'s authorization; start this preview with start_run')
         ts.state.questions ??= []
         const r = p.release

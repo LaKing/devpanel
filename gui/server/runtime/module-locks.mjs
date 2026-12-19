@@ -8,6 +8,7 @@ import { systemClock } from './clock.mjs'
 import { acquire, LockHeld, ownerLiveness } from './lock.mjs'
 import { hostPlatform } from './platform.mjs'
 import { awaitsRestart } from './run-control.mjs'
+import { releaseNotices } from './release-notices.mjs'
 
 /*
  * Module locks (execution-contract.md "Module locks"): one lock file per module of a
@@ -88,6 +89,12 @@ export async function takeModules ({ pool, modules, runId, project, issueId, iss
   return { held, conflicts: [] }
 }
 
+const notices = releaseNotices()
+export const moduleReleaseVersion = notices.version
+export function waitForModuleRelease (pool, conflicts, since, pollMs, signal, dir = null) {
+  return notices.wait(conflicts.map(c => lockFile(pool, c.module, dir)), since, pollMs, signal)
+}
+
 /** Remove the run's locks by their tokens: a lock taken over since is someone else's and stays. */
 export async function releaseModules ({ pool, held, dir = null }) {
   let released = 0
@@ -96,6 +103,7 @@ export async function releaseModules ({ pool, held, dir = null }) {
     const record = await readJson(file)
     if (record?.token !== token) continue
     await fs.rm(file, { force: true })
+    notices.released(file)
     released++
   }
   return released

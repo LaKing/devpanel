@@ -87,9 +87,16 @@ export class EngineIntegrity {
 
   async quarantineIntegrity (report) {
     report.status = 'quarantined'
+    this.noteConcurrentObservation(report)
     if (!report.reportRef) {
       report.reportRef = `integrity/${report.invocationId}-quarantine.json`
       await writeIntegrity(this.integrityDir(), `${report.invocationId}-quarantine`, report)
+    }
+    // Siblings may have reached the same conclusion during the disk write.
+    // Keep the first evidence and its recovery disposition stable.
+    if (this.run.integrity?.status === 'quarantined') {
+      await this.appendEvent({ type: report.outcome ? 'turn-integrity' : 'integrity-blocked', ...report })
+      return
     }
     this.run.integrity = { ...this.run.integrity, status: 'quarantined', latest: report }
     this.run.approvals = []
@@ -101,6 +108,12 @@ export class EngineIntegrity {
     this.run.outcome = 'unresolved'
     await this.blockForRecovery(report.role, `Source integrity: ${report.reason}. Workspace retained at ${this.run.workspace.path}; inspect ${report.reportRef ?? 'the integrity records'} and record a recovery disposition before continuing.`)
     await this.appendEvent({ type: report.outcome ? 'turn-integrity' : 'integrity-blocked', ...report })
+  }
+
+  noteConcurrentObservation (report) {
+    if (!Array.isArray(this.concurrentBatch) || report.attribution) return
+    report.attribution = 'concurrent-observation'
+    report.concurrentRoles = this.concurrentBatch
   }
 
   async beginIntegrity (role, pending) {
@@ -129,7 +142,7 @@ export class EngineIntegrity {
         return false
       }
       if (uncaptured.length) this.run.integrity.uncaptured = []
-      return true
+      return this.run.integrity.status !== 'quarantined'
     } catch (error) {
       await this.quarantineIntegrity({ role, invocationId: pending.invocationId, reason: `cannot establish source integrity: ${error.message}` })
       return false
@@ -214,7 +227,9 @@ export class EngineIntegrity {
       // Authors may edit and stage source; history belongs to engine delivery.
       if (report.changes.entry) report.reason = 'the worktree\'s .git entry was replaced: its repository link is no longer the one provisioned (engine-git.mjs)'
       else if (report.changes.nested?.length) report.reason = `a repository was created inside the worktree (${report.changes.nested.slice(0, 3).join(', ')}): the host never resolves a repository the engine did not provision`
-      else if (head || (!report.writesCode && (paths.length || index))) report.reason = 'role made unauthorized source or Git changes'
+      else if (head || (!report.writesCode && (paths.length || index))) report.reason = this.concurrentBatch
+        ? 'unauthorized source or Git changes detected during concurrent turns'
+        : 'role made unauthorized source or Git changes'
       else if (changed && outcome !== 'completed' && acceptPartial && report.writesCode && !report.reason && !quarantined) report.partialAccepted = { reason: acceptPartial, paths: paths.map((c) => c.path), index }
       else if (changed && outcome !== 'completed') report.reason = PARTIAL_CHANGES
       if (quarantined) report.reason ??= 'the run was already quarantined when this turn ended; nothing from it is accepted'
@@ -223,9 +238,19 @@ export class EngineIntegrity {
       report.status = 'quarantined'
       report.reason = `cannot verify source integrity: ${error.message}`
     }
+    if (report.status === 'quarantined') this.noteConcurrentObservation(report)
     report.reportRef = `integrity/${report.after}-report.json`
     await writeIntegrity(this.integrityDir(), `${report.after}-report`, report)
-    if (quarantined) {
+    // Re-read after the last await. A clean capture that started before a
+    // sibling's quarantine must not advance the checkpoint or replace it.
+    if (quarantined || this.run.integrity?.status === 'quarantined') {
+      if (report.status !== 'quarantined') {
+        report.status = 'quarantined'
+        delete report.partialAccepted
+        report.reason = 'the run was already quarantined when this turn ended; nothing from it is accepted'
+        this.noteConcurrentObservation(report)
+        await writeIntegrity(this.integrityDir(), `${report.after}-report`, report)
+      }
       pending.quarantinedReport = report.reportRef
       await this.persist({ type: 'turn-integrity', ...report })
       return false

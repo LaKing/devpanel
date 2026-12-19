@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 
 import { gitWorktreeProvider, worktreeDiffDelivery } from '../server/runtime/launch.mjs'
 import { baselineOf, fingerprint } from '../server/runtime/fingerprint.mjs'
-import { fetchFromStore, gitStoreDir, isStoreOf } from '../server/runtime/git-store.mjs'
+import { fetchFromStore, gitStoreDir, isStoreOf, runGitStoreDir } from '../server/runtime/git-store.mjs'
 
 export const name = 'the panel\'s own Git store (host settings gitStore): snapshots, refs and candidate branches outside the project repository'
 
@@ -42,6 +42,18 @@ export default async function (t) {
     let invalid = null
     try { gitStoreDir('../x', { gitStore: true, dataRoot: '/d' }) } catch (e) { invalid = e }
     t.ok('a project identity that is not one path component is refused', invalid)
+
+    const snapshot = { fence: { repository: 1 }, workspace: { isolation: 'git-worktree' }, tactic: 'implementation' }
+    const root = await temp('gs-run-')
+    const opts = { settings: { runGitStores: ['x-project'] }, root }
+    const expected = path.join(root, '.run-stores', 'x-project.git')
+    t.eq('dedicated run store lives under the issue root', await runGitStoreDir('x-project', snapshot, opts), expected)
+    t.eq('preview has no filesystem effects', await fs.readdir(root), [])
+    t.eq('project not opted in', await runGitStoreDir('y-project', snapshot, opts), null)
+    t.eq('deployment stays on the regular repository', await runGitStoreDir('x-project', { ...snapshot, tactic: 'deployment' }, opts), null)
+    t.eq('legacy worktree stays on the project', await runGitStoreDir('x-project', { ...snapshot, fence: {} }, opts), null)
+    await fs.symlink(src, path.dirname(expected))
+    t.ok('a store alias into a checkout is refused', await runGitStoreDir('x-project', snapshot, opts).then(() => false, e => /ordinary directory/.test(e.message)))
 
     t.section('2. a working-tree snapshot is built in the store, and the project repository is only read')
     const data = await temp('gs-data-')

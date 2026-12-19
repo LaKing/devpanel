@@ -22,8 +22,8 @@ export function runHomesPart (store) {
 
   /*
    * A cycle home, issues/<project>/.verification-<date>-cycle/, id verification-<date>-cycle, holds the Full
-   * verification playbook runs an entrance started (POST /api/verification/start, the dashboard button, the
-   * afterDeliveries trigger, the top-level supervisor's start_verification; full-verification-run.mjs startEntrance).
+   * verification playbook runs an entrance started (POST /api/verification/start, the dashboard button, or the
+   * afterDeliveries trigger where it is configured; full-verification-run.mjs startEntrance).
    * Apart from the Deployment home of the same date, whose runs are the cycle's own: one live run per holder would
    * otherwise set the playbook run against the cycle's Deployment runs. Not an issue either, for the same reasons.
    */

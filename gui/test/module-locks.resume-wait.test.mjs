@@ -5,6 +5,7 @@ import YAML from 'yaml'
 import { poolDirectory, readPoolLocks, releaseModules, takeModules } from '../server/runtime/module-locks.mjs'
 import { explainRun } from '../server/runtime/run-explanation.mjs'
 import { createSupervisor } from '../server/supervisor.mjs'
+import { turnBarrier } from './fakes/harness-module.mjs'
 import { engineFixture } from './fakes/fixture.mjs'
 
 export const name = 'module locks — a blocked run\'s resume waits for its modules instead of being refused, its recorded decision reserves them against later starts, through a restart, until it takes them or is stopped'
@@ -18,6 +19,8 @@ const HARNESS_MODULE = path.join(process.cwd(), 'test', 'fakes', 'harness-module
 
 export default async function (t) {
   const f = await engineFixture()
+  const control = path.join(f.issuesDir, 'control.json')
+  const turns = turnBarrier(control)
   const saved = { projects: process.env.DEVPANEL_PROJECTS_DIR, control: process.env.DEVPANEL_FAKE_CONTROL }
   const supervisors = []
   try {
@@ -28,8 +31,7 @@ export default async function (t) {
     await fs.mkdir(projectsDir, { recursive: true })
     await fs.symlink(f.projectPath, path.join(projectsDir, P)).catch(() => {})
     process.env.DEVPANEL_PROJECTS_DIR = projectsDir
-    const control = path.join(f.issuesDir, 'control.json')
-    await fs.writeFile(control, JSON.stringify({ ledger: path.join(f.issuesDir, 'ledger.jsonl'), delayMs: 300 }))
+    await fs.writeFile(control, JSON.stringify({ ledger: path.join(f.issuesDir, 'ledger.jsonl') }))
     process.env.DEVPANEL_FAKE_CONTROL = control
     await fs.writeFile(path.join(f.configRoot, 'harness', 'fake.mjs'), `export * from ${JSON.stringify(HARNESS_MODULE)}` + NL)
     const newSupervisor = () => { const s = createSupervisor({ issues: f.issues, harnessDir: path.join(f.configRoot, 'harness'), projectsDir, configRoot: f.configRoot }); supervisors.push(s); return s }
@@ -49,10 +51,12 @@ export default async function (t) {
     const hold = (module) => takeModules({ pool: POOL, modules: [module], runId: 'run-other', project: 'instance-project', issueId: 'other-issue', issuePath: null, startedAt: '2026-01-01T00:00:00Z' })
     // A run of the issue that ended blocked (its step budget spent), with its module given back at its end.
     const blockedRun = async (issue) => {
+      turns.hold()
       const started = await start(issue)
       await until(async () => (await recordOf(issue, started.runId).catch(() => null))?.status === 'running', 'the run to be running')
       await supervisor.stop({ project: P, issueId: issue.id, runId: started.runId, wait: true })
       await until(async () => !supervisor.isActive(P, issue.id), 'the run to settle')
+      turns.release()
       const file = path.join(issue.path, 'runs', started.runId, 'run.json')
       const record = JSON.parse(await fs.readFile(file, 'utf8'))
       Object.assign(record, { status: 'blocked', blockedReason: 'budget-exhausted', outcome: 'unresolved', endedAt: record.endedAt ?? new Date().toISOString() })
@@ -122,9 +126,11 @@ export default async function (t) {
     t.section('a paused run answered while its module is held reserves it; a refused answer reserves nothing')
     const pausedIssue = await sized('Paused, then resumed while its module is held', ['@c/p'])
     const pausedLater = await sized('Started while the answered run waits', ['@c/p'])
+    turns.hold()
     const p = await start(pausedIssue)
     await until(async () => (await recordOf(pausedIssue, p.runId).catch(() => null))?.status === 'running', 'the run to be running')
     await supervisor.pause({ project: P, issueId: pausedIssue.id, runId: p.runId })
+    turns.release()
     await until(async () => !supervisor.isActive(P, pausedIssue.id), 'the pause to settle')
     const otherP = await hold('@c/p')
     const wrong = await supervisor.answer({ project: P, issueId: pausedIssue.id, runId: p.runId, text: 'x', pauseId: 'not-the-pause', actor: 'operator' }).catch((e) => e)
@@ -164,6 +170,7 @@ export default async function (t) {
     t.eq('and once free it takes the module and goes on, holding it', (await recordOf(restartIssue, r)).moduleLocks.retaken.at(-1).modules, ['@c/t'])
     await supervisor.settle()
   } finally {
+    turns.release()
     for (const s of supervisors) await s.settle().catch(() => {})
     for (const [key, env] of [['projects', 'DEVPANEL_PROJECTS_DIR'], ['control', 'DEVPANEL_FAKE_CONTROL']]) {
       if (saved[key] === undefined) delete process.env[env]

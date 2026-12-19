@@ -17,7 +17,7 @@ import path from 'node:path'
 
 import { supportedActions } from '../server/supervisor.mjs'
 import { issuesRoot, resolveProjectPath } from '../server/project-path.mjs'
-import { gitStoreDir } from '../server/runtime/git-store.mjs'
+import { gitStoreDir, privateRunStorePath } from '../server/runtime/git-store.mjs'
 import { applyRetirement, RefRetirementAborted, scanRetirement, strictGit } from '../server/runtime/ref-retention.mjs'
 
 /**
@@ -47,7 +47,7 @@ const args = parseArguments(process.argv.slice(2))
 const apply = args.apply === true
 const only = args.only ?? []
 
-/** Each project's repositories: its checkout's Git common directory, and the panel's Git store for it when there is one. */
+/** Each project's checkout, panel store and any separate run store, even after opt-out. */
 async function repositoriesOf (projects) {
   const byRepository = new Map()
   const add = (repository, project) => byRepository.set(repository, [...new Set([...(byRepository.get(repository) ?? []), project])])
@@ -56,8 +56,21 @@ async function repositoriesOf (projects) {
     const checkout = await resolveProjectPath(project).catch((error) => { throw new RefRetirementAborted(`project ${project} has no readable checkout: ${error.message}`, { kind: 'enumeration', at }) })
     const common = (await strictGit(['-C', checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir']).catch((error) => { error.at ??= at; throw error })).trim()
     add(await fs.realpath(common), project)
-    const store = gitStoreDir(project)
-    if (store && await fs.stat(store).then(() => true, (error) => { if (error.code === 'ENOENT') return false; throw new RefRetirementAborted(`cannot read ${store}: ${error.code}`, { kind: 'enumeration', at }) })) add(await fs.realpath(store), project)
+    const runStore = await privateRunStorePath(project).catch(error => {
+      throw new RefRetirementAborted(error.message, { kind: 'enumeration', at })
+    })
+    for (const store of [gitStoreDir(project), runStore]) {
+      if (!store || !await fs.stat(store).then(() => true, error => {
+        if (error.code === 'ENOENT') return false
+        throw new RefRetirementAborted(`cannot read ${store}: ${error.code}`, { kind: 'enumeration', at })
+      })) continue
+      const real = await fs.realpath(store)
+      if (store === runStore) {
+        const info = await strictGit(['--git-dir', store, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--is-bare-repository'])
+        if (real !== store || info.trimEnd() !== real + '\ntrue') throw new RefRetirementAborted(`invalid run store: ${store}`, { kind: 'enumeration', at })
+      }
+      add(real, project)
+    }
   }
   return [...byRepository].map(([repository, projects]) => ({ repository, projects }))
 }

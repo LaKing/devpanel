@@ -104,6 +104,26 @@ export function fencedObjects (text) {
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
+// Some authors use the contract name as a single extra JSON key. Recognise
+// only a complete fenced answer. JSON.parse already checked the syntax but
+// silently kept the last occurrence of a duplicate key, even an escaped one.
+function authorEnvelope (source, { fenced, value, start, end }) {
+  const inner = value.authorArtifact
+  if (!fenced || !inner || typeof inner !== 'object' || Array.isArray(inner) ||
+      Object.keys(value).length !== 1 || !/^(?:[ \t]*\r?\n)+[ \t]*```[ \t]*(?:\r?\n|$)/.test(source.slice(end))) return null
+  const objects = []
+  for (const [token] of source.slice(start, end).matchAll(/"(?:[^"\\]|\\.)*"(?:\s*:)?|[{}]/g)) {
+    if (token === '{') objects.push(new Set())
+    else if (token === '}') objects.pop()
+    else if (token.endsWith(':')) {
+      const key = JSON.parse(token.slice(0, -1))
+      if (objects.at(-1).has(key)) return null
+      objects.at(-1).add(key)
+    }
+  }
+  return inner
+}
+
 /*
  * Validators compiled from a SNAPSHOT's contract definitions, keyed by the
  * snapshot's hash. A run must be judged by the definitions it was started with
@@ -151,17 +171,10 @@ export function contractError (value, contract, { ajv, id, defs } = {}) {
   return null
 }
 
-// A model cannot count characters: a repair can converge on a limit and still miss
-// it by a few, and then a paid run blocks over them. The last repair of a handoff may
-// land this share of the limit above it, nothing else about the contract relaxed.
+// Accept a small length-only miss on any attempt. Validate a shortened copy
+// against the frozen schema, but deliver and record the original in full.
 export const HANDOFF_REPAIR_TOLERANCE = 0.05
 
-/**
- * Whether the last repair of a handoff missed only by a little, while converging:
- * the prompt's length is the one violation, within the tolerance, and the prompt
- * lengths of the attempts (at least two) strictly shrink. The limit is the contract's own,
- * and lengths are counted as the schema counts them: code points, not UTF-16 units.
- */
 function toleratedHandoffPrompt (value, earlier, validator) {
   const limit = validator.ajv?.getSchema(`${validator.id}#/$defs/handoff`)?.schema?.properties?.prompt?.maxLength
   const { prompt } = value
@@ -170,7 +183,6 @@ function toleratedHandoffPrompt (value, earlier, validator) {
   if (characters.length <= limit || characters.length > limit * (1 + HANDOFF_REPAIR_TOLERANCE)) return null
   if (contractError({ ...value, prompt: characters.slice(0, limit).join('') }, 'handoff', validator) !== null) return null
   const lengths = [...earlier.map((o) => o?.output?.prompt).filter((p) => typeof p === 'string').map((p) => [...p].length), characters.length]
-  if (lengths.length < 2 || !lengths.every((n, i) => i === 0 || n < lengths[i - 1])) return null
   return { path: '/prompt', limit, length: characters.length, lengths }
 }
 
@@ -209,10 +221,9 @@ function numberQuestions (value) {
  *
  * `contracts` is the snapshot's { hash, defs }; when given, validation is
  * compiled from it and the live schema files are not consulted.
- * `lastRepairOf` is given only on the turn after which the run would block: the
- * outputs of that turn's earlier attempts, in order.
+ * `earlierAttempts` supplies length history for diagnostics only.
  */
-export async function extractOutput (text, contract, { root, contracts = null, lastRepairOf = null } = {}) {
+export async function extractOutput (text, contract, { root, contracts = null, earlierAttempts = [] } = {}) {
   if (!contract) return { valid: true, output: null, contract: null }
   const source = typeof text === 'string' ? text : ''
 
@@ -232,9 +243,11 @@ export async function extractOutput (text, contract, { root, contracts = null, l
   }
 
   const validator = await validatorFor(contracts, root)
-  const judged = candidates.map((c) => {
+  const judged = candidates.map((c, i) => {
     const renumbered = QUESTION_CONTRACTS.has(contract) ? numberQuestions(c.value) : null
-    const value = renumbered?.value ?? c.value
+    const inner = contract === 'authorArtifact' ? authorEnvelope(source, c) : null
+    if (inner) (diagnostics.unwrapped ??= []).push(i)
+    const value = renumbered?.value ?? inner ?? c.value
     return { ...c, value, renumbered: renumbered?.from ?? null, problem: contractError(value, contract, validator) }
   })
   diagnostics.errors = judged.map((c) => c.problem)
@@ -259,7 +272,7 @@ export async function extractOutput (text, contract, { root, contracts = null, l
   // Nothing fits. Report the candidate that came closest: the last one, since
   // the required block is asked for at the end of the response.
   const last = judged[judged.length - 1]
-  const tolerated = contract === 'handoff' && lastRepairOf && judged.length === 1 ? toleratedHandoffPrompt(last.value, lastRepairOf, validator) : null
+  const tolerated = contract === 'handoff' && judged.length === 1 ? toleratedHandoffPrompt(last.value, earlierAttempts, validator) : null
   if (tolerated) return { valid: true, output: last.value, contract, classification: null, tolerated, diagnostics }
   return {
     valid: false,
@@ -279,6 +292,8 @@ export async function extractOutput (text, contract, { root, contracts = null, l
 export function describeContract (name, def) {
   if (!def) return `Contract \`${name}\`: definition unavailable.`
   const lines = [`Contract \`${name}\` — a JSON object with these fields:`]
+  if (name === 'authorArtifact') lines.push('Put the fields directly in the top-level object. Omit unused optional fields. Use only the fields listed here.')
+  if (name === 'handoff' && def.properties?.prompt?.maxLength) lines.push(`Aim for at most ${Math.floor(def.properties.prompt.maxLength * 0.8)} characters to leave room under the limit. Refer to the supplied criteria and findings by ID instead of copying their text.`)
   const required = new Set(def.required ?? [])
   for (const [field, spec] of Object.entries(def.properties ?? {})) {
     lines.push(`- ${field}${required.has(field) ? ' (required)' : ' (optional)'}: ${describeType(spec)}${described(spec, '')}`)

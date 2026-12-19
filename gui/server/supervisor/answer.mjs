@@ -22,7 +22,7 @@ export function answerPart (sup) {
    * exclusivity applies as for a start: one live run per issue, and none beside
    * a run this one cannot share the project with.
    */
-  async function answer ({ project, issueId, runId, text, actor, origin, pauseId, retryInput = false, refreshChecks = false, resume = false, recover = false, integrity = null, budgets = {}, continueRun = false, acceptCheck = null, acceptShortWallClock = false }) {
+  async function answer ({ project, issueId, runId, text, actor, origin, pauseId, retryInput = false, refreshChecks = false, resume = false, strategy = null, recover = false, integrity = null, budgets = {}, continueRun = false, acceptCheck = null, acceptShortWallClock = false }) {
     if (sup.shuttingDown) throw Object.assign(err(503, 'the server is shutting down'), { started: false, retryable: true })
     const k = sup.key(project, issueId)
     if (sup.starting.has(k) || sup.active.has(k)) throw err(409, 'a run is already active for this issue')
@@ -117,7 +117,7 @@ export function answerPart (sup) {
         }
       }
       const setup = resume && awaitsSetup(engine.run)
-      const decision = integrity ? { integrity: integrity.disposition } : recover ? { recovered: true } : resume ? await engine.resumeExecution({ budgets, unrecordedBarrier: await sup.unrecordedBarrier(path.dirname(issue.path)), actor, origin, acceptShortWallClock }) : acceptCheck ? await engine.acceptCheckResult({ ...acceptCheck, actor }) : continueRun ? await engine.continueRun({ text, actor, budgets, acceptShortWallClock }) : refreshChecks ? await engine.refreshClosureChecks(await projectInfrastructure(project, { root: sup.configRoot }).then((infra) => infra ? (isModulesTarget(engine.snapshot.checks?.target) ? modulesTarget(infra) : stagingTarget(infra)) : null)) : retryInput ? await engine.retryInputFailure() : await engine.answer({ text, actor, pauseId })
+      const decision = integrity ? { integrity: integrity.disposition } : recover ? { recovered: true } : resume ? await engine.resumeExecution({ budgets, strategy, unrecordedBarrier: await sup.unrecordedBarrier(path.dirname(issue.path)), actor, origin, acceptShortWallClock }) : acceptCheck ? await engine.acceptCheckResult({ ...acceptCheck, actor }) : continueRun ? await engine.continueRun({ text, actor, budgets, acceptShortWallClock }) : refreshChecks ? await engine.refreshClosureChecks(await projectInfrastructure(project, { root: sup.configRoot }).then((infra) => infra ? (isModulesTarget(engine.snapshot.checks?.target) ? modulesTarget(infra) : stagingTarget(infra)) : null)) : retryInput ? await engine.retryInputFailure() : await engine.answer({ text, actor, pauseId })
       // The continuation went on (the run reads live again): its re-taken locks no longer need the marker.
       endContinuation(engine.run)
       // Stopped before it had a workspace: the setup it never finished, from its

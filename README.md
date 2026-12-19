@@ -42,6 +42,10 @@ The screenshots come from an isolated demo instance (example projects, the test 
   Approvals, check results and closure all bind to that fingerprint, so any change to the bytes invalidates
   them. Checks rebuild the candidate from base plus patch in a fresh worktree, verify the fingerprint, and then
   run locally or on a configured staging container.
+- **Full verification.** Start a cycle from the dashboard or an issue. By default the panel reminds you
+  seven days after the start of the last completed cycle. To start cycles automatically after deliveries,
+  set `fullVerification.afterDeliveries` to a positive count in the
+  [host settings](docs/host-config.md). The default is now zero.
 - **Delivery.** An approved, checked revision is delivered by the engine: as a patch kept with the run
   (`worktree-diff`), applied uncommitted to the project's checkout once the destination is verified
   (`apply-to-source`, the default for the coding playbooks), or published as a commit for an operator-approved
@@ -53,7 +57,8 @@ The screenshots come from an isolated demo instance (example projects, the test 
 Details: [docs/execution-contract.md](docs/execution-contract.md) (the normative spec for runs, fingerprints,
 reviews, checks and closure), [gui/README.md](gui/README.md) (HTTP and socket API, storage, front end, tests),
 [harness/README.md](harness/README.md) (runtime adapters), [docs/project-infrastructure.md](docs/project-infrastructure.md)
-(staging and deployment containers), and [CLAUDE.md](CLAUDE.md) (a dense architectural map).
+(staging and deployment containers), and [docs/server-architecture.md](docs/server-architecture.md)
+(a guide to the server modules).
 
 ## Requirements
 

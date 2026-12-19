@@ -161,6 +161,15 @@ function instanceErrors (modules, all) {
   // names the cycle's instance, so none of them can act on the base instance or another run's.
   const suite = instance.fullSuite
   if (suite) {
+    if (suite.parallelSelftest && (!/^@boilerplate\/tooling\/stage-module-selftest\.sh \{\{instance\}\} [A-Za-z0-9._-]+ --all$/.test(suite.test.run) ||
+      !isSelftestReport(suite.test.report) || suite.browser?.report ||
+      [...(modules.finallyCommands ?? []), ...(suite.finallyCommands ?? [])].some(c => c.report))) {
+      errors.push('modules.instance.fullSuite.parallelSelftest requires stage-module-selftest.sh {{instance}} <starter> --all and a selftest report only on test')
+    }
+    if (suite.parallelBrowser && (!suite.browser || !isSelftestReport(suite.test.report) || suite.browser.report ||
+      [...(modules.finallyCommands ?? []), ...(suite.finallyCommands ?? [])].some(c => c.report))) {
+      errors.push('modules.instance.fullSuite.parallelBrowser requires a browser command and a selftest report directly on test, with no report on browser or collectors')
+    }
     const own = [...[['test', suite.test], ['browser', suite.browser]].filter(([, c]) => c).map(([slot, c]) => ({ slot, ...c })), ...(suite.finallyCommands ?? [])]
     for (const c of own) {
       const label = c.slot ? `modules.instance.fullSuite.${c.slot}` : `modules.instance.fullSuite.finallyCommands ${c.id}`

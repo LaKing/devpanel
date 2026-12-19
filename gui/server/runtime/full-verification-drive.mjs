@@ -92,6 +92,8 @@ async function adopt (previous, runDir) {
  * commands is the previous green drive's own and no selftest failure is new.
  */
 export function cycleGate (check, { failures = null, selftest = null } = {}) {
+  if (check?.partitionFailure) return 'unavailable'
+  if (check?.browserFailure) return check.result === 'failed' ? 'failed' : 'unavailable'
   const selftestBlocks = Boolean(selftest && BLOCKING.includes(selftest.verdict))
   if (check?.result === 'passed') return selftestBlocks ? 'failed' : 'passed'
   if (check?.result !== 'failed') return check?.result ?? 'not-run'
@@ -99,9 +101,9 @@ export function cycleGate (check, { failures = null, selftest = null } = {}) {
 }
 
 /** Drive the full tier on the run's snapshot and judge it against the previous green cycle. */
-export async function fullVerificationDrive ({ target, workspace, runDir, runId, project, stage, verificationDir, clock, signal = null, platform, onDriveWait = null, drive = runChecks, mode = 'release', resolved = null }) {
+export async function fullVerificationDrive ({ target, workspace, runDir, runId, project, stage, verificationDir, clock, signal = null, platform, onDriveWait = null, drive = runChecks, mode = 'release', resolved = null, onInstanceHeld = null }) {
   const check = await drive({ target, revision: null, base: true, dirName: DRIVE_DIR, baseCommit: workspace.baseCommit, workspacePath: workspace.path, gitDir: workspace.gitDir ?? null,
-    runDir, clock, signal, platform, runId, onDriveWait, ...(resolved ? { resolved } : {}) })
+    runDir, clock, signal, platform, runId, onDriveWait, onInstanceHeld, ...(resolved ? { resolved } : {}) })
   const previous = await previousGreen({ verificationDir, project, stage, exceptRunId: runId, mode })
   let base = null
   let baseline = null
@@ -175,6 +177,7 @@ export async function readReports ({ runDir, check, target }) {
  * `{ command, passed, exitCode, report }`, or null.
  */
 export async function suiteRanOf ({ runDir, check, target, suiteId }) {
+  if (check?.partitionFailure) return null
   const record = (check?.commands ?? []).find((c) => c.id === suiteId)
   if (!record || (check.skipped ?? []).some((s) => s.id === suiteId)) return null
   if (!record.passed && !exitedOnItsOwn(record)) return null

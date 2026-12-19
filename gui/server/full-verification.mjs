@@ -4,10 +4,12 @@
  *
  * A cycle starts only as a Full verification playbook run (full-verification-run.mjs): startCycle refuses
  * without the run it belongs to. The entrances that start that run are POST /api/verification/start (the
- * dashboard's button), the delivery check below once `fullVerification.afterDeliveries` deliveries happened on
- * one stage (verification-trigger.mjs; 0 turns it off, and the engine then never starts a cycle on its own),
- * the top-level supervisor's start_verification and an issue's start dialog. The host settings'
- * `fullVerification.at` starts nothing any more; its `timeZone` still dates the record. A cycle:
+ * dashboard's button), an issue's start dialog and, only where the host settings ask for it, the delivery check
+ * below once `fullVerification.afterDeliveries` deliveries happened on one stage (verification-trigger.mjs; default
+ * 0: the engine never starts a cycle on its own). The top-level supervisor starts none. Instead of a start,
+ * `fullVerification.remindAfterDays` after the last cycle the panel says that one is due (reminder.mjs, read by
+ * attention.mjs). The host settings' `fullVerification.at` starts nothing any more; its `timeZone` still dates the
+ * record. A cycle:
  *   1. decides its scope from one reading of the configuration (readCycleConfig, cycleScope:
  *      the projects with infrastructure.staging and their whole module pools; a listing or
  *      configuration it cannot read refuses the cycle, FULL_VERIFICATION_SCOPE_UNREADABLE,
@@ -93,6 +95,8 @@ import { cyclePart } from './full-verification/cycle.mjs'
 import { stagesPart } from './full-verification/stages.mjs'
 import { outcomePart } from './full-verification/outcome.mjs'
 import { resumePart } from './full-verification/resume.mjs'
+import { reminderPart } from './full-verification/reminder.mjs'
+export { scheduleStages } from './full-verification/schedule.mjs'
 export { HOUR } from './full-verification/constants.mjs'
 export { localDate, stageOf, cycleScope, readCycleConfig, scopeUnreadable, protectedHosts, derivedVerdict, driveIdOf } from './full-verification/scope.mjs'
 export { SHOWN_FAILURES, failingTestsOf, excerptOf, failureAttachments, redIssueReport } from './full-verification/report.mjs'
@@ -150,6 +154,8 @@ export function createFullVerification ({
   projectPathOf = (project) => resolveProjectPath(project),
   // The delivery trigger (verification-trigger.mjs): how many deliveries a stage takes, and a project's deliveries.
   afterDeliveries = () => hostSettings().verificationTrigger.afterDeliveries,
+  /** Days after the last cycle began when the panel says the next is due (reminder.mjs); 0: never. */
+  remindAfterDays = () => hostSettings().verificationTrigger.remindAfterDays,
   deliveriesOf = async (project) => projectDeliveries({ project, projectPath: await projectPathOf(project).catch(() => null), listIssues: (p, o) => issues.listIssues(p, o), listHomes: (p) => issues.listRunHomes?.(p) ?? [] }),
   deliveryPollMs = 15 * 60 * 1000,
   /** Told when a cycle ended (the top-level supervisor's verification-ended event); never throws into the cycle. */
@@ -201,7 +207,7 @@ export function createFullVerification ({
   // then each part's (installed before the return). A part reads all of it as `fv.name`.
   const fv = {
     supervisor, issues, clock, settings, configRoot, verificationDir, resolve, readRun, emit, runAction, versionOf, maxAttachmentBytes, pollMs,
-    log, provision, releaseWorkspace, drive, destroyInstances, coverageOf, projectPathOf, afterDeliveries, deliveriesOf, deliveryPollMs, onEnded,
+    log, provision, releaseWorkspace, drive, destroyInstances, coverageOf, projectPathOf, afterDeliveries, remindAfterDays, deliveriesOf, deliveryPollMs, onEnded,
     readMotion, motionWindowMs, recordSnapshot, compareSnapshots, headOf, compareCommit, resolveHost, snapshottedOf, maxWaitMs, graceMs, resumeMs,
     changesOf, changesMs
   }
@@ -232,14 +238,14 @@ export function createFullVerification ({
   fv.pinnedHosts = new Map()
 
   Object.assign(fv, { infrastructureOf, projectsConfig, cycleInputs, refusedAt, entranceRuns })
-  Object.assign(fv, controlPart(fv), recordPart(fv), triggerPart(fv), cyclePart(fv), stagesPart(fv), outcomePart(fv), resumePart(fv))
-  const { write, latestRecord, readSettings, deliveryCheck, armDeliveries, startCycle, announce, afterCommit, resumeFrozen } = fv
+  Object.assign(fv, controlPart(fv), recordPart(fv), triggerPart(fv), cyclePart(fv), stagesPart(fv), outcomePart(fv), resumePart(fv), reminderPart(fv))
+  const { write, latestRecord, readSettings, deliveryCheck, armDeliveries, startCycle, announce, afterCommit, resumeFrozen, reminder } = fv
 
   return {
     /** Arm the delivery trigger. `fullVerification.at` starts nothing any more: said once when it is set. */
     start () {
       fv.stopped = false
-      if (readSettings()?.at) log.warn?.('[devpanel] the host settings name fullVerification.at: a cycle no longer starts at a daily time; it starts after afterDeliveries deliveries, by hand or by the top-level supervisor')
+      if (readSettings()?.at) log.warn?.('[devpanel] the host settings name fullVerification.at: a cycle no longer starts at a daily time; a person starts it, and remindAfterDays says when the panel reminds them')
       armDeliveries()
     },
     stop () { fv.stopped = true; fv.cancelDeliveries?.(); fv.cancelDeliveries = null },
@@ -291,6 +297,8 @@ export function createFullVerification ({
     /** A run ended: it may have delivered, so count the stages' deliveries again (coalesced). */
     noteRunEnded: () => deliveryCheck(),
     deliveryCheck,
+    /** When the next cycle is due and whether it is now (reminder.mjs); null when nothing reminds. */
+    reminder,
     /**
      * A cycle the previous process left unfinished is marked interrupted; the runs it paused are
      * resumed, and what its instance drives left is destroyed and released (the sweep at the panel's
@@ -333,8 +341,10 @@ export function createFullVerification ({
     async latest () {
       const cycle = fv.running ? fv.current : await latestRecord({ strict: true })
       return {
-        // Deliveries per stage after which the engine starts a cycle itself; 0: never (people and the supervisor decide).
+        // Deliveries per stage after which the engine starts a cycle itself; 0: never (a person starts it).
         afterDeliveries: afterDeliveries(),
+        // Information beside the record: a reading that fails leaves the rest of the answer whole.
+        reminder: await reminder().catch((error) => { log.warn?.(`[devpanel] the full verification reminder could not be read: ${error.message}`); return null }),
         active: Boolean(fv.running),
         frozen: supervisor.frozen?.() ?? null,
         deliveries: fv.lastDeliveryCheck,

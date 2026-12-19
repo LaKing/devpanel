@@ -9,6 +9,7 @@ import { acquire, LockHeld } from './lock.mjs'
 import { runProcess } from './process.mjs'
 import { pinConnection, sshConnection, shellQuote } from './ssh.mjs'
 import { awaitCycle } from '../cycle-gates.mjs'
+import { releaseNotices } from './release-notices.mjs'
 
 /*
  * The stage instances this panel has on its staging hosts (docs/project-infrastructure.md
@@ -38,6 +39,7 @@ const POLL_MS = 1_000
 
 // name -> { lock, file, record, connection }: what this process holds.
 const held = new Map()
+const slotNotices = releaseNotices()
 // record file -> when a leftover that could not be removed is tried again.
 const retryAt = new Map()
 
@@ -51,6 +53,17 @@ export const instanceCap = (instance) => Math.max(1, Math.min(hostSettings().tes
 
 /** Whether this process holds that instance: the next drive loads into it instead of creating one. */
 export const holdsInstance = (name) => held.has(name)
+export const heldInstanceSlot = (name) => held.get(name)?.record.slot
+
+// Keep slot zero for this and any deferred stage. Count every lower slot
+// against the budget, even if a concurrent waiter has yet to write its file.
+// Higher slots may already be occupied by checks started before the freeze.
+function reservedForCycle (ticket, slot, recorded) {
+  if (!ticket?.parallelCycle) return false
+  if (slot === 0) return true
+  const limit = ticket.sharedSlotLimit
+  return limit != null && slot + recorded.filter(used => used > slot).length >= limit
+}
 
 async function take (dir, slot, runId, clock) {
   try {
@@ -152,6 +165,7 @@ export async function holdInstance ({ instance, host, kind, ssh = null, connecti
         }
         ticket = answer.ticket
       }
+      const version = slotNotices.version()
       const recorded = await slotsOf(dir)
       const records = new Map(await Promise.all(recorded.map(async (slot) => [slot, await readRecord(recordFile(dir, slot))])))
       // An earlier instance of this name goes first: nothing may be created while it stands.
@@ -175,7 +189,10 @@ export async function holdInstance ({ instance, host, kind, ssh = null, connecti
               continue
             }
           }
-          if (slot >= cap || blocked) { await lock.release(); continue }
+          // Slot zero stays available for this cycle's next stage, even when a
+          // contained run keeps its instance between checks until delivery.
+          const reserved = reservedForCycle(ticket ?? heldTicket, slot, recorded)
+          if (reserved || slot >= cap || blocked) { await lock.release(); continue }
           const record = { name: instance.name, root: instance.root, runId, runDir, kind, ssh, host, slot, destroy: { run: instance.destroy.run, ...(instance.destroy.timeoutSeconds ? { timeoutSeconds: instance.destroy.timeoutSeconds } : {}) }, heldAt: clock.iso() }
           await fs.writeFile(file, JSON.stringify(record, null, 2))
           held.set(instance.name, { lock, file, record, connection })
@@ -198,12 +215,10 @@ export async function holdInstance ({ instance, host, kind, ssh = null, connecti
       }
       ticket?.release()
       ticket = null
+      // A speculative second instance must never queue behind the suite's own slot.
+      if (instance.tryOnly && !blocked) throw Object.assign(new Error('no spare instance slot'), { code: 'INSTANCE_POOL_FULL' })
       await beginWait(blocked ? 'instance-leftover' : 'instances-full')
-      await new Promise((resolve, reject) => {
-        const onAbort = () => { clearTimeout(timer); reject(aborted()) }
-        const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, pollMs)
-        signal?.addEventListener('abort', onAbort, { once: true })
-      })
+      await slotNotices.wait([dir], version, pollMs, signal)
     }
   } catch (error) {
     ticket?.release()
@@ -233,16 +248,21 @@ export async function releaseInstance (name) {
   held.delete(name)
   await fs.rm(mine.file, { force: true })
   await mine.lock.release()
+  slotNotices.released(path.dirname(mine.file))
 }
 
 /** Destroy an instance this process holds, and give its slot back. Null when it holds none of that name. */
-export async function destroyInstance (name, { reason, clock = systemClock } = {}) {
+export async function destroyInstance (name, { reason, clock = systemClock, runId = null } = {}) {
   const mine = held.get(name)
   if (!mine) return null
+  if (runId != null && mine.record.runId !== runId) throw new Error('instance belongs to another run: ' + name)
   held.delete(name)
   try {
     return await clearSlot(mine.file, mine.record, { connection: mine.connection, reason, clock })
-  } finally { await mine.lock.release() }
+  } finally {
+    await mine.lock.release()
+    slotNotices.released(path.dirname(mine.file))
+  }
 }
 
 /** Every record under the slots root whose lock nobody live holds, removed; `runId` narrows it to one run. */

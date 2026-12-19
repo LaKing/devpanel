@@ -23,6 +23,6 @@
  */
 export { runChecks } from './checks/run-checks.mjs'
 export { withStageInstance, discardInstance } from './checks/stage-instance.mjs'
-export { resultLines } from './checks/commands.mjs'
+export { runOne, resultLines } from './checks/commands.mjs'
 export { parseRemoteListing } from './checks/ssh.mjs'
 export { compareCandidate, compareWithBaseline } from './checks/compare.mjs'

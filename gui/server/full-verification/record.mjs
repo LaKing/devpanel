@@ -191,10 +191,11 @@ export function recordPart (fv) {
    * interrupts the cycle. A throw or the bound records `changes.error`; a computation left behind cannot write the record.
    */
   async function recordChanges (record) {
+    const reading = new AbortController()
     let disarm = null
-    const timedOut = new Promise((resolve) => { disarm = fv.clock.after(fv.changesMs, () => resolve(TIMED_OUT)) })
+    const timedOut = new Promise((resolve) => { disarm = fv.clock.after(fv.changesMs, () => { resolve(TIMED_OUT); reading.abort() }) })
     try {
-      const compute = fv.changesOf ?? (async (r) => cycleChanges({ record: r, records: (await cycleRecords(fv.verificationDir)).filter((x) => x.id !== r.id), projectPathOf: fv.projectPathOf, listIssues: (p, o) => fv.issues.listIssues(p, o), listHomes: fv.issues.listRunHomes ? (p) => fv.issues.listRunHomes(p) : null, clock: fv.clock }))
+      const compute = fv.changesOf ?? (async (r) => cycleChanges({ record: r, records: (await cycleRecords(fv.verificationDir)).filter((x) => x.id !== r.id), projectPathOf: fv.projectPathOf, listIssues: (p, o) => fv.issues.listIssues(p, o), listHomes: fv.issues.listRunHomes ? (p) => fv.issues.listRunHomes(p) : null, clock: fv.clock, signal: reading.signal }))
       const result = await Promise.race([Promise.resolve().then(() => compute(record)), timedOut])
       record.changes = result === TIMED_OUT ? { error: `not computed within ${Math.round(fv.changesMs / 1000)} s; the cycle went on without it` } : result
     } catch (error) {

@@ -26,7 +26,7 @@ export default async (t) => {
   const setAutoResume = (value) => fs.writeFile(path.join(hostDir, 'settings.json'), JSON.stringify({ resumeAfterShutdown: value }))
   await setAutoResume(true)
   // A grace longer than a normal stop and shorter than the hung one below.
-  const stage = await startStage({ control: { delayMs: 0 }, env: { DEVPANEL_HOST_CONFIG_DIR: hostDir, DEVPANEL_SHUTDOWN_GRACE_MS: '1500' } })
+  const stage = await startStage({ control: { delayMs: 0 }, env: { DEVPANEL_HOST_CONFIG_DIR: hostDir, DEVPANEL_SHUTDOWN_GRACE_MS: '4000' } })
   const route = (issueId, runId = '') => `/api/projects/${stage.project}/issues/${issueId}/runs${runId ? `/${runId}` : ''}`
   const dir = (issueId, runId) => path.join(stage.issuesDir, stage.project, issueId, 'runs', runId)
   const record = async (issueId, runId) => JSON.parse(await fs.readFile(path.join(dir(issueId, runId), 'run.json'), 'utf8'))
@@ -135,11 +135,10 @@ export default async (t) => {
 
     t.section('less wall clock than a mean round: not started, no override, both numbers on record')
     {
-      const { issueId, runId } = await inFlight('Short')
-      await until(async () => (await record(issueId, runId)).steps.length > 0, 'a step to be recorded')
+      const { issueId, runId } = await inFlight('Short', { delayFor: { triage: 0 } })
+      await until(async () => (await record(issueId, runId)).steps.length > 0 && (await stage.run(issueId, runId)).active?.length, 'another turn to be running after the first step')
+      await stage.kill('SIGTERM')
       await stage.setControl({ delayMs: 0 })
-      await stage.restart({ signal: 'SIGTERM' })
-      await stage.kill()
       const stopped = await record(issueId, runId)
       // One completed round of an hour; thirty minutes allowed, and well under that used.
       const step = stopped.steps[0]
@@ -160,9 +159,8 @@ export default async (t) => {
     t.section('a limit already exhausted: not started, left stopped with the reason on record')
     {
       const { issueId, runId } = await inFlight('Exhausted')
+      await stage.kill('SIGTERM')
       await stage.setControl({ delayMs: 0 })
-      await stage.restart({ signal: 'SIGTERM' })
-      await stage.kill()
       const stopped = await record(issueId, runId)
       stopped.budgets.limits.maxTokens = 1
       stopped.budgets.used.tokens = 5

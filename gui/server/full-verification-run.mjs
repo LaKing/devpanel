@@ -20,10 +20,10 @@ export { cycleRunView } from './full-verification-run/view.mjs'
  * what each phase holds) on every write of the record (`verification:changed`).
  *
  * - Entrances: every cycle is this playbook's run. POST /api/verification/start (the dashboard's button), the delivery
- *   check at fullVerification.afterDeliveries and the top-level supervisor's start_verification call startEntrance(),
+ *   check where fullVerification.afterDeliveries is set call startEntrance(),
  *   which holds the run in the day's cycle home (issues.js ensureCycleHome) of the first project of the cycle's scope
  *   (else of the first project); an issue's start dialog starts it on that issue. The cycle's `trigger` names the
- *   entrance (hand, deliveries, supervisor; playbook for the start dialog).
+ *   entrance (hand, deliveries; playbook for the start dialog; older records may say supervisor).
  * - Start: supervisor.start reserves the run (one live run per issue, its run lock) and hands it to drive().
  *   Before the cycle freezes, drive() records the preview on the first phase: the change list read now (part 1's
  *   list, full-verification.mjs cycleChanges/changeList) and the live runs the freeze would pause.

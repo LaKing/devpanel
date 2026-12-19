@@ -360,7 +360,7 @@ let previousSupervisorState = null
 // What issues waited for between triage and coding (handoffs.mjs): the supervisor's readings, and starts people ask for.
 ctx.handoffs = createHandoffRecorder({ issuesDir: issues.ISSUES_DIR })
 ctx.codingPlaybook = async (id) => codingPlaybooks(await loadConfig({ root: process.env.DEVPANEL_CONFIG_ROOT ?? CONFIG_ROOT }).catch(() => null)).has(id)
-ctx.topSupervisor = await topSupervisorService({ issues, supervisor: ctx.supervisor, modelPerformance: ctx.modelPerformance, consult, verification: ctx.cycleRuns, handoffs: ctx.handoffs, codingPlaybook: ctx.codingPlaybook,
+ctx.topSupervisor = await topSupervisorService({ issues, supervisor: ctx.supervisor, modelPerformance: ctx.modelPerformance, consult, handoffs: ctx.handoffs, codingPlaybook: ctx.codingPlaybook,
   decisions: ({ spending }) => (ctx.wakeAdvisor = createAdvisor({ spending, availability: availabilityStore, loadProvider })),
   emit: (event) => {
     // A working call's streamed output: its own channel, so it does not make

@@ -101,6 +101,7 @@ export function runDelta (run, { from = null } = {}) {
     checks: run.checksVerdict ?? null,
     blockedReason: run.blockedReason ?? null,
     actions: run.actions ?? [],
+    ...(run.blockedReason === 'rounds-exhausted' && run.extensionDenied ? { extensionDenied: run.extensionDenied } : {}),
     ...(from && Object.keys(from).length ? { from } : {}),
     ...(pause ? { pause: { id: pause.id, question: clip(pause.question, 2000), options: pause.options ?? null, kind: pause.kind ?? null, ...(pause.request ? { request: pause.request } : {}),
       // What the consult panel said before anyone was asked, and its wording of the question for the operator.

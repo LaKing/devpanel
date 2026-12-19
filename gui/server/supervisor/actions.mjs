@@ -89,8 +89,8 @@ export function supportedActions (run, { active = false, refresh } = {}) {
 }
 
 function baseActions (run, { active = false, refresh } = {}) {
-  // An engine-program run (the full verification's) is stopped while live, and offers nothing once it ended.
-  if (run.engineProgram) return ['pending', 'preflighting', 'running'].includes(run.status) ? ['stop'] : []
+  // An engine-program run (the full verification's) is stopped while live; once it ended, only a new run may follow it.
+  if (run.engineProgram) return ['pending', 'preflighting', 'running'].includes(run.status) ? ['stop'] : LIVE_STATUSES.includes(run.status) ? [] : ['start-new']
   if (run.abandonment && run.status === 'cancelled') return ['start-new']
   // A restart, not a fault of the run: reconcile and continue, or give it up.
   if (!active && ownerLossRecoverable(run)) return ['recover', 'abandon']

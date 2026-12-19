@@ -28,7 +28,7 @@ export function runControlRoutes (ctx) {
   }))
 
   ctx.app.post('/api/projects/:project/issues/:id/runs', ctx.route(async (req, res) => {
-    const { playbook, configHash, runOptions = {}, pregate: pregateBody = null } = req.body ?? {}
+    const { playbook, configHash, configInputs, runOptions = {}, pregate: pregateBody = null } = req.body ?? {}
     if (!playbook) throw Object.assign(new Error('a playbook id is required'), { status: 400 })
     if (runOptions?.fullVerification !== undefined) throw Object.assign(new Error('runOptions.fullVerification is set by the full verification only'), { status: 400 })
 
@@ -43,6 +43,8 @@ export function runControlRoutes (ctx) {
       // Optional, and checked when given: it ties this start to the exact
       // configuration the operator was shown.
       expectConfigHash: configHash ?? null,
+      // The preview's own account of what that hash covers, so a refusal can name what changed.
+      expectConfigInputs: configInputs ?? null,
       runOptions,
       configRoot: process.env.DEVPANEL_CONFIG_ROOT,
       // The panel is the operator: this is the one place a pre-gate hold is overridden.
@@ -61,7 +63,7 @@ export function runControlRoutes (ctx) {
 
   ctx.app.post('/api/projects/:project/issues/:id/runs/:runId/resume', ctx.route(async (req, res) => {
     const { project, id: issueId, runId } = req.params
-    res.status(202).json(await ctx.supervisor.resume({ project, issueId, runId, budgets: req.body?.budgets ?? {}, actor: ctx.resumingActor(req), origin: 'panel', acceptShortWallClock: req.body?.acceptShortWallClock === true }))
+    res.status(202).json(await ctx.supervisor.resume({ project, issueId, runId, strategy: req.body?.strategy, budgets: req.body?.budgets ?? {}, actor: ctx.resumingActor(req), origin: 'panel', acceptShortWallClock: req.body?.acceptShortWallClock === true }))
   }))
 
   ctx.app.get('/api/projects/:project/issues/:id/runs/:runId/integrity', ctx.route(async (req, res) => {
@@ -196,7 +198,8 @@ export function runControlRoutes (ctx) {
       issueId: req.params.id,
       runId: req.params.runId,
       wait: req.body?.wait === true,
-      actor: req.actor ?? null
+      actor: ctx.resumingActor(req),
+      origin: 'panel'
     })
     res.json(result)
   }))

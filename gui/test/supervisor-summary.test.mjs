@@ -5,7 +5,7 @@ import path from 'node:path'
 import { startRun, releaseWorkspace } from '../server/runtime/launch.mjs'
 import { getRun } from '../server/runs-api.mjs'
 import { previewRun } from '../server/runtime/preview.mjs'
-import { remainingBudget, summariseIssue, summarisePreview, summariseRun, summariseStep } from '../server/supervisor-summary.mjs'
+import { runDelta, remainingBudget, summariseIssue, summarisePreview, summariseRun, summariseStep } from '../server/supervisor-summary.mjs'
 import { createTopSupervisor } from '../server/top-supervisor.mjs'
 import { engineFixture, scriptFor, cleanupFixtures } from './fakes/fixture.mjs'
 
@@ -19,6 +19,10 @@ const start = (f) => startRun({
 const wait = async (test) => { const end = Date.now() + 4000; while (!test()) { if (Date.now() > end) throw Error('Timed out'); await new Promise((r) => setTimeout(r, 10)) } }
 
 export default async function (t) {
+  const denial = { phase: 'implement-review', round: 2, best: 6, weights: [6, 10, 8], reopened: [] }
+  t.eq('the supervisor sees stalled review scores at the limit', runDelta({ blockedReason: 'rounds-exhausted', extensionDenied: denial }).extensionDenied, denial)
+  t.ok('a resumed run no longer warns of the old limit', !runDelta({ status: 'running', extensionDenied: denial }).extensionDenied)
+
   t.section('1. a completed run summarises to a fraction of its full view, with every step listed')
   {
     const f = await engineFixture({ script: scriptFor() })

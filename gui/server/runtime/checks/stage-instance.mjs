@@ -1,12 +1,13 @@
 // A drive on the run's own stage instance: create or reuse, the waits it excuses, the dependency sync revert,
 // and destroying an instance left in doubt.
 import { controlDir, discardInstanceCommand } from '../remote-check-process.mjs'
+import path from 'node:path'
 import crypto from 'node:crypto'
 import { pinConnection, sshConnection } from '../ssh.mjs'
 import { runProcess } from '../process.mjs'
 import { driveCommands, instanceTimings, instanceVerdict } from '../instance-drive.mjs'
 import { manifestsKey, syncOf } from '../dependency-sync.mjs'
-import { destroyInstance, holdInstance, holdsInstance, liveManifests, liveStageMark, markLive, releaseInstance } from '../stage-instances.mjs'
+import { instanceCap, destroyInstance, holdInstance, heldInstanceSlot, holdsInstance, liveManifests, liveStageMark, markLive, releaseInstance } from '../stage-instances.mjs'
 import { awaitCycle } from '../../cycle-gates.mjs'
 import { foreignEvents, holdsSync, revertOwnSync, stageEvents, stageMark } from '../sync-records.mjs'
 
@@ -25,9 +26,18 @@ import { foreignEvents, holdsSync, revertOwnSync, stageEvents, stageMark } from 
  * while another run synced or reverted the stage under it is `unavailable` and
  * environmental (`result.environmental`): the failure is the stage's, not the candidate's.
  */
-export async function withStageInstance ({ target, host, connection = null, result, runId, runDir, clock, signal, onWait, driveTiming, entries = [], gate = null, beforeCycleWait = null }, run) {
+export async function withStageInstance ({ target, host, connection = null, result, runId, runDir, clock, signal, onWait, driveTiming, entries = [], onInstanceHeld = null, onInstanceReady = null, gate = null, beforeCycleWait = null }, run) {
   const instance = target.stageInstance
   if (!instance) return run(target)
+  const sync = syncOf(instance, entries)
+  // Only a private modules drive with no stage-wide installation can overlap a cycle.
+  // Bind the admission and the command to the very same manifest selection.
+  if (gate && target.kind === 'ssh' && ['modules', 'targeted'].includes(target.tier) &&
+      !sync?.files.length && !holdsSync(instance.name) && !instance.name.startsWith('dp-fv-')) {
+    const original = gate
+    const identity = { name: instance.name, root: path.dirname(instance.root), cap: instanceCap(instance) }
+    gate = { ...original, tryDrive: host => original.tryDrive(host, { instance: { ...identity, slot: heldInstanceSlot(instance.name) } }) }
+  }
   const slotsDir = driveTiming.slotsDir ?? null
   // The full verification (cycle-gates.mjs). A drive on an instance it already holds is admitted once here; refused,
   // it removes the instance (confirmed) before it waits, and then starts again as a fresh drive, which holdInstance
@@ -62,6 +72,8 @@ export async function withStageInstance ({ target, host, connection = null, resu
   admitted ??= slot.ticket ?? null
   // The ticket is released however this drive ends, a failed replacement or journal reading included (instance-ticket-leak).
   try {
+  if (admitted?.parallelCycle) result.parallelCycle = admitted.parallelCycle
+  if (slot.fresh && onInstanceHeld) onInstanceHeld({ host, name: instance.name, root: path.dirname(instance.root), cap: slot.cap })
   // The drive's journal mark is taken before the instance's history is read, so the two readings overlap: an event
   // either reaches the replacement below or lies at or after the mark and so in `disturbedBy`, never neither.
   let mark = await stageMark(host, slotsDir)
@@ -83,7 +95,15 @@ export async function withStageInstance ({ target, host, connection = null, resu
   try {
     const foreignWait = { ...(driveTiming.foreignSyncWaitMs ? { timeoutMs: driveTiming.foreignSyncWaitMs } : {}), ...(driveTiming.pollMs ? { pollMs: driveTiming.pollMs } : {}) }
     const holder = { kind: target.kind, ssh: target.ssh ?? null, runId, runDir, dir: result.dir, slotsDir, foreignWait, stageMark: mark }
-    await run({ ...target, commands: driveCommands(target, slot.fresh), stageInstance: { ...instance, sync: syncOf(instance, entries), holder } })
+    // A cold builder can dominate startup. Only a fresh, successful create,
+    // start and readiness probe can release the other verification drives.
+    let notified = false
+    const afterStep = slot.fresh && onInstanceReady ? step => {
+      if (notified || step.id !== instance.ids.ready || !step.passed || instanceVerdict(target, true, result) !== 'live') return
+      notified = true
+      onInstanceReady({ host, name: instance.name, root: path.dirname(instance.root), cap: slot.cap })
+    } : null
+    await run({ ...target, commands: driveCommands(target, slot.fresh), stageInstance: { ...instance, sync, holder } }, afterStep)
   } finally {
     Object.assign(record, instanceTimings(target, slot.fresh, result))
     const disturbedBy = foreignEvents(await stageEvents(host, { from: mark, slotsDir }), instance.name)

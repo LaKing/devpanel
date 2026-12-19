@@ -119,6 +119,7 @@ phases:
       role: release-operator
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -134,6 +135,7 @@ phases:
       role: verifier-1
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -149,6 +151,7 @@ phases:
       role: verifier-2
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -164,6 +167,7 @@ phases:
       role: verifier-3
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -179,6 +183,7 @@ phases:
       role: verifier-4
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -215,6 +220,7 @@ phases:
       role: verifier-1
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -231,6 +237,7 @@ phases:
       role: verifier-2
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -247,6 +254,7 @@ phases:
       role: verifier-3
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project
@@ -263,6 +271,7 @@ phases:
       role: verifier-4
       prompt: investigate.md
       output: releaseAssessment
+      concurrent: true
       context:
         - issue
         - project

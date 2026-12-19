@@ -47,7 +47,7 @@ export function triggerPart (fv) {
     if (fv.deliveryCheckRunning) return fv.deliveryCheckRunning
     fv.deliveryCheckRunning = (async () => {
       const threshold = fv.afterDeliveries()
-      // 0: the engine never starts a cycle on its own; the timing is people's and the top-level supervisor's.
+      // 0 (the default): the engine never starts a cycle on its own; a person does, reminded by reminder.mjs.
       // A Full verification run being started or driven (still previewing, before its cycle runs) is waited for.
       if (!threshold || fv.running || fv.supervisor.frozen?.() || fv.entrance?.busy?.()) return fv.lastDeliveryCheck
       const counts = await deliveryCounts({ stages: await countableStages(), deliveriesOf: fv.deliveriesOf, records: await cycleRecords(fv.verificationDir), threshold })

@@ -9,7 +9,7 @@ export { isTerminal, alertPayload, itemLink, validKeys } from './notifier/basics
 /*
  * Operator alerts (docs/operator-alerts.md): a server-owned notifier that reads the Needs attention inbox's own
  * classification (attention.mjs attentionItems), and when an item newly starts waiting (an owner question, a
- * supervisor question, a run that newly needs recovery) sends one grouped Web Push alert to every opted-in device.
+ * supervisor question, a run that newly needs recovery, a full verification that fell due) sends one grouped Web Push alert to every opted-in device.
  *
  * Files under <issues>/.notifications/:
  *   subscriptions.json  devices, each with its operator; revocations and per-operator opt-outs

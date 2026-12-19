@@ -465,6 +465,19 @@ export default async function (t) {
       t.eq('an unknown argument: exit 1', await tool('--apply', '--everything'), 1)
       t.eq('nothing was retired', await refsNow(), before)
       t.eq('a well-formed listing exits 0', await tool('--project', P), 0)
+      const store = path.join(f.issuesDir, '.run-stores', P + '.git')
+      await exec('git', ['init', '-q', '--bare', store])
+      const list = await exec(process.execPath, ['tools/retire-refs.mjs', '--project', P], {
+        cwd: path.resolve(import.meta.dirname, '..'),
+        env: { ...process.env, DEVPANEL_ISSUES_DIR: f.issuesDir, DEVPANEL_PROJECTS_DIR: projectsDir }
+      })
+      const real = await fs.realpath(store)
+      t.ok('also lists an existing run store after opt-out', JSON.parse(list.stdout).repositories.some(r => r.repository === real))
+      await fs.rename(store, store + '.saved')
+      await fs.symlink(repository, store)
+      t.eq('an aliased run store aborts the listing', await tool('--project', P), 1)
+      await fs.unlink(store)
+      await fs.rename(store + '.saved', store)
       t.eq('and, read-only, removes nothing', await refsNow(), before)
     }
 

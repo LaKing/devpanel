@@ -8,6 +8,9 @@ import { acquire, LockHeld } from './lock.mjs'
 import { runProcess } from './process.mjs'
 import { pinConnection, resolvedHostname, sshConnection } from './ssh.mjs'
 import { awaitCycle } from '../cycle-gates.mjs'
+import { releaseNotices } from './release-notices.mjs'
+
+const slotNotices = releaseNotices()
 
 /*
  * The staging host's CPU and memory are the shared resource: each drive boots a
@@ -145,14 +148,19 @@ export async function holdDriveSlot ({ target, result, clock, runId = null, sign
     const handOver = async (locks) => {
       const held = ticket
       ticket = null
+      const release = async () => {
+        try {
+          for (const lock of [...locks].reverse()) await lock.release()
+          if (locks.length) slotNotices.released(dir)
+        } finally { held?.release() }
+      }
       try {
         await endWait()
       } catch (error) {
-        for (const l of locks) await l.release()
-        held?.release()
+        await release()
         throw error
       }
-      return { connection: pinned, host, release: async () => { try { for (const l of [...locks].reverse()) await l.release() } finally { held?.release() } } }
+      return { connection: pinned, host, release }
     }
     if (target?.stageInstance) {
       // A drive on its run's own stage instance loads nothing into the shared one and boots
@@ -184,6 +192,7 @@ export async function holdDriveSlot ({ target, result, clock, runId = null, sign
             }
             ticket = answer.ticket
           }
+          const version = slotNotices.version()
           admission ??= await take('exclusive.lock', EXCLUSIVE)
           if (admission) {
             const slots = []
@@ -197,7 +206,7 @@ export async function holdDriveSlot ({ target, result, clock, runId = null, sign
           }
           dropTicket()
           await beginWait(admission ? 'host-busy' : 'exclusive')
-          await pause(pollMs, signal)
+          await slotNotices.wait([dir], version, pollMs, signal)
         }
       } catch (error) {
         await admission?.release()
@@ -211,6 +220,7 @@ export async function holdDriveSlot ({ target, result, clock, runId = null, sign
       if (!(await admit(host))) continue
       // Admission: a slot is taken only while holding the admission lock, so once a
       // modules drive holds it no other drive is admitted; it is never held while waiting.
+      const version = slotNotices.version()
       const admission = await take('exclusive.lock', 'test-drive-admission')
       if (!admission) {
         // Queued behind the admission lock: its ticket goes back, so the next attempt asks the gate again and a freeze that
@@ -220,7 +230,7 @@ export async function holdDriveSlot ({ target, result, clock, runId = null, sign
         const holder = await fs.readFile(path.join(dir, 'exclusive.lock'), 'utf8').then((text) => JSON.parse(text).purpose, () => null)
         if (holder !== EXCLUSIVE) { await pause(ADMISSION_POLL_MS, signal); continue }
         await beginWait('exclusive')
-        await pause(pollMs, signal)
+        await slotNotices.wait([dir], version, pollMs, signal)
         continue
       }
       let lock = null
@@ -232,7 +242,7 @@ export async function holdDriveSlot ({ target, result, clock, runId = null, sign
       if (lock) return await handOver([lock])
       dropTicket()
       await beginWait('host-full')
-      await pause(pollMs, signal)
+      await slotNotices.wait([dir], version, pollMs, signal)
     }
   } catch (error) {
     dropTicket()

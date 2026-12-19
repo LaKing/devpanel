@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { TTL_SECONDS } from '../webpush.mjs'
 
-export const ALERT_KINDS = new Set(['question', 'recovery', 'supervisor-question'])
+export const ALERT_KINDS = new Set(['question', 'recovery', 'supervisor-question', 'verification-due'])
 
 export const FINAL = new Set(['accepted', 'gone', 'failed', 'unanswered', 'connect-error', 'skipped-revoked'])
 
@@ -29,11 +29,13 @@ export function alertPayload ({ alertId, createdAt, items }) {
   const questions = (kinds.question ?? 0) + (kinds['supervisor-question'] ?? 0)
   if (questions) parts.push(`${questions} question${questions === 1 ? '' : 's'}`)
   if (kinds.recovery) parts.push(`${kinds.recovery} run${kinds.recovery === 1 ? '' : 's'} to recover`)
+  if (kinds['verification-due']) parts.push('full verification due')
   return { v: 1, alertId, createdAt, title: 'devpanel needs attention', body: parts.join(', '), count: items.length, kinds, url: `/alerts/${alertId}`, tag: `devpanel-alert-${alertId}` }
 }
 
-/** Where an item's action is: the issue page at the exact run and waiting event, or the supervisor's question. */
+/** Where an item's action is: the issue page at the exact run and waiting event, the supervisor's question, or the Full verification page. */
 export function itemLink (item) {
+  if (item.kind === 'verification-due') return '/verification'
   if (item.kind === 'supervisor-question') return `/supervisor?question=${encodeURIComponent(item.questionId)}`
   const base = `/projects/${encodeURIComponent(item.project)}/${encodeURIComponent(item.issueId)}?run=${encodeURIComponent(item.runId)}`
   if (item.key.startsWith('pause:')) return `${base}&pause=${encodeURIComponent(item.key.split('/').at(-1))}`
@@ -80,7 +82,7 @@ export function validKeys (p256dh, auth) {
   try { const ecdh = crypto.createECDH('prime256v1'); ecdh.generateKeys(); ecdh.computeSecret(point); return true } catch { return false }
 }
 
-// Every project listed, every newer run record read, the supervisor answered (attention.mjs attentionItems).
-export const completeReading = (read) => !read.unreadProjects?.length && !read.unreadRuns?.length && read.questionsRead === true
+// Every project listed, every newer run record read, the supervisor answered, the cycle records read (attention.mjs attentionItems).
+export const completeReading = (read) => !read.unreadProjects?.length && !read.unreadRuns?.length && read.questionsRead === true && read.reminderRead !== false
 
 export const deviceOperator = (endpoint) => `device:${crypto.createHash('sha256').update(String(endpoint)).digest('hex').slice(0, 16)}`

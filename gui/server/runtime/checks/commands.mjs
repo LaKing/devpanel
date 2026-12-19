@@ -7,6 +7,8 @@ import path from 'node:path'
 import { runProcess } from '../process.mjs'
 import { exitedOnItsOwn } from '../modules-tier.mjs'
 import { instanceStep } from '../dependency-sync.mjs'
+import { CREATE_ID } from '../instance-drive.mjs'
+import { stageInputs } from '../instance-inputs.mjs'
 import { LOCAL_HOST } from '../stage-instances.mjs'
 import { fencePolicy } from '../confinement-policy.mjs'
 import { applyFence, PANEL_ROOT } from '../../../../harness/fence.mjs'
@@ -15,7 +17,7 @@ import { skipReason } from './run-checks.mjs'
 import { NL, sha256 } from './basics.mjs'
 import { runBusy } from './stage-instance.mjs'
 
-export async function runCommandSet ({ commands, result, signal, run }) {
+export async function runCommandSet ({ commands, result, signal, run, afterStep = null }) {
   let failed = false
   for (const command of commands ?? []) {
     if (signal?.aborted) break
@@ -27,6 +29,7 @@ export async function runCommandSet ({ commands, result, signal, run }) {
     }
     const record = await run(command)
     result.commands.push(record)
+    if (!failed && !signal?.aborted) afterStep?.(record)
     // A test of an instance that is up (`ownFailureContinues`, modules-tier.mjs) that exits non-zero
     // on its own answers for itself alone: the remaining tests still run, and judge() reads them all.
     // A timeout, a signal or ssh's own exit leaves the instance in doubt and stops the rest as ever.
@@ -95,7 +98,7 @@ async function localFence ({ target, cwd, signal, platform }) {
   return { level: 'local-refused', reason: fence.reason, wrap: null, refused: true }
 }
 
-export async function runCommandsLocally ({ target, cwd, dir, result, clock, signal, platform, runId = null, onDriveWait = null }) {
+export async function runCommandsLocally ({ target, cwd, dir, result, clock, signal, platform, runId = null, onDriveWait = null, afterStep = null }) {
   const { wrap, refused = false, ...confinement } = await localFence({ target, cwd, signal, platform })
   result.confinement = confinement
   if (refused) {
@@ -107,7 +110,7 @@ export async function runCommandsLocally ({ target, cwd, dir, result, clock, sig
   const env = { ...childEnvironment('none'), HOME: os.homedir(), ...(wrap ? { TMPDIR: '/tmp' } : {}), ...(runId ? { DEVPANEL_RUN_ID: runId } : {}) }
   const spawn = c => ({ ...(wrap ? wrap('/bin/sh', ['-c', c.run]) : { command: '/bin/sh', args: ['-c', c.run] }), env })
   try {
-    await runCommandSet({ commands: target.commands, result, signal, run: (command) => instanceStep(command, (c) => runBusy(c, () => runOne({ command: c, cwd, dir, clock, signal, spawn }), { clock, signal, onWait: onDriveWait, host: LOCAL_HOST, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host: LOCAL_HOST, signal }) })
+    await runCommandSet({ commands: target.commands, result, signal, afterStep, run: (command) => instanceStep(command, (c) => runBusy(c, () => runOne({ command: c, cwd, dir, clock, signal, spawn }), { clock, signal, onWait: onDriveWait, host: LOCAL_HOST, dir: result.dir }), { target, result, clock, onWait: onDriveWait, host: LOCAL_HOST, signal }) })
   } finally {
     for (const command of target.finallyCommands ?? []) result.commands.push(await runOne({ command, cwd, dir, clock, spawn }))
   }
@@ -151,6 +154,7 @@ export async function runOne ({ command, cwd, dir, clock, signal, spawn }) {
   const timeout = AbortSignal.timeout(timeoutMs)
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
   const record = { id: command.id, ...(command.kind ? { kind: command.kind } : {}), run: command.run, required: command.required !== false, ...(command.kind === 'candidate' && command.service === true && command.startedMarker ? { startedMarker: command.startedMarker } : {}), exitCode: null, signal: null, timedOut: false, durationMs: null, log: path.basename(log), passed: false }
+  record.startedAt = new Date(started).toISOString()
   // What the command prints, as it prints it: `<id>.live`, for a person watching a drive that takes twenty minutes
   // (the Full verification page tails it, verification-output.mjs). The log and the stdout file below, written when
   // the command has ended, stay the evidence; the live copy is best effort, appended in arrival order, and removed
@@ -181,6 +185,10 @@ export async function runOne ({ command, cwd, dir, clock, signal, spawn }) {
     // Bounded excerpts for reviewers (checkSummary passes them on): a command's
     // own digest leads its stdout; failures usually end its stderr. The whole
     // output stays in the log beside it.
+    if (command.id === CREATE_ID) {
+      const inputs = stageInputs(out.stdout)
+      if (inputs) record.stageInputs = inputs
+    }
     record.stdout = out.stdout.slice(0, 2000)
     await fs.writeFile(path.join(dir, `${command.id}.stdout`), out.stdout, 'utf8')
     record.stderr = out.stderr.slice(-1000)

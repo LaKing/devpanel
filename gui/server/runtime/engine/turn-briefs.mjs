@@ -21,6 +21,9 @@ export class EngineTurnBriefs {
   async appendCoordination (turn) {
     const { phase, step, round, role, coordinationOnly, readAccess, checksAccess, checksRoots, latestCheck, append } = turn
     const tooling = this.toolingPolicy(role, step)
+    const strategy = this.run.resumeHistory?.findLast(entry => entry.strategy?.phase === phase.id &&
+      entry.strategy.window === (this.run.windowResetAfter ?? -1) && entry.strategy.targetRound === round)?.strategy
+    if (strategy) append('resume-strategy', `Operator plan for this round. Keep the acceptance criteria in force and report the test result. ${JSON.stringify({ change: strategy.change, test: strategy.test })}`)
     if (this.snapshot.tactic) append('tactic', `Tactic: ${this.snapshot.tactic}. Phase: ${phase.id}. Step: ${step.id}. Seat: ${role}. Round: ${round + 1}.`)
     if (coordinationOnly) {
       append('coordination', readAccess ? TRIAGE_READ_INSTRUCTIONS : COORDINATOR_INSTRUCTIONS)

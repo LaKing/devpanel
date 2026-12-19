@@ -135,6 +135,10 @@ export function blocked (run, outputs, kept) {
           next: "Resume for one more round; its brief carries the drive's result. If the drive itself is at fault (staging, timeouts), fix that first." }
       }
       const denied = run.extensionDenied
+      if (denied?.weights) return { ...base,
+        headline: 'Stopped at the review limit without a new best result',
+        detail: `Review scores by round (lower is better, a failed check counts as one) — ${denied.weights.join(' → ')}. The last round did not improve on the previous best of ${denied.best}.${driveWords(run)}`,
+        next: 'Compare the remaining findings with the best round. Before resuming, identify a different approach and a test that would show progress.' }
       return { ...base, headline: "Stopped: the author and reviewers didn't agree in time",
         detail: `The review loop reached its round limit.${denied ? ` Round ${denied.round + 1} reopened ${denied.reopened.join(', ')}, which an earlier round had closed, so the loop was not converging and got no extra round.` : ''}${driveWords(run)}`,
         next: 'Resume for one more round, or start a new run with clearer guidance.' }

@@ -63,6 +63,24 @@ export default async (t) => {
     const fresh = await stage.createIssue('Started after the cycle')
     const after = await stage.request(route(fresh.id), { method: 'POST', body: JSON.stringify({ playbook: 'implementation' }) })
     t.eq('admission is open after the cycle', after.status, 201)
+
+    t.section('the start dialog on the cycle home: its preview opens, an edited configuration is refused by name, a fresh preview starts')
+    const home = hand.body.run.issueId
+    const previewHome = () => stage.request(`/api/playbooks/full-verification/preview?project=${stage.project}&issue=${home}`)
+    const startHome = ({ configHash, configInputs }) => stage.request(route(home), { method: 'POST', body: JSON.stringify({ playbook: 'full-verification', configHash, configInputs, runOptions: {} }) })
+    const listed = await until(async () => { const r = (await stage.request(route(home))).body[0]; return r?.status === 'completed' ? r : null }, 'the first run to read completed')
+    t.eq('its ended run offers a new one', listed.supportedActions, ['start-new'])
+    const stale = await previewHome()
+    t.eq('the preview of a cycle home opens and is startable', [stale.status, stale.body.configurationReady], [200, true], stale.body.error)
+    const projectFile = path.join(stage.configRoot, 'projects', `${stage.project}.yaml`)
+    await fs.mkdir(path.dirname(projectFile), { recursive: true })
+    await fs.writeFile(projectFile, `id: ${stage.project}\nworkspace:\n  base: working-tree\n`)
+    const refused = await startHome(stale.body)
+    t.eq('a configuration changed since is refused', refused.status, 409)
+    t.ok('and the person reads what changed', refused.body.error.includes(`project configuration ${stage.project}`), refused.body.error)
+    const again = await startHome((await previewHome()).body)
+    t.eq('a start from a fresh preview is accepted', [again.status, typeof again.body.runId], [201, 'string'], again.body.error)
+    await until(async () => (await stage.run(home, again.body.runId)).status === 'completed', 'the second cycle to end')
   } finally {
     await stage.stop()
   }

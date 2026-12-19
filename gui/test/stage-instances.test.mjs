@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { engineFixture, scriptFor } from './fakes/fixture.mjs'
@@ -141,6 +142,7 @@ export default async function (t) {
       const suite = (fullSuite, modules = named) => modulesErrors({ modules: { ...modules, instance: { ...instance, fullSuite } } })
       t.eq('a full suite naming the instance passes', suite({ test: { id: 'full-suite', run: 'suite-it {{instance}}' }, finallyCommands: [{ id: 'collect-log', run: 'cat {{instance}}/log' }] }), [])
       t.ok('a full suite command naming no instance is refused: it would run on a fixed instance', suite({ test: { id: 'full-suite', run: 'suite-it /opt/stage' } }).some((e) => e.includes('fullSuite.test.run must name the instance')))
+      t.ok('parallel browser needs a direct selftest report', suite({ parallelBrowser: true, test: { id: 'full-suite', run: 'suite-it {{instance}}' } }).some(e => e.includes('parallelBrowser')))
       t.ok('the whole suite takes no filter', suite({ test: { id: 'full-suite', run: 'suite-it {{instance}} {{filter}}' } }).some((e) => e.includes('whole suite')))
       t.ok('with a full suite, the tier\'s own collectors must name the instance too', suite({ test: { id: 'full-suite', run: 'suite-it {{instance}}' } }, target.modules).some((e) => e.includes('modules.finallyCommands collect')))
     }
@@ -154,6 +156,8 @@ export default async function (t) {
       t.eq('a project may lower it, never raise it', [instanceCap({ max: 2 }), instanceCap({ max: 9 })], [2, 4])
       const a = await holdInstance({ instance: make('cap-a', 1), host: 'h', kind: 'local', runId: 'run-a', slotsDir })
       t.eq('the first run gets a slot, fresh', [a.fresh, a.slot, a.cap], [true, 0, 1])
+      const unauthorized = await destroyInstance('cap-a', { reason: 'selftests-passed', runId: 'run-b' }).catch(error => error.message)
+      t.ok('early release cannot take an unrelated run\'s reservation', /another run/.test(unauthorized))
       t.eq('its next drive finds the instance held', (await holdInstance({ instance: make('cap-a', 1), host: 'h', kind: 'local', runId: 'run-a', slotsDir })).fresh, false)
       const waits = []
       const b = holdInstance({ instance: make('cap-b', 1), host: 'h', kind: 'local', runId: 'run-b', slotsDir, pollMs: 20, onWait: (w) => waits.push([w.phase, w.reason]) })
@@ -338,6 +342,7 @@ export default async function (t) {
       const f = await engineFixture()
       const dir = await temp('devpanel-instance-cycle-')
       const log = path.join(dir, 'log')
+      const ready = []
       const say = (word) => `echo ${word} {{instanceName}} >> '${log}'`
       const lines = async () => (await fs.readFile(log, 'utf8').catch(() => '')).split(NL).filter(Boolean).map((l) => l.split(' ')[0])
       const modules = {
@@ -358,15 +363,20 @@ export default async function (t) {
       await holdInstance({ instance: other, host: LOCAL_HOST, kind: 'local', runId: 'other-run' })
       const issuesDir = await temp('devpanel-instance-cycle-issues-')
       const verificationDir = path.join(issuesDir, '.verification')
+      const invitations = []
+      const gates = { allowInstances: (cycle, host, owner) => { invitations.push([host, owner.name, owner.sharedSlotLimit]); return true } }
       const fv = createFullVerification({ resolveHost: fakeResolve,
-        supervisor: { freeze: async () => [], thaw: () => true, frozen: () => null, busy: () => [], isActive: () => false, start: async () => { throw new Error('no release run') }, resume: async () => ({}) },
+        supervisor: { gates, freeze: async () => [], thaw: () => true, frozen: () => null, busy: () => [], isActive: () => false, start: async () => { throw new Error('no release run') }, resume: async () => ({}) },
         issues: { ISSUES_DIR: issuesDir, listProjects: async () => [{ id: P }], listIssues: async () => [], createIssue: async () => ({ id: 'red' }), addStepFile: async () => {} },
         clock: f.clock, settings: () => null, verificationDir, pollMs: 50, log: { warn () {} },
         infrastructureOf: async () => infra,
         resolve: async () => ({ ok: true, resolved: { workspace: { base: 'working-tree' }, fence: { selection: 0, repository: 0 }, liveExecution: { blockers: [] } } }),
         projectPathOf: async () => f.projectPath,
         // The stage host is this machine: the target's commands run locally, through the real check runner and instance slots.
-        drive: (args) => runChecks({ ...args, target: { ...args.target, kind: 'local' } }),
+        drive: (args) => runChecks({ ...args, target: { ...args.target, kind: 'local' }, onInstanceReady (owner) {
+          ready.push([owner.name, owner.host, owner.root, owner.cap, readFileSync(log, 'utf8').trim().split(NL).map(s => s.split(' ')[0])])
+          args.onInstanceReady?.(owner)
+        } }),
         coverageOf: async ({ candidates }) => ({ basis: 'cycle-snapshot', covered: (candidates ?? []).map((runId) => ({ runId })), indeterminate: [], notShipped: [] }),
         deliveriesOf: async () => [{ issueId: 'i', runId: 'delivered-1', at: '2026-01-01T00:00:00.000Z' }],
         projectsConfig: async () => new Map(), versionOf: async () => null, runAction: async () => ({ status: 'completed' })
@@ -381,6 +391,8 @@ export default async function (t) {
       const entry = await entryOf()
       // The cycle's own instance name (cycleInstanceName), not the drive id's; the drive id stays on the slot's owner.
       const name = cycleInstanceName(started.id, P)
+      t.eq('the fresh slot becomes ready once, after its probe and before the tests', ready,
+        [[name, LOCAL_HOST, modules.instance.root, 1, ['create', 'start', 'ready']]])
       t.eq('the instance is named for the cycle, apart from the drive id', [name.startsWith(`dp-fv-${started.date.replaceAll('-', '')}-`), name === instanceName(driveIdOf(started.id, P)), name.length - 3 <= 32], [true, false, true])
       t.eq('then it creates its own instance from the snapshot, runs the whole suite and the collectors, and destroys it', await lines(), ['create', 'start', 'ready', 'suite', 'collect', 'log', 'destroy'])
       t.eq('green, on that instance, the wait recorded', [entry.verdict, entry.instance.name, entry.waits?.[0]?.reason, entry.suiteRan?.command, entry.coverageEstablished], ['green', name, 'instances-full', 'full-suite', true])
@@ -388,6 +400,74 @@ export default async function (t) {
       t.eq('the test that cannot run on an instance is named as such', entry.check.notOnInstance.map((s) => [s.test, s.reason]), [['mail: provider', 'external']])
       t.eq('what the instance produced is kept under the cycle record', await fs.readFile(path.join(entry.evidence.dir, 'collect-log.stdout'), 'utf8').then((s) => s.trim()), 'READY')
       t.eq('and the delivered run it covered', entry.coverage.covered.map((c) => c.runId), ['delivered-1'])
+      t.section('independent browser and selftest drives on the same snapshot with real instance slots')
+      modules.instance.max = 2
+      const suite = modules.instance.fullSuite
+      suite.parallelBrowser = true
+      const reporter = modules.finallyCommands.pop()
+      // A rendezvous: neither command can pass unless the other starts before it finishes.
+      const meet = (a, b) => `touch ${dir}/${a} && i=0; while test "$i" -lt 100 && ! test -f ${dir}/${b}; do sleep .05; i=$((i+1)); done && test -f ${dir}/${b}`
+      suite.test = { ...reporter, id: 'full-suite', run: `${meet('self', 'web')} && ${reporter.run}` }
+      suite.browser = { id: 'full-browser', run: `${meet('web', 'self')} && echo {{instanceName}}` }
+      const again = async () => {
+        await startCycleByHand(fv, { by: 'tester' })
+        await fv.settle()
+        return entryOf()
+      }
+      const pair = await again()
+      t.eq('two private instances completed together', [pair.verdict, pair.browserDrive?.result, pair.browserDrive?.instance !== pair.instance.name], ['green', 'passed', true])
+      t.eq('both slots released', [holdsInstance(pair.instance.name), holdsInstance(pair.browserDrive.instance)], [false, false])
+      t.eq('the browser evidence is in the verification directory', (await fs.readFile(path.join(pair.evidence.dir, 'full-browser.stdout'), 'utf8')).trim(), pair.browserDrive.instance)
+      await holdInstance({ instance: other, host: LOCAL_HOST, kind: 'local', runId: 'other-run' })
+      try {
+        const serial = await again()
+        t.eq('no spare slot: browser ran on the suite instance', [serial.verdict, serial.browserDrive?.instance, serial.browserDrive?.result], ['green', serial.instance.name, 'passed'])
+      } finally { await destroyInstance(other.name, { reason: 'run-completed' }) }
+      modules.instance.start = { run: `case {{instanceName}} in *-${pair.browserDrive.instance.split('-').at(-1)}) exit 4 ;; esac; ${say('start')}`, busyExitCodes: [4] }
+      const remoteBusy = await again()
+      t.eq('remote capacity refusal before browser execution falls back after cleanup', [remoteBusy.verdict, remoteBusy.browserDrive?.fallback, remoteBusy.browserDrive?.mode], ['green', 'stage-full', 'serial'])
+      modules.instance.start = { run: say('start') }
+      suite.browser.run = 'echo {{instanceName}}; exit 1'
+      const failed = await again()
+      t.eq('a failed browser cannot be hidden by a passing suite or a previous green', [failed.verdict, failed.browserDrive?.result, failed.suiteRan?.passed], ['red', 'failed', true])
+
+      t.section('a two-slot verification runs the browser after the service selftests')
+      const tools = path.join(f.projectPath, '@boilerplate/tooling')
+      await fs.mkdir(tools, { recursive: true })
+      await fs.writeFile(path.join(tools, 'stage-selftest-partition.mjs'), '// version 1\n')
+      const script = [
+        '#!/bin/sh', 'set -eu', 'test "$2" = T && test "$3" = --all || exit 3',
+        'case "$4" in --partition=worker) thread=worker; part=worker ;; --partition=others) thread=admin; part=others ;; *) exit 2 ;; esac',
+        `if test "$part" = worker; then ${meet('worker-running', 'browser-running')}; fi`,
+        'touch "$1/$thread"', 'echo "== $1/runtime/selftest.partition"',
+        `echo '{"version":1,"part":"'$part'","plan":[{"thread":"worker","tests":["m/test"],"skipped":[]},{"thread":"admin","tests":["m/test"],"skipped":[]}]}'`,
+        `echo '[{"thread":"'$thread'","test":"m/test","ms":1}]'`, ''
+      ].join('\n')
+      await fs.writeFile(path.join(tools, 'stage-module-selftest.sh'), script, { mode: 0o755 })
+      suite.parallelSelftest = true
+      suite.parallelBrowser = false
+      suite.sharedSlotLimit = 2
+      infra.staging.ssh.hostRef = 'ssh-config:' + LOCAL_HOST
+      invitations.length = 0
+      modules.lint.run = 'lint-tool {{instance}} {{files}}'
+      modules.test = { ...modules.test, run: '@boilerplate/tooling/stage-module-selftest.sh {{instance}} T {{filter}}', report: 'selftest' }
+      suite.test = { ...reporter, id: 'full-suite', run: '@boilerplate/tooling/stage-module-selftest.sh {{instance}} T --all' }
+      // The service stays busy until a successful worker removal. This also
+      // proves the cycle retains that receipt when no slots remain at the end.
+      const destroy = modules.instance.destroy.run
+      modules.instance.destroy.run = `if test -f {{instance}}/worker; then ${destroy} && touch ${dir}/worker-removed; else ${destroy}; fi`
+      suite.browser.run = `${meet('browser-running', 'worker-removed')} && test -f {{instance}}/admin && echo {{instanceName}}`
+      t.eq('shared slot declaration is valid', modulesErrors({ modules }), [])
+      suite.browser.report = 'selftest'
+      t.ok('a second report is refused', modulesErrors({ modules }).some(e => e.includes('parallelSelftest')))
+      delete suite.browser.report
+      const shared = await again()
+      t.eq('only the cycle owner admits competing drives with the shared limit', invitations, [[LOCAL_HOST, shared.instance.name, 2]])
+      t.eq('the successful worker released its slot before the browser finished', [shared.instance.destroyed?.reason, shared.instance.destroyed?.passed], ['selftests-passed', true])
+      t.eq('complete partitions and browser drive', [shared.verdict, shared.selftestPartitions?.count, shared.browserDrive?.mode, shared.browserDrive?.result], ['green', 2, 'after-services', 'passed'])
+      t.eq('the browser kept the service slot', [shared.browserDrive?.instance, shared.selftestCleanup?.name, shared.coverageEstablished], [shared.selftestPartitions?.others, shared.selftestPartitions?.others, true])
+      t.eq('browser evidence survives both removals', [(await fs.readFile(path.join(shared.evidence.dir, 'full-browser.stdout'), 'utf8')).trim(),
+        holdsInstance(shared.instance.name), holdsInstance(shared.browserDrive.instance)], [shared.browserDrive.instance, false, false])
     }
   } finally {
     for (const dir of temps) await fs.rm(dir, { recursive: true, force: true }).catch(() => {})

@@ -10,7 +10,14 @@ export const name = 'operator instructions reach the next turn of every seat (co
 const A = 'Alpha: keep the public API unchanged.'
 const B = 'Bravo: log every retry.'
 const C = 'Charlie: no new dependencies.'
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Fail a missing launch/commit instead of parking a whole test worker.
+async function waitForReviewer (signal, event) {
+  let timeout
+  const missing = new Promise((resolve, reject) => {
+    timeout = setTimeout(() => reject(new Error('reviewer did not reach ' + event)), 15000)
+  })
+  try { await Promise.race([signal, missing]) } finally { clearTimeout(timeout) }
+}
 class Crash extends Error {}
 
 const base = (f) => ({ playbookId: f.playbookId, issue: { project: 'devpanel-project', id: f.issue.id }, issuePath: f.issuePath, projectPath: f.projectPath, stepStore: f.stepStore,
@@ -140,11 +147,19 @@ export default async function (t) {
     const f = await engineFixture({ playbook: 'implementation' })
     const options = { participants: { 'auditor-1': { model: 'gpt-6-astra' }, 'auditor-2': { model: 'gpt-6-astra' } } }
     const log = []
+    const both = Promise.withResolvers()
+    let order = 0
     let engine = null
     let id = null
     const invoke = async (a) => {
       if (a.meta.stepId === 'implement' && !id) id = (await instruct(f, engine, A)).id
-      if (a.meta.stepId.startsWith('audit-implement')) { const x = { role: a.meta.role, prompt: a.prompt, from: Date.now() }; log.push(x); await sleep(150); x.to = Date.now() }
+      if (a.meta.stepId.startsWith('audit-implement')) {
+        const x = { role: a.meta.role, prompt: a.prompt, from: ++order }
+        log.push(x)
+        if (log.length === 2) both.resolve()
+        await waitForReviewer(both.promise, 'both invocations')
+        x.to = ++order
+      }
       return f.fake.invoke(a)
     }
     engine = await start(f, invoke, { runOptions: options, expectConfigHash: (await resolvePlaybook(f.playbookId, { root: f.configRoot, runOptions: options, projectId: 'devpanel-project' })).resolved.configHash })
@@ -523,30 +538,35 @@ export default async function (t) {
     const options = { participants: { 'auditor-1': { model: 'gpt-6-astra' }, 'auditor-2': { model: 'gpt-6-astra' } } }
     let engine = null
     let b = null
-    let releaseSecond
-    const secondMayLaunch = new Promise((resolve) => { releaseSecond = resolve })
+    const secondMayLaunch = Promise.withResolvers()
+    const secondCommitted = Promise.withResolvers()
     const invoke = async (x) => {
       if (x.meta.role === 'auditor-1' && !b) {
         b = await instruct(f, engine, B)
-        releaseSecond()
+        secondMayLaunch.resolve()
         // Reviewer 2 launches, carries A and B, and its step is recorded while this one is still in flight.
-        while (!engine.run.steps.some((s) => s.role === 'auditor-2')) await sleep(20)
+        await waitForReviewer(secondCommitted.promise, 'auditor-2 commit')
       }
       return f.fake.invoke(x)
     }
     engine = await start(f, invoke, { runOptions: options, expectConfigHash: (await resolvePlaybook(f.playbookId, { root: f.configRoot, runOptions: options, projectId: 'devpanel-project' })).resolved.configHash })
     const a = await instruct(f, engine, A)
-    // The hook serves every turn: the one it is called for is the pending invocation it has not seen yet.
-    const prepared = new Set()
-    engine.hooks.beforeInvoke = async (e) => {
-      const [role] = Object.entries(e.run.participants).find(([, p]) => p.pendingInvocation && !prepared.has(p.pendingInvocation.invocationId)) ?? []
-      if (role) prepared.add(e.run.participants[role].pendingInvocation.invocationId)
-      if (role === 'auditor-2') await secondMayLaunch
+    // Both invocations can be pending before either write returns. Match the
+    // actual turn, even when reviewer 2 enters markInvoking first.
+    const mark = engine.markInvoking.bind(engine)
+    const finish = engine.finishTurn.bind(engine)
+    engine.markInvoking = async turn => {
+      await mark(turn)
+      if (turn.role === 'auditor-2') await waitForReviewer(secondMayLaunch.promise, 'instruction B')
+    }
+    engine.finishTurn = async (turn, result) => {
+      const outcome = await finish(turn, result)
+      if (turn.role === 'auditor-2' && outcome.created) secondCommitted.resolve()
+      return outcome
     }
     const crashed = await crashOn(engine, 'afterInvokeBeforePersist', (e) => e.run.steps.some((s) => s.role === 'auditor-2') && Boolean(e.run.participants['auditor-1']?.pendingInvocation))
     t.ok('reviewer 1 was cut short after reviewer 2 committed', crashed)
     t.eq('reviewer 2 carried A and B', stepsOf(engine.run, 'auditor-2', 'audit')[0]?.instructions, [a.id, b.id])
-    await sleep(100)
     const seen = []
     const resumed = await reopen(f, engine.runId, { ...uncertain, invoke: recorder(f, seen) })
     await resumed.recover({ retryUncertain: true })
