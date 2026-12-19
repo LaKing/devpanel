@@ -125,12 +125,15 @@ export default async function (t) {
     const engine = await start(f)
     await engine.drive()
     const calls = (await readRecord(f.record)).filter((c) => c.marker)
-    // Coordinator turns carry the engine's coordinator instructions; the
-    // playbook's role instructions are the auditor's.
-    const auditorCalls = calls.filter((c) => c.received.instructions && !c.received.toolFree)
-    t.ok('the auditor received its instructions', auditorCalls.length > 0, `${auditorCalls.length} of ${calls.length}`)
-    t.eq('verbatim', auditorCalls[0]?.received.instructions, 'You audit. You never edit.')
-    t.ok('and other roles did not', calls.some((c) => c.received.instructions === null))
+    // Identify the auditor independently of the prompt. Every worker also gets shell advice.
+    const auditorCalls = calls.filter(c => c.received.model === 'claude-haiku-4-5')
+    const others = calls.filter(c => c.received.model !== 'claude-haiku-4-5')
+    const advice = others.find(c => !c.received.toolFree)?.received.instructions
+    t.ok('the implementer has shell advice', advice?.includes('Run checks and cleanup separately'))
+    t.ok('the auditor ran', auditorCalls.length > 0, `${auditorCalls.length} of ${calls.length}`)
+    for (const c of auditorCalls) t.eq('role instructions verbatim before the shared advice', c.received.instructions, 'You audit. You never edit.\n\n' + advice)
+    t.ok('no other role got the auditor instructions', others.every(c => !c.received.instructions?.includes('You audit.')))
+    t.ok('tool-free coordinators do not receive shell advice', others.filter(c => c.received.toolFree).every(c => !c.received.instructions?.includes('simple Bash commands')))
     await releaseWorkspace(engine)
   }
 

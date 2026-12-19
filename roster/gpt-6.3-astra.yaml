@@ -1,0 +1,17 @@
+id: gpt-6.3-astra
+title: GPT-6.3 Astra
+harness: codex
+model: gpt-6.3-astra
+efforts: [ low, medium, high, xhigh, max ]
+defaultEffort: ~
+contextWindow: ~
+verification:
+  status: verified
+  verifiedAt: ~
+  method: >-
+    Fresh and resumed turns through the Codex adapter passed at each listed
+    effort. The CLI recorded the requested model and effort on both turns,
+    and each resumed session recalled the first turn.
+notes: >-
+  The roster schema excludes ultra and persistent. Neither was tested.
+  Context window and supervisor suitability remain unverified.

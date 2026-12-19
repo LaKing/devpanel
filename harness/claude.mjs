@@ -152,7 +152,11 @@ async function invokeOnce ({
   else args.push('--session-id', sessionId)
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)
-  if (instructions) args.push('--append-system-prompt', instructions)
+  const shellAdvice = workerHygiene && tooling
+    ? 'No interactive approvals are available. Use simple Bash commands with literal paths. Run checks and cleanup separately. Prefer Read for files. Check whether a scratch script expects a file or a directory. For the current directory use . instead of "$PWD". Reuse applicable checks. After a denial, check the permitted roots and simplify the command. Do not retry unchanged or bypass restrictions.'
+    : null
+  const systemPrompt = [instructions, shellAdvice].filter(Boolean).join('\n\n')
+  if (systemPrompt) args.push('--append-system-prompt', systemPrompt)
 
   const settled = await toolingSettings({ tooling, args, fenced, scratchDir, cwd, workerHygiene, readSeat, broker, supervisorOnly, invocationId })
   const { enforcement, flagSettings } = settled

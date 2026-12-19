@@ -158,6 +158,11 @@ export function turnUsage ({ payload, profile, cliVersion, session }) {
     Object.assign(costTotals, totals)
   }
   const usage = {
+    // Keep counts only. The CLI's raw denials contain command arguments and paths.
+    ...(Array.isArray(payload.permission_denials) ? {
+      permissionDenials: payload.permission_denials.length,
+      bashDenials: payload.permission_denials.filter((d) => d?.tool_name === 'Bash').length
+    } : {}),
     provider: profile === 'default' ? 'anthropic' : profile,
     inputTokens: u.input_tokens ?? null,
     outputTokens: u.output_tokens ?? null,

@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { turnUsage } from '../../harness/claude/turn.mjs'
 import * as claude from '../../harness/claude.mjs'
 import * as codex from '../../harness/codex.mjs'
 import { resolveConnection as geminiConnection } from '../../harness/gemini.mjs'
@@ -86,6 +87,8 @@ export default async function (t) {
     const argv = r?.argv ?? []
     t.eq('project settings only (CLAUDE.md still loads; the operator\'s user settings do not)', argAfter(argv, '--setting-sources'), 'project')
     t.ok('no connectors or project MCP servers', argv.includes('--strict-mcp-config') && argAfter(argv, '--mcp-config') === '{"mcpServers":{}}')
+    t.ok('the worker knows how to avoid compound Bash requests', argAfter(argv, '--append-system-prompt')?.includes('Run checks and cleanup separately'))
+    t.ok('the worker checks script inputs and uses a literal directory argument', argAfter(argv, '--append-system-prompt')?.includes('a file or a directory. For the current directory use .'))
     t.eq('the tool set is named', argAfter(argv, '--tools'), claude.WORKER_TOOLS.join(','))
     t.eq('the permission mode is stated, not inherited', argAfter(argv, '--permission-mode'), 'acceptEdits')
     const settings = JSON.parse(argAfter(argv, '--settings') ?? '{}')
@@ -95,6 +98,14 @@ export default async function (t) {
     for (const key of Object.keys(FOREIGN)) t.ok(`${key} does not reach the child`, !r.envKeys.includes(key))
     t.eq('the seat\'s own provider credential is the accepted exception', r.ANTHROPIC_API_KEY, 'own-provider-kept')
     t.ok('PATH and HOME are kept', r.envKeys.includes('PATH') && r.envKeys.includes('HOME'))
+  }
+
+  {
+    const usage = (payload) => turnUsage({ payload, profile: 'default' }).usage
+    const reported = usage({ permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'secret-command' } }, { tool_name: 'Edit' }] })
+    t.eq('permission denials separate Bash from all tools', [reported.bashDenials, reported.permissionDenials], [1, 2])
+    t.ok('usage omits command details', !JSON.stringify(reported).includes('secret-command'))
+    t.eq('missing data differs from zero', [usage({}).permissionDenials ?? null, usage({ permission_denials: [] }).permissionDenials], [null, 0])
   }
 
   t.section('3. a hygiene Claude reviewer keeps its read-only fence')
