@@ -8,6 +8,9 @@ export default async function (t) {
   console.log(`SANDBOX ${await sandbox()}`)
   t.ok('before the listen', true)
   const server = net.createServer()
-  await new Promise((resolve) => server.listen(process.env.DENIED_SOCKET, resolve))
+  const socket = process.env.DENIED_SOCKET
+  process.env.DENIED_SOCKET = 'leaked'
+  process.env.DEVPANEL_TEST_LEAK = 'leaked'
+  await new Promise((resolve) => server.listen(socket, resolve))
   t.ok('never reached', true)
 }

@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises'
+import { chmodSync, constants, copyFileSync, cpSync, mkdirSync, readdirSync } from 'node:fs'
+import { setImmediate as yieldTurn } from 'node:timers/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,6 +21,31 @@ const CONFIG_DIRS = ['roster', 'strategy-templates', 'playbooks', 'schemas', 'ha
 
 const sandboxes = []
 
+// These are small, local configuration trees. Copy the source anew for each
+// sandbox. A hard link would let one suite's mutations change another suite.
+// The checkout can be read-only inside a seat, so set modes on the copy.
+async function copyConfig (target) {
+  let slice = performance.now()
+  async function copy (source, dest) {
+    mkdirSync(dest)
+    chmodSync(dest, 0o755)
+    for (const entry of readdirSync(source, { withFileTypes: true })) {
+      if (performance.now() - slice >= 4) {
+        await yieldTurn()
+        slice = performance.now()
+      }
+      const from = path.join(source, entry.name)
+      const to = path.join(dest, entry.name)
+      if (entry.isDirectory()) await copy(from, to)
+      else if (entry.isFile()) {
+        copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+        chmodSync(to, 0o644)
+      } else cpSync(from, to)
+    }
+  }
+  for (const d of CONFIG_DIRS) await copy(path.join(CONFIG_ROOT, d), path.join(target, d))
+}
+
 /**
  * Copy the real configuration to a temp root and apply mutations there, so a
  * test can break a file without touching the project.
@@ -26,15 +53,7 @@ const sandboxes = []
 export async function sandbox (mutate) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-cfg-'))
   sandboxes.push(dir)
-  for (const d of CONFIG_DIRS) {
-    await fs.cp(path.join(CONFIG_ROOT, d), path.join(dir, d), { recursive: true })
-  }
-  // fs.cp keeps the source modes; a reviewer seat's export of the checkout is
-  // read-only (0444/0555), and the copy must still take a test's mutations.
-  for (const entry of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
-    const file = path.join(entry.parentPath ?? entry.path, entry.name)
-    await fs.chmod(file, entry.isDirectory() ? 0o755 : 0o644)
-  }
+  await copyConfig(dir)
   if (mutate) await mutate(dir)
   return dir
 }

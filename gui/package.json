@@ -15,6 +15,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "test": "node test/run.mjs",
+    "test:parallel": "node test/run.mjs --jobs=4",
     "config:check": "node server/config/check.mjs",
     "publish:check": "node ../tools/publish-check.mjs",
     "preview": "node server/runtime/preview-cli.mjs",

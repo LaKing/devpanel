@@ -512,6 +512,25 @@ matches. Nothing in it can reach a real runtime or spend money — the staged
 server's harness directory contains only a scripted fake, and the real adapters
 are absent from it rather than merely unused.
 
+The full `npm test` run selects up to six workers. It budgets two available
+processors and 2 GiB of available memory per worker, leaving 1 GiB for the
+shared build. Small hosts use a single process. Use `npm test -- --jobs=1`
+to select a single process on any host. Filtered runs keep one process by
+default so that a single suite still gives an independent timing profile.
+
+Run `npm run test:parallel -- full-verification` to distribute matching suites
+across four isolated Node processes. The pool starts with the largest files
+and each process takes another file as soon as it finishes. File size affects
+only the order. Worker processes restore their environment after each file.
+Browser suites share one client build per format per invocation. Chromium uses
+the current production build in a temporary directory, or the one supplied in
+`DEVPANEL_DIST_DIR`. jsdom uses the same sources in a classic script. The build
+processes exit before the tests use their files. Each worker uses its own
+servers and browser state. Omit the filter to cover all suites. Use
+`node test/run.mjs --jobs=2 <filter>` to choose between 1 and 16 processes.
+The parent aggregates failures and skips and fails on a worker crash.
+`--sequential` disables the pool and section overlap for timing comparisons.
+
 Three of the suites are end to end:
 
 - **`control.test.mjs`** drives the HTTP API of a real server running in its own

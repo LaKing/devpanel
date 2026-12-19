@@ -1,67 +1,64 @@
+import { fork } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const GUI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const shared = process.send && process.argv[2] === '--worker'
+const builds = new Map()
+const outputs = new Set()
 
-/*
- * Build the real client as a single classic script.
- *
- * The production build emits ES modules, which jsdom will not execute. An IIFE
- * bundle of the same sources runs in jsdom unchanged — the components, router,
- * stores and socket client under test are the ones that ship, not stand-ins.
- */
-
-let cached = null
-
-export async function buildApp () {
-  if (cached) return cached
-
-  const { build } = await import('vite')
-  const { default: vue } = await import('@vitejs/plugin-vue')
-  const { default: vuetify } = await import('vite-plugin-vuetify')
-
-  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-appbuild-'))
-
-  await build({
-    root: GUI,
-    configFile: false,
-    logLevel: 'error',
-    plugins: [vue(), vuetify({ autoImport: true })],
-    resolve: { alias: { '@': path.join(GUI, 'src') } },
-    // A library build does not substitute these the way an app build does, and
-    // the page has no `process` to fall back on. `process.env` -> {} is exactly
-    // what the shipping app build emits.
-    define: {
-      'process.env.NODE_ENV': JSON.stringify('production'),
-      'process.env': '{}',
-      __VUE_OPTIONS_API__: 'true',
-      __VUE_PROD_DEVTOOLS__: 'false',
-      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false'
-    },
-    build: {
-      outDir,
-      emptyOutDir: true,
-      minify: false,
-      cssCodeSplit: false,
-      // A library build so the output is one self-contained script with no
-      // module syntax and no separate chunks to load.
-      lib: {
-        entry: path.join(GUI, 'src', 'main.js'),
-        formats: ['iife'],
-        name: 'DevpanelApp',
-        fileName: () => 'app.js'
-      }
+// A worker can request both formats. Only its own reply ends a request.
+// File assignments are sent only between suites, after their work settles.
+function request (kind) {
+  return new Promise((resolve, reject) => {
+    function cleanup () {
+      process.off('message', receive)
+      process.off('disconnect', disconnect)
     }
+    function disconnect () {
+      cleanup()
+      reject(new Error('Lost the test runner while waiting for the client build'))
+    }
+    function receive (reply) {
+      if (reply?.clientBuild !== kind) return
+      cleanup()
+      if (reply.file) resolve({ file: reply.file, dir: path.dirname(reply.file) })
+      else reject(new Error(reply.error ?? 'No test client build'))
+    }
+    process.on('message', receive)
+    process.once('disconnect', disconnect)
+    process.send({ clientBuild: kind })
   })
+}
 
-  cached = { dir: outDir, file: path.join(outDir, 'app.js') }
-  return cached
+async function compile (kind) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-appbuild-'))
+  outputs.add(dir)
+  await new Promise((resolve, reject) => {
+    const child = fork(new URL('./compile.mjs', import.meta.url), [kind, dir], { execArgv: [] })
+    let built = false
+    child.on('message', message => { built = message?.built === kind })
+    child.once('error', reject)
+    child.once('close', (code, signal) => {
+      if (built && code === 0) resolve()
+      else reject(new Error(`The ${kind} test build failed (${signal ?? code})`))
+    })
+  })
+  const file = path.join(dir, kind === 'chromium' ? 'index.html' : 'app.js')
+  await fs.access(file)
+  return { dir, file }
+}
+
+// Keep one immutable bundle of each format until every worker has exited.
+export async function buildApp (kind = 'jsdom') {
+  if (!['jsdom', 'chromium'].includes(kind)) throw Error('Unknown test client format')
+  if (!builds.has(kind)) builds.set(kind, shared ? request(kind) : compile(kind))
+  return builds.get(kind)
 }
 
 export async function cleanupBuild () {
-  if (!cached) return
-  await fs.rm(cached.dir, { recursive: true, force: true }).catch(() => {})
-  cached = null
+  if (!shared) await Promise.allSettled(builds.values())
+  await Promise.all([...outputs].map(dir => fs.rm(dir, { recursive: true, force: true }).catch(() => {})))
+  outputs.clear()
+  builds.clear()
 }

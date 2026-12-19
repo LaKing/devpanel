@@ -5,13 +5,25 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { sandbox } from '../helpers.mjs'
+import { buildApp } from './build.mjs'
 
 const exec = promisify(execFile)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const GUI = path.resolve(HERE, '..', '..')
 const NL = String.fromCharCode(10)
+
+// Wait for the fake harness to enter the cancellable turn. A run can
+// already be marked running while no harness is listening for a stop.
+export async function waitForTurn (marker) {
+  const deadline = Date.now() + 25000
+  while (!await fs.access(marker).then(() => true, () => false)) {
+    if (Date.now() >= deadline) throw new Error('fake runtime did not reach the turn to stop')
+    await sleep(30)
+  }
+}
 
 /*
  * A real devpanel server, in its own process, on a throwaway port.
@@ -40,8 +52,14 @@ async function temp (prefix) {
 /**
  * @param control  initial fake-runtime control (see fakes/harness-module.mjs)
  * @param env      added to the server's environment
+ * @param chromium serve this run's production bundle to a real browser
  */
-export async function startStage ({ control = {}, project = 'devpanel-project', env: extraEnv = {} } = {}) {
+export async function startStage ({ control = {}, project = 'devpanel-project', env: extraEnv = {}, chromium = false } = {}) {
+  let dist = extraEnv.DEVPANEL_DIST_DIR ?? process.env.DEVPANEL_DIST_DIR
+  if (chromium) {
+    dist = dist ? path.resolve(GUI, dist) : (await buildApp('chromium')).dir
+    await fs.access(path.join(dist, 'index.html'))
+  }
   const projectsDir = await temp('devpanel-stage-srv-')
   const issuesDir = await temp('devpanel-stage-issues-')
   const stateDir = await temp('devpanel-stage-state-')
@@ -113,7 +131,8 @@ export async function startStage ({ control = {}, project = 'devpanel-project', 
     DEVPANEL_FAKE_CONTROL: controlFile,
     // Staleness is recomputed per request here, so a test does not wait out a cache.
     DEVPANEL_SOURCE_CACHE_MS: '0',
-    ...extraEnv
+    ...extraEnv,
+    ...(chromium ? { DEVPANEL_DIST_DIR: dist } : {})
   }
 
   const log = []
@@ -131,7 +150,7 @@ export async function startStage ({ control = {}, project = 'devpanel-project', 
   const waitForHealth = async ({ timeout = 15000 } = {}) => {
     const until = Date.now() + timeout
     for (;;) {
-      if (child.exitCode !== null) throw new Error(`server exited (${child.exitCode}): ${log.join('')}`)
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`server exited (${child.exitCode ?? child.signalCode}): ${log.join('')}`)
       try {
         const health = await fetch(`${origin}/api/health`)
         if (health.ok) return
@@ -162,9 +181,6 @@ export async function startStage ({ control = {}, project = 'devpanel-project', 
     const body = await response.json().catch(() => null)
     return { status: response.status, body }
   }
-
-  // Wait for it to answer, rather than guessing at a delay.
-  await waitForHealth()
 
   // eslint-disable-next-line prefer-const -- stop() refers to the object it lives on
   var stage = {
@@ -207,6 +223,8 @@ export async function startStage ({ control = {}, project = 'devpanel-project', 
   }
 
   stages.push(stage)
+  // Register before waiting so a failed boot cannot orphan a fixture.
+  try { await waitForHealth() } catch (error) { await stage.stop(); throw error }
   return stage
 }
 

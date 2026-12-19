@@ -2,7 +2,8 @@
 /*
  * Test runner. No dependency, no framework.
  *
- *   npm test                 run every suite
+ *   npm test                 run every suite with a bounded worker pool
+ *   npm test -- --jobs=1     run every suite in one process
  *   npm test -- regressions  run suites whose filename matches
  */
 import fs from 'node:fs/promises'
@@ -14,6 +15,33 @@ import { cleanupStages } from './browser/stage.mjs'
 import { cleanupBuild } from './browser/build.mjs'
 import { closeChromium } from './browser/chromium.mjs'
 import { installTimeReport } from './time-report.mjs'
+import { assignments, automaticJobs, parallelSuites } from './workers.mjs'
+
+const worker = process.argv[2] === '--worker' && Boolean(process.send)
+const jobsArg = process.argv.slice(2).find(a => a.startsWith('--jobs='))
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+// runner.test.mjs points this at its fixture suites.
+const SUITES = path.resolve(process.env.DEVPANEL_TEST_SUITES ?? HERE)
+// `--sequential`: a measuring run, every section its own figures (time-report.mjs).
+const sequential = process.argv.includes('--sequential')
+const filter = process.argv.slice(2).find((a) => a !== '--sequential' && a !== '--worker' && a !== jobsArg) ?? ''
+const full = !worker && !sequential && !filter && SUITES === HERE
+const jobs = jobsArg ? Number(jobsArg.slice(7)) : full ? automaticJobs() : 1
+if (!Number.isInteger(jobs) || jobs < 1 || jobs > 16) throw Error('--jobs must be an integer from 1 to 16')
+const files = (await fs.readdir(SUITES))
+  .filter((f) => f.endsWith('.test.mjs'))
+  .filter((f) => !filter || f.includes(filter))
+  .sort()
+
+if (!worker && !sequential && jobs > 1 && files.length > 1) {
+  console.log(`Running ${files.length} suites on ${Math.min(jobs, files.length)} workers`)
+  // Start the large end-to-end suites early. A late browser or reconcile
+  // suite can otherwise keep the entire pool waiting on one process.
+  const sizes = new Map(await Promise.all(files.map(async file =>
+    [file, (await fs.stat(path.join(SUITES, file)).catch(() => null))?.size ?? 0])))
+  process.exit(await parallelSuites(files.sort((a, b) => sizes.get(b) - sizes.get(a)), jobs, filter))
+}
+if (worker) process.once('disconnect', () => process.kill(process.pid, 'SIGTERM'))
 
 // The seat fence (fence.namespace: 1) mounts only a run's own paths; the
 // suite's fake CLIs live in gui/test/fakes and write to temp files it does not
@@ -44,20 +72,6 @@ process.env.DEVPANEL_DRIVE_SLOTS_DIR = await fs.mkdtemp(path.join(os.tmpdir(), '
 // Nor its module locks (runtime/module-locks.mjs), shared across projects like the slots.
 process.env.DEVPANEL_MODULE_LOCKS_DIR = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-module-locks-'))
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-// runner.test.mjs points this at its fixture suites.
-const SUITES = path.resolve(process.env.DEVPANEL_TEST_SUITES ?? HERE)
-// `--sequential`: a measuring run, every section its own figures (time-report.mjs).
-const sequential = process.argv.includes('--sequential')
-const filter = process.argv.slice(2).find((a) => a !== '--sequential') ?? ''
-const report = installTimeReport({ detail: Boolean(filter), sequential })
-const c = { dim: '\x1b[2m', red: '\x1b[31m', green: '\x1b[32m', yellow: '\x1b[33m', cyan: '\x1b[36m', off: '\x1b[0m' }
-
-const files = (await fs.readdir(SUITES))
-  .filter((f) => f.endsWith('.test.mjs'))
-  .filter((f) => !filter || f.includes(filter))
-  .sort()
-
 /*
  * Temp directories the suites create are removed at the end of a run — which a
  * killed, timed-out or interrupted run never reaches; thousands accumulated in
@@ -77,15 +91,19 @@ async function sweepStaleTemps () {
     await fs.rm(full, { recursive: true, force: true }).catch(() => {})
   }
 }
-await sweepStaleTemps()
+const temporaryRoots = [EMPTY_HOST_CONFIG, PROJECTS, process.env.DEVPANEL_DATA_ROOT,
+  process.env.DEVPANEL_DRIVE_SLOTS_DIR, process.env.DEVPANEL_MODULE_LOCKS_DIR]
+const report = installTimeReport({ detail: Boolean(filter), sequential })
+const c = { dim: '\x1b[2m', red: '\x1b[31m', green: '\x1b[32m', yellow: '\x1b[33m', cyan: '\x1b[36m', off: '\x1b[0m' }
+
+if (!worker || process.argv[4] === '--sweep') await sweepStaleTemps()
 const cleanupAll = async () => {
   await closeChromium().catch(() => {})
   await cleanupStages().catch(() => {})
   await cleanupBuild().catch(() => {})
   await cleanupSandboxes().catch(() => {})
   await cleanupFixtures().catch(() => {})
-  await fs.rm(EMPTY_HOST_CONFIG, { recursive: true, force: true }).catch(() => {})
-  await fs.rm(PROJECTS, { recursive: true, force: true }).catch(() => {})
+  await Promise.all(temporaryRoots.map(dir => fs.rm(dir, { recursive: true, force: true }).catch(() => {})))
   report.cleanup()
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { cleanupAll().finally(() => process.exit(130)) })
@@ -150,8 +168,9 @@ const uncaught = (error) => {
 process.on('uncaughtException', uncaught)
 process.on('unhandledRejection', uncaught)
 
-for (const file of files) {
+for await (const file of worker ? assignments() : files) {
   current = file
+  const env = { ...process.env }
   await report.startProfile().catch((error) => console.log(`    no profile: ${error.message}`))
   const t = context(file)
   try {
@@ -169,12 +188,23 @@ for (const file of files) {
     console.log(`    ${c.red}✗ suite threw${c.off} ${error.message}`)
   } finally {
     await t.finish()
+    // A real fixture server belongs to one suite. Drop its timers, sockets
+    // and Git checkout before the next assignment, even after a thrown test.
+    await cleanupStages()
+    // The next suite on this worker is deliberately unpredictable. A fake
+    // CLI, project root or control file may already have been deleted.
+    for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key]
+    Object.assign(process.env, env)
     current = abandon = null
   }
 }
 
 await cleanupAll()
 
+if (worker) {
+  await new Promise(resolve => process.send({ passed, failures, skipped }, resolve))
+  process.exit(failures.length ? 1 : 0)
+}
 const tally = [`${passed} passed`, `${failures.length} failed`]
 if (skipped.length) tally.push(`${skipped.length} skipped`)
 console.log(`\n${tally.join(', ')}`)
