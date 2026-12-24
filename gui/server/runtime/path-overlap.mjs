@@ -132,9 +132,13 @@ async function patchPaths (file, runId, gaps) {
   return [...new Set(splitPatch(await readRegularFile(file, 'utf8')).flatMap((s) => [s.path, s.from]).filter(Boolean))]
 }
 
-const readWorktree = async (workspace) => {
+const readWorktree = async (workspace, issuePath, runId) => {
   const { exclude, results } = candidateProjection(workspace)
-  const paths = await candidatePaths(workspace.path, { baseCommit: workspace.baseCommit ?? null, gitDir: workspace.gitDir ?? null, fenceStubs: workspace.fenceStubs })
+  // The project's generated files are left out as the run's fingerprints leave them out: with the run's baseline.
+  const generated = workspace.generatedFiles?.length ? workspace.generatedFiles : null
+  const baseline = generated ? await store.readBaseline(issuePath, runId) : null
+  if (generated && !baseline) throw new Error('its baseline could not be read')
+  const paths = await candidatePaths(workspace.path, { baseCommit: workspace.baseCommit ?? null, gitDir: workspace.gitDir ?? null, fenceStubs: workspace.fenceStubs, generated, baseline })
   return paths.filter((p) => !exclude?.(p) && !results?.(p))
 }
 
@@ -144,7 +148,7 @@ export async function revisionPaths (issuePath, run, gaps) {
   const ws = { ...run.workspace, resultCollections: resultCollectionsOf(run) }
   if (ws.isolation === 'in-place') return run.delivery?.changedPaths ?? []
   if (ws.path && ws.state !== 'removed' && await fs.stat(ws.path).catch(() => null)) {
-    const paths = await readWorktree(ws).catch((error) => { gaps.push(`the retained worktree of run ${run.runId} could not be read: ${error.message}`); return [] })
+    const paths = await readWorktree(ws, issuePath, run.runId).catch((error) => { gaps.push(`the retained worktree of run ${run.runId} could not be read: ${error.message}`); return [] })
     if (paths.length) return paths
   }
   const dir = store.runDir(issuePath, run.runId)
@@ -224,7 +228,7 @@ async function touchedBy (root, issuePath, run, roots) {
   else if (ws.state === 'removed') reason = 'its workspace was removed'
   else {
     try {
-      for (const rel of await readWorktree(ws)) await add(rel, 'worktree')
+      for (const rel of await readWorktree(ws, issuePath, run.runId)) await add(rel, 'worktree')
     } catch (error) { reason = `its worktree could not be read: ${error.message}` }
   }
   const gaps = []

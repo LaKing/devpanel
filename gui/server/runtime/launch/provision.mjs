@@ -11,6 +11,7 @@ import { promisify } from 'node:util'
 import { preflight } from '../../config/preflight.mjs'
 import { systemClock } from '../clock.mjs'
 import { baselineOf, workspaceProjection } from '../fingerprint.mjs'
+import { generatedRule } from '../generated-files.mjs'
 import { exportProject } from '../selection.mjs'
 import { resolveProjectPath } from '../../project-path.mjs'
 import { runGitStoreDir } from '../git-store.mjs'
@@ -101,7 +102,9 @@ export async function provisionRun (reservation, {
   // Stored selftest results never belong to a candidate (fingerprint.mjs candidateProjection).
   const collections = reservation.resolution.resolved.checks?.target?.modules?.collections
   const resultRule = collections ? { resultCollections: collections, ...(workspace.isolation === 'in-place' ? { liveResults: true } : {}) } : {}
-  run.workspace = { ...workspace, ...(reservation.resolution.resolved.workspace.retention ? {retention:reservation.resolution.resolved.workspace.retention} : {}), scratchPath, ...(related.length ? { related } : {}), ...resultRule, state: 'active' }
+  // The project's generated files (generated-files.mjs), frozen on the run: git-worktree runs only.
+  const generatedFiles = generatedRule(reservation.resolution.resolved.workspace, workspace)
+  run.workspace = { ...workspace, ...(reservation.resolution.resolved.workspace.retention ? {retention:reservation.resolution.resolved.workspace.retention} : {}), scratchPath, ...(related.length ? { related } : {}), ...resultRule, ...generatedFiles, state: 'active' }
   try {
     if (reservation.resolution.resolved.tactic) run.currentWindow = await captureWindow({ issuePath, runId, workspace, evidence: reservation.resolution.resolved.evidence, limits: reservation.resolution.resolved.windowLimits, accumulate: reservation.resolution.resolved.runOptions?.accumulate === true })
     // The installation's own notes, when the host settings give them to this project (host-guidance.mjs).

@@ -25,7 +25,7 @@ Never consulted: a `live-checkout` request (a work order, not a question), a clo
 (continue/stop), a proposed split (`too-large`), a release authorization (the server writes that question itself).
 
 A category listed in the panel's `alwaysHuman` (default `authorization`: spending, production, destroying data,
-publishing), and a supervisor question of kind `reserved`, is a person's whatever anyone thinks. The panel is asked
+publishing), and a supervisor question reserved by `production`, `irreversible` or `rules-or-limits`, is a person's whatever anyone thinks. The panel is asked
 in mode `brief` only: one seat reads and writes the question for the person, and nothing is decided.
 
 ## Configuration
@@ -212,8 +212,12 @@ among the runs of the last three days and finished from its records.
 returns its id; the result wakes the supervisor as a `consult-result` event with the outcome, the answer and
 conditions, each seat's position and the brief. `ask_operator` takes a `kind` when a panel is wired in:
 
-- `reserved`, with `reservedBy` (`production`, `irreversible`, `rules-or-limits`, `owner-question`,
-  `operator-capability`): recorded at once; a `brief`-mode consult attaches the plain wording when it arrives.
+- `reserved`, with `reservedBy` `production`, `irreversible` or `rules-or-limits`: recorded at once; a `brief`-mode
+  consult attaches the plain wording when it arrives.
+- `reserved` by `owner-question` or `operator-capability`: refused until the panel has voted on it. An owner's
+  question it resolved is settled and is not asked. An action only a person can take is asked with the `consultId`
+  of the consult that decided it, so the person is asked to act, not to decide. A session with no consult left, or a
+  question that names no project, is recorded at once.
 - `undecided`, with the `consultId` of a consult that ended `escalated` or `unavailable`: the question carries that
   consult's brief and positions. A consult that was resolved is refused here.
 

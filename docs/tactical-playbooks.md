@@ -190,8 +190,9 @@ in a few sentences.
 At confirmation, a criterion supported by the change and by the checks that can
 run here is met. Verification that needs a running application, browser, suite or
 deployment the run cannot reach is recorded once as a residual risk *pending live
-verification* (`accepted: false`): it does not block the run's closure and
-delivery, and it does keep `resolved` from being set until an operator has looked.
+verification* (`accepted: true`): it blocks neither the run's closure and delivery
+nor a `resolved` disposition. Work complete in code is done; a fault found in use is
+a new issue (execution-contract.md "Residual risk is recorded, not summarised away").
 Only contradicting evidence or missing work makes a criterion unmet.
 
 ## Source and evidence window

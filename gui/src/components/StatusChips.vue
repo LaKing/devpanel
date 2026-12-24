@@ -5,9 +5,10 @@ import { followPanel, panel } from '@/panel-status'
 import { formatDuration, formatHms, formatMTokens, formatStep } from '@/format'
 
 /*
- * Two chips in the app bar, readable at a glance and without words:
+ * Three chips in the app bar, readable at a glance and without words:
  *
  *   [supervisor ▶]        on (pulsing while it thinks), ■ stopped, ⚠ needs recovery
+ *   [person? 2]           decisions waiting for you: the supervisor's questions and the runs' own
  *   [robot ▶3 ⏸1 ■2]      agents working · waiting · stopped and needing a person
  *
  * On a phone the state icons fit where the labels and counts would not.
@@ -40,7 +41,8 @@ const running = computed(() => panel.runs.filter((r) => !ownerless(r) && r.agent
   startedAt: r.agents.map((a) => a.startedAt).filter(Boolean).sort()[0] ?? null,
   count: r.agents.length
 })))
-const WAITING = { question: 'waiting for your answer', paused: 'paused' }
+// A run that waits for an answer is a decision (below), not a waiting agent: each item is counted once.
+const WAITING = { paused: 'paused' }
 const waiting = computed(() => [
   ...panel.runs.filter((r) => !ownerless(r) && !r.agents?.length).map((r) => ({
     key: r.runId, to: runLink(r.project, r.issueId, r.runId),
@@ -70,6 +72,19 @@ const agentsLabel = computed(() => agentsError.value ? 'Agent status may be out 
   waiting.value.length && `${waiting.value.length} waiting`,
   stopped.value.length && `${stopped.value.length} stopped and needing a person`
 ].filter(Boolean).join(', ') || 'No agents running')
+
+// ------------------------------------------------------------- decisions
+const DECISIONS = ['supervisor-question', 'question']
+const decisions = computed(() => panel.attention.filter((a) => DECISIONS.includes(a.kind)).map((a) => ({
+  key: a.questionId ?? `${a.project}/${a.issueId}/${a.runId}`,
+  to: a.project && a.issueId ? runLink(a.project, a.issueId, a.runId) : { path: '/supervisor' },
+  // The consult panel's plain wording first; a run's own question is its detail.
+  title: a.brief?.question ?? (a.kind === 'question' ? a.detail : null) ?? a.headline ?? 'waiting for your answer',
+  sub: [a.project && shortProject(a.project), a.issueName].filter(Boolean).join(' · '),
+  startedAt: a.since
+})))
+const decisionsLabel = computed(() => panel.errors.attention ? 'Decisions may be out of date' : !panel.read.attention ? 'Loading decisions'
+  : decisions.value.length ? `${decisions.value.length} decision${decisions.value.length === 1 ? '' : 's'} waiting for you` : 'No decision is waiting for you')
 
 // -------------------------------------------------------------- supervisor
 const sup = computed(() => panel.supervisor)
@@ -115,6 +130,28 @@ const supState = computed(() => {
           </div>
         </template>
         <div class="drop__foot"><RouterLink to="/supervisor">Open supervisor</RouterLink></div>
+      </v-card>
+    </v-menu>
+
+    <!-- ------------------------------------------------------- decisions -->
+    <v-menu location="bottom" :close-on-content-click="true">
+      <template #activator="{ props: menu }">
+        <button v-bind="menu" type="button" class="chip" :class="decisions.length ? 'chip--ask' : 'chip--off'" data-test="decisions-chip" :aria-label="decisionsLabel" :title="decisionsLabel">
+          <v-icon icon="$decision" size="18" class="chip__who" />
+          <span class="chip__label">Decisions</span>
+          <b v-if="decisions.length" class="chip__number">{{ decisions.length }}</b>
+          <v-icon v-if="panel.errors.attention" icon="$alertCircle" size="16" color="warning" />
+        </button>
+      </template>
+      <v-card class="drop drop--wide" elevation="6" border>
+        <div class="drop__head"><strong>{{ decisionsLabel }}</strong></div>
+        <p v-if="panel.errors.attention" class="text-warning">Last read failed. {{ panel.errors.attention }}</p>
+        <RouterLink v-for="i in decisions" :key="i.key" :to="i.to" class="drop__item" :title="i.title">
+          <span class="drop__title drop__title--clamp">{{ i.title }}</span>
+          <span v-if="i.startedAt" class="drop__time">{{ since(i.startedAt) }}</span>
+          <span class="drop__sub">{{ i.sub }}</span>
+        </RouterLink>
+        <div class="drop__foot"><RouterLink to="/">Open dashboard</RouterLink></div>
       </v-card>
     </v-menu>
 
@@ -189,6 +226,9 @@ const supState = computed(() => {
 .chip--on .chip__state, .chip--busy .chip__state { color: rgb(var(--v-theme-success)); }
 .chip--warn { border-color: rgba(var(--v-theme-warning), 0.5); }
 .chip--warn .chip__state { color: rgb(var(--v-theme-warning)); }
+.chip--ask { border-color: rgba(var(--v-theme-primary), 0.6); background: rgba(var(--v-theme-primary), 0.1); }
+.chip--ask .chip__who, .chip__number { color: rgb(var(--v-theme-primary)); }
+.chip__number { font-size: 0.8125rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .chip__count { display: inline-flex; align-items: center; gap: 1px; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 .chip__count b { font-weight: 650; }
 .chip__count--busy { color: rgb(var(--v-theme-success)); }
@@ -219,6 +259,7 @@ const supState = computed(() => {
 }
 .drop__item:hover, .drop__item:focus-visible { background: rgba(var(--v-theme-on-surface), 0.06); }
 .drop__title { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.drop__title--clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .drop__model { font-weight: 400; opacity: 0.6; }
 .drop__time { opacity: 0.55; font-variant-numeric: tabular-nums; }
 .drop__sub { grid-column: 1 / -1; opacity: 0.6; font-size: 0.75rem; min-width: 0; overflow-wrap: anywhere; }

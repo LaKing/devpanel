@@ -104,9 +104,11 @@ async function worktreeDiffPatch ({ revision, fp, baseCommit, baseline, workspac
     try {
       await git(['read-tree', baseCommit])
       // Stage exactly the candidate. --force so a changed ignored file is not
-      // silently dropped from a patch whose fingerprint counted it.
-      if (changed.length) await git(['add', '--force', '--', ...changed])
-      if (deleted.length) await git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...deleted])
+      // silently dropped from a patch whose fingerprint counted it. Literal:
+      // these are file names, and a name like `[draft]` read as a glob would
+      // stage siblings the fingerprint left out.
+      if (changed.length) await git(['--literal-pathspecs', 'add', '--force', '--', ...changed])
+      if (deleted.length) await git(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...deleted])
       // --no-renames: a rename is recorded as a deletion and an addition, so the
       // patch names both paths and the touched-path check below can match them
       // against the fingerprint, which knows nothing of renames either.
@@ -150,10 +152,12 @@ async function commitDelivery (args) {
 }
 
 async function commitDeliveryHeld ({ revision, fingerprint: fp, baseCommit, baseline, workspacePath, runDir, clock, label, gitDir = null, workspace = null, cycleGate = null, repository, privateRepository }) {
-  const patchReceipt = await worktreeDiffDelivery.deliver({ action: 'worktree-diff', revision, fingerprint: fp, baseCommit, baseline, workspacePath, runDir, clock, gitDir })
+  // One projected reading for the patch and the commit, so both stage the same candidate.
+  fp ??= await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: candidateProjection(workspace) })
+  const patchReceipt = await worktreeDiffDelivery.deliver({ action: 'worktree-diff', revision, fingerprint: fp, baseCommit, baseline, workspacePath, workspace, runDir, clock, gitDir })
   if (patchReceipt.reconstruction?.verified !== true) return { ...patchReceipt, commit: null, branch: null, repository: null }
 
-  const entries = fp?.entries ?? (await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: candidateProjection(workspace) })).entries
+  const entries = fp.entries
   const changed = entries.filter((e) => e.status === 'added' || e.status === 'modified').map((e) => e.path)
   const deleted = entries.filter((e) => e.status === 'deleted').map((e) => e.path)
   const indexFile = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-commit-')), 'index')
@@ -170,8 +174,8 @@ async function commitDeliveryHeld ({ revision, fingerprint: fp, baseCommit, base
   let commit
   try {
     await git(['read-tree', baseCommit])
-    if (changed.length) await git(['add', '--force', '--', ...changed])
-    if (deleted.length) await git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...deleted])
+    if (changed.length) await git(['--literal-pathspecs', 'add', '--force', '--', ...changed])
+    if (deleted.length) await git(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...deleted])
     const tree = (await git(['write-tree'])).stdout.trim()
     const message = `${label ?? 'devpanel candidate'}${String.fromCharCode(10)}${String.fromCharCode(10)}Revision: ${revision}${String.fromCharCode(10)}Base: ${baseCommit}`
     commit = (await git(['commit-tree', tree, '-p', baseCommit, '-m', message])).stdout.trim()

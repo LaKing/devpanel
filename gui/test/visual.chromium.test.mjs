@@ -909,7 +909,7 @@ export default async function (t) {
       await check('new issue', '.v-card')
       await close('new issue', 'Close dialog')
 
-      for (const [i, what] of ['supervisor menu', 'agents menu'].entries()) {
+      for (const [i, what] of ['supervisor menu', 'decisions menu', 'agents menu'].entries()) {
         await pg.locator('.app-status .chip').nth(i).click()
         await pg.locator(`${overlay} .drop`).waitFor()
         await check(what, '.drop')

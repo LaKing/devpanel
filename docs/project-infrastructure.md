@@ -26,6 +26,7 @@ is an example. A project file declares infrastructure only: it does not authoriz
 | --- | --- |
 | `infrastructure.kind` | `boilerplate` |
 | `workspace.reconcile` | `{<path or glob>: append \| prepend \| {rule, inert}}`: how a delivery refused for drift merges onto the source. See "Reconcile policy: inert paths" below. |
+| `workspace.generatedFiles` | `[{under, marker, reason}]`: untracked, git-ignored, marked files a tool regenerates in the worktree, left out of revision, review patch and delivery. Git-worktree runs only. See "Generated files" below. |
 | `orientation` | Source ownership, application/framework composition, documentation entry points, access instructions and operating conventions. No credentials. |
 | `staging` | Environment used by automatic candidate checks. |
 | `deployments` | One or more environments available for inspection, never selected by the automatic test-drive runner. |
@@ -1295,6 +1296,41 @@ bytes and nothing will notice before delivery. Declare only files nothing execut
 or tests, such as a changelog, and never a broad glob: `'**'` would skip the drive
 for real code. A path is inert only when its own entry says `inert: true`, and the
 first entry naming a path decides both its rule and its inertness.
+
+## Generated files
+
+`workspace.generatedFiles` in `projects/<id>.yaml` (project-only) names files a
+tool regenerates in every run's worktree that are never the candidate's, such as
+the SKILL.md copies a tracked Claude Code `SessionStart` hook writes when a seat's
+session starts:
+
+```yaml
+workspace:
+  generatedFiles:
+    - under: [.agents/skills, .claude/skills]
+      marker: '@generated skill-linker'
+      reason: SKILL.md copies the tracked SessionStart hook writes in each Claude session
+```
+
+A file is left out when all of these hold: Git lists it as untracked and ignored
+(`git ls-files --others --ignored --exclude-standard`, the run's recorded Git
+directory and index), it lies under one of `under`, the run's baseline does not
+hold it, it is a regular file (not a symlink), and its bytes contain `marker`
+(any file size; the search is streamed). One predicate
+(`gui/server/runtime/generated-files.mjs`) decides for the revision fingerprint,
+the review patch (`revision.diff`), path overlap and delivery, which stages the
+fingerprint's entries, so the approved revision is the delivered one. The
+fingerprint lists what it left out (`generated`, not hashed). Every other file is
+handled as before: tracked files, files without the marker, files elsewhere and
+other ignored files a run changes are still part of the candidate and still shown
+as ignored in the review patch. An author's edit to such a marked copy is not
+delivered either.
+
+The rule applies to **git-worktree runs only**. It is frozen on the run at
+provisioning (`run.workspace.generatedFiles`), so editing the project file never
+changes a run in flight, and an in-place run records and shows such files as it
+always did, because its live baseline can already hold them. Changing the setting
+changes the project's configHash.
 
 ## Local checks: a project without staging
 

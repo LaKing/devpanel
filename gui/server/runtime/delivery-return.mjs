@@ -278,12 +278,12 @@ export function returnBrief (entry, { kind, resolved = false, diff = null } = {}
 }
 
 /** The author's reconciliation alone: the worktree against the engine's merge commit, read through a throwaway index of that commit. */
-export async function reconciliationDiff ({ workspace, mergeCommit, maxBytes = 64 * 1024 }) {
+export async function reconciliationDiff ({ workspace, mergeCommit, baseline = new Map(), maxBytes = 64 * 1024 }) {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-return-diff-'))
   try {
     const index = path.join(scratch, 'index')
     await must(git([...worktreeGitArgs(workspace.path, workspace.gitDir), 'read-tree', mergeCommit], { env: { GIT_INDEX_FILE: index } }))
-    return (await candidateDiff(workspace.path, { baseCommit: mergeCommit, gitDir: workspace.gitDir, fenceStubs: workspace.fenceStubs, resultCollections: workspace.resultCollections, index, maxBytes })).text
+    return (await candidateDiff(workspace.path, { baseCommit: mergeCommit, gitDir: workspace.gitDir, fenceStubs: workspace.fenceStubs, resultCollections: workspace.resultCollections, generated: workspace.generatedFiles ?? null, baseline, index, maxBytes })).text
   } catch (error) {
     return `(the reconciliation diff could not be computed: ${error.message})`
   } finally {

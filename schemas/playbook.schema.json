@@ -368,6 +368,26 @@
             ]
           }
         },
+        "generatedFiles": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "Project setting only (projects/<id>.yaml; refused in a playbook). Files a tool regenerates in a run's worktree that are never the candidate's, such as the SKILL.md copies a Claude session's SessionStart hook writes. A file is left out of the revision fingerprint, the review patch, path overlap and delivery when Git lists it as untracked and ignored (the run's recorded Git directory), it lies under one of `under`, the run's baseline does not hold it, it is a regular file and its bytes contain `marker` (any size). Everything else, ignored files included, is handled as before. Applies to git-worktree runs only: an in-place run records and shows such files as it always did. Frozen on the run at provisioning (docs/project-infrastructure.md \"Generated files\").",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["under", "marker", "reason"],
+            "properties": {
+              "under": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": { "type": "string", "pattern": "^(?!\\.{1,2}(/|$))[A-Za-z0-9_@.-]+(/(?!\\.{1,2}(/|$))[A-Za-z0-9_@.-]+)*$" }
+              },
+              "marker": { "type": "string", "minLength": 8, "maxLength": 200, "pattern": "^[^\\u0000-\\u001f]+$" },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "related": {
           "type": "array",
           "description": "Phase 2 of the seat-access fence: other projects a run's seats may read. Each is exported at run start as a read-only snapshot of what its repository carries (no history, no ignored files) and mounted read-only in the seat fence; it is never part of the candidate and is removed when the workspace is released.",

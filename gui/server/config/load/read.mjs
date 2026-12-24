@@ -16,7 +16,8 @@ function projectOnlyTooling (data, file, errors) {
   for (const key of found) err(errors, `workspace.tooling.${key} is a project setting (projects/<id>.yaml), not a strategy or playbook one`, file, `/workspace/tooling/${key}`)
   if (data.workspace?.reconcile !== undefined) err(errors, 'workspace.reconcile is a project setting (projects/<id>.yaml), not a strategy or playbook one', file, '/workspace/reconcile')
   if (data.workspace?.codingHeadTrees !== undefined) err(errors, 'workspace.codingHeadTrees is a project setting', file, '/workspace/codingHeadTrees')
-  return found.length > 0 || data.workspace?.reconcile !== undefined || data.workspace?.codingHeadTrees !== undefined
+  if (data.workspace?.generatedFiles !== undefined) err(errors, 'workspace.generatedFiles is a project setting (projects/<id>.yaml), not a strategy or playbook one', file, '/workspace/generatedFiles')
+  return found.length > 0 || ['reconcile', 'codingHeadTrees', 'generatedFiles'].some((key) => data.workspace?.[key] !== undefined)
 }
 
 // --- discovery -------------------------------------------------------------

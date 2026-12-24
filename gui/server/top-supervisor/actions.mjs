@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import { remainingBudget } from '../supervisor-summary.mjs'
 import { CONTEXT_BLOCKS } from '../supervisor-context.mjs'
 import { rememberStart } from '../ready-queue.mjs'
+import { CONSULT_FIRST } from '../supervisor-response.mjs'
 import { fail, MAX_CONTINUES, PRODUCTION_MODES, AUTHORIZATION_OPTIONS, releaseAuthorization, MAX_CONSULTS } from './basics.mjs'
 
 export function actionsPart (ts) {
@@ -279,11 +280,22 @@ export function actionsPart (ts) {
             if (c.result?.brief) q.brief = c.result.brief
           } else {
             if (!a.reservedBy) throw fail('kind reserved needs reservedBy: production, irreversible, rules-or-limits, owner-question or operator-capability')
+            // Decision: an owner's question and an action only a person can take are voted on first. Reserved at once they
+            // reached a person as five of five questions, though the seats could decide most of them; a seat that finds the
+            // decision a person's says so and is never outvoted. Without a consult left the question still gets through.
+            if (CONSULT_FIRST.includes(a.reservedBy) && a.project && ((ts.state.consults ?? []).length < MAX_CONSULTS || a.consultId)) {
+              const asked = (ts.state.consults ?? []).find((x) => x.id === a.consultId && x.mode === 'decide' && x.project === a.project && (x.issueId ?? null) === (a.issueId ?? null))
+              if (!asked) throw fail(`reservedBy ${a.reservedBy} goes to the consult panel first: consult on the same project and issue with your recommendation, then act on its answer`)
+              if (asked.status === 'running') throw fail('That consult is still running; its result arrives as a consult-result event')
+              if (asked.outcome !== 'resolved') throw fail('The consult panel did not settle that question: ask with kind undecided and this consultId')
+              if (a.reservedBy === 'owner-question') throw fail('The consult panel settled that question: act on its answer and record it with add_note')
+              q.consult = { id: asked.id, outcome: asked.outcome, question: asked.question, reason: asked.result?.answer ?? null, positions: asked.result?.positions ?? [] }
+            }
             q.kind = 'reserved'
             q.reservedBy = a.reservedBy
             // The question is open at once; the panel's plain wording is attached when it arrives.
             if (a.project && (ts.state.consults ?? []).length < MAX_CONSULTS) {
-              const c = { id: `sc-${crypto.randomUUID()}`, at: q.at, mode: 'brief', question: q.question, recommendation: null, reason: `Reserved to the operator: ${a.reservedBy}.`, project: a.project, issueId: a.issueId ?? null, runId: a.runId ?? null, status: 'running', outcome: null, questionId: q.id }
+              const c = { id: `sc-${crypto.randomUUID()}`, at: q.at, mode: 'brief', question: q.question, recommendation: null, reason: q.consult ? `The panel decided: ${q.consult.reason} Only the operator can carry it out: say what to do.` : `Reserved to the operator: ${a.reservedBy}.`, project: a.project, issueId: a.issueId ?? null, runId: a.runId ?? null, status: 'running', outcome: null, questionId: q.id }
               ts.state.consults ??= []
               ts.state.consults.push(c)
               ts.runConsult(c)

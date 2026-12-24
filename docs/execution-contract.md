@@ -114,7 +114,12 @@ explicitly** so removing a file changes the fingerprint. The base commit and the
 exclusion globs are recorded alongside, so a fingerprint computed over a different
 scope cannot be mistaken for the same candidate. The workspace projection leaves out
 tooling mount targets and the fence's own stubs (read-only empty files at the listed
-paths the base does not hold, [source-integrity.md](source-integrity.md)).
+paths the base does not hold, [source-integrity.md](source-integrity.md)). A
+candidate's fingerprints also leave out the project's generated files
+(`workspace.generatedFiles`, git-worktree runs: untracked, git-ignored, marked files
+under the named directories that the baseline does not hold), by the same predicate
+the review patch and path overlap use, so delivery stages exactly the approved
+revision (project-infrastructure.md "Generated files").
 
 Everything binds to it: an approval names the fingerprint it examined, a check
 result names the fingerprint it ran against, and closure names the fingerprint it
@@ -1060,6 +1065,12 @@ The coordinator's `closureConfirmation` carries `residualRisks`: every plan find
 deferred or partly addressed, every criterion met by a narrower reading than
 triage recorded, and anything from the original report the candidate leaves in
 place. They are copied onto the run's `closure` record and shown with it.
+
+Work that is complete in code is done. A verification the run cannot reach (a phone, a paid
+provider call, a store release, a live look, an operator measurement) is recorded with
+`accepted: true`: it stays readable on the closure and keeps no issue open. A fault found in
+use is a new issue, and its triage names the earlier one. `accepted: false` is for a known
+defect, missing work or evidence against a criterion.
 
 ## Verification
 

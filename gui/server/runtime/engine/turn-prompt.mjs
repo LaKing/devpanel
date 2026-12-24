@@ -82,7 +82,8 @@ export class EngineTurnPrompt {
     if ((step.context ?? []).includes('revision.diff') && this.run.workspace?.path) {
       const revision = this.run.revisions.at(-1)?.fingerprint
       const audit = !coordinationOnly && step.output === 'reviewResult' && /^sha256:[0-9a-f]{64}$/.test(revision ?? '')
-      let diff = await candidateDiff(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit ?? null, gitDir: this.run.workspace.gitDir ?? null, fenceStubs: this.run.workspace.fenceStubs, resultCollections: this.run.workspace.resultCollections, ...(audit ? { maxBytes: Infinity } : {}) })
+      let diff = await candidateDiff(this.run.workspace.path, { baseCommit: this.run.workspace.baseCommit ?? null, gitDir: this.run.workspace.gitDir ?? null, fenceStubs: this.run.workspace.fenceStubs, resultCollections: this.run.workspace.resultCollections,
+        generated: this.run.workspace.generatedFiles ?? null, baseline: this.baseline ?? new Map(), ...(audit ? { maxBytes: Infinity } : {}) })
       if (audit) {
         const prior = this.activeSteps().findLast((s) => s.role === role && s.phase === phase.id && s.stepId === step.id &&
           s.reviewSession && s.reviewSession === p.session?.id && this.outputs[s.number]?.valid && this.outputs[s.number]?.output?.artifactRevision)
@@ -152,7 +153,7 @@ export class EngineTurnPrompt {
       const kind = step.recordsRevision ? 'author' : step.output === 'reviewResult' ? 'review' : 'coordinator'
       const resolved = this.run.steps.some((s) => s.revision && Number(s.number) > Number(returned.step))
       append('delivery-return', returnBrief(returned, { kind, resolved,
-        diff: kind === 'review' && resolved ? await reconciliationDiff({ workspace: this.run.workspace, mergeCommit: returned.mergeCommit }) : null }))
+        diff: kind === 'review' && resolved ? await reconciliationDiff({ workspace: this.run.workspace, mergeCommit: returned.mergeCommit, baseline: this.baseline ?? new Map() }) : null }))
     }
 
     // The contract's definition, not merely its name. A coordinator-authored

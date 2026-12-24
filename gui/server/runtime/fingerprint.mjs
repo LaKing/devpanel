@@ -6,6 +6,7 @@ import { hashFiles } from './hash-files.mjs'
 import { orderedReads } from './ordered-reads.mjs'
 import { systemClock } from './clock.mjs'
 import { collectionMatcher } from './modules-tier.mjs'
+import { generatedFiles } from './generated-files.mjs'
 
 /*
  * Revision fingerprint: the identity of a candidate.
@@ -98,6 +99,7 @@ async function readDirectory (root, excludes, { prefix, out }, strict, projectio
     if (projection.exclude?.(rel)) continue
     if (!entry.isDirectory() && projection.results?.(rel)) continue
     if (entry.isFile() && projection.stubs?.has(rel)) continue
+    if (entry.isFile() && projection.generated?.has(rel)) continue
     // Delivery reads the same materialized source composition as the candidate.
     // This traversal is read-only; delivery routes changes to bound Git owners.
     if (entry.isSymbolicLink() && projection.materialize?.some(p => rel === p || rel.startsWith(p + '/'))) {
@@ -169,7 +171,9 @@ export async function fingerprint (dir, {
   const stubs = projection.stubs ? await fenceStubSet(dir, projection.stubs, baseline) : undefined
   // A result file the base tracks is the project's own source; any other is never the candidate's (candidateProjection).
   const results = projection.results ? (rel) => projection.results(rel) && !baseline.has(rel) : undefined
-  const present = await walk(dir, excludes, '', strict, { ...projection, stubs, results }, seenGit)
+  // The project's generated files (generated-files.mjs): one predicate with review, given this baseline.
+  const generated = projection.generated ? await generatedFiles(dir, projection.generated.rules, { gitDir: projection.generated.gitDir, baseline }) : undefined
+  const present = await walk(dir, excludes, '', strict, { ...projection, stubs, results, generated }, seenGit)
   const found = new Set(present.map((p) => p.rel))
   // Tracked paths under exclusions (a committed node_modules can be tens of
   // thousands): stat them in parallel, keep their order.
@@ -232,7 +236,9 @@ export async function fingerprint (dir, {
     computedAt: clock.iso(),
     // Not part of the fingerprint (a `.git` entry is never content); integrity
     // compares it against the provisioned tree.
-    nestedGit: seenGit.nestedGit.sort()
+    nestedGit: seenGit.nestedGit.sort(),
+    // Not part of the fingerprint either: what the project's generated-files rule left out.
+    ...(generated ? { generated: [...generated].sort() } : {})
   }
 }
 
@@ -257,7 +263,7 @@ export async function baselineOf (dir, { excludes = DEFAULT_EXCLUDES, projection
   const map = new Map()
   map.modes = new Map()
   // Nothing on disk before the first turn is a stub: it is what the turn received.
-  const files = await walk(dir, excludes, '', false, { ...projection, stubs: undefined })
+  const files = await walk(dir, excludes, '', false, { ...projection, stubs: undefined, generated: undefined })
   const hashes = await hashFiles(dir, files, { rule: FINGERPRINT_RULE, concurrency })
   for (const [i, { rel }] of files.entries()) {
     const { contentHash, mode } = hashes[i]
@@ -303,14 +309,17 @@ export function isResultPath (rel, collections) {
 }
 
 /**
- * What a CANDIDATE's fingerprints leave out: everything workspaceProjection does, and every stored selftest
- * result the base does not track. A seat can write one into the worktree, and its word must never reach what
+ * What a CANDIDATE's fingerprints leave out: everything workspaceProjection does, every stored selftest
+ * result the base does not track, and the project's generated files (generated-files.mjs). A seat can write one into the worktree, and its word must never reach what
  * runs, what is reported or what is delivered. Integrity captures keep workspaceProjection: they compare whole
  * trees across restarts, and a path left out later would read as a change.
  */
 export function candidateProjection (workspace) {
   const collections = workspace?.resultCollections
-  return { ...workspaceProjection(workspace), ...(collections?.length ? { results: (rel) => isResultPath(rel, collections) } : {}) }
+  const rules = workspace?.generatedFiles
+  return { ...workspaceProjection(workspace), ...(collections?.length ? { results: (rel) => isResultPath(rel, collections) } : {}),
+    // The project's generated files (`workspace.generatedFiles`, git-worktree runs): untracked, ignored, marked copies a tool regenerates.
+    ...(rules?.length ? { generated: { rules, gitDir: workspace.gitDir ?? null } } : {}) }
 }
 
 /** The stored results that lie in a tree without being tracked by its base: what candidateProjection leaves out there. */

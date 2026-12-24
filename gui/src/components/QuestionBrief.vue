@@ -34,10 +34,11 @@ const open = ref(false)
     <p v-if="brief.recommendation" class="brief__rec"><strong>Recommended:</strong> {{ brief.recommendation }}</p>
     <template v-if="brief.positions?.length || consult">
       <button type="button" class="brief__toggle" :aria-expanded="open" @click="open = !open">
-        {{ open ? 'Hide' : 'Show' }} what the two consulted models said
+        {{ open ? 'Hide' : 'Show' }} what the consulted models said
       </button>
       <div v-if="open" class="brief__positions">
-        <p v-if="brief.undecidedBecause || consult?.reason" class="muted">Not settled: {{ brief.undecidedBecause ?? consult.reason }}</p>
+        <p v-if="consult?.outcome === 'resolved'" class="muted">The panel decided: {{ consult.reason }}</p>
+        <p v-else-if="brief.undecidedBecause || consult?.reason" class="muted">Not settled: {{ brief.undecidedBecause ?? consult.reason }}</p>
         <p v-for="p in brief.positions ?? consult?.positions ?? []" :key="p.seat">
           <strong>{{ p.seat }}</strong>
           <span v-if="p.verdict === 'owner'"> left it to a person.</span>

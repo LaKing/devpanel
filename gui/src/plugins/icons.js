@@ -1,4 +1,5 @@
 import {
+  mdiAccountQuestionOutline,
   mdiAccountTieOutline,
   mdiAlert,
   mdiAlertCircle,
@@ -79,6 +80,7 @@ export const appIcons = {
   fullscreenExit: mdiFullscreenExit,
   projects: mdiFolderMultipleOutline,
   dashboard: mdiViewDashboardOutline,
+  decision: mdiAccountQuestionOutline,
   delete: mdiDeleteOutline,
   disk: mdiHarddisk,
   lan: mdiLanConnect,

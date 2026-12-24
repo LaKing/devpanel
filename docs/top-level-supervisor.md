@@ -171,8 +171,9 @@ the decision and its reason with `add_note` on the issue, and carries on; when t
 routes are both sound and cheap it takes both. A question stops every piece of work
 that depends on it until a person reads it, which can be hours, so only these are
 reserved to the operator: a production deployment, deleting data or anything else
-irreversible, changing the agreed rules or the supervisor's limits, and the owner's
-questions (a triage `ownerInput`, an `owner-gate` or `requirement-conflict` pause).
+irreversible, and changing the agreed rules or the supervisor's limits. An owner's
+question goes to the consult panel first; what it does not settle (a triage `ownerInput`,
+an `owner-gate` or `requirement-conflict` pause) is the operator's.
 While a reserved question is open, the supervisor keeps doing everything that does
 not depend on it: other issues, other projects, and the parts of the same work the
 answer cannot change.
@@ -262,6 +263,7 @@ answer on the issue page starts the next run itself.
 Two further actions: `set_disposition {project, issueId, value, evidence,
 runId?, related?, acceptRisks?}` records the issue's state with evidence
 (`resolved` is refused while the named run left residual risks unaccepted;
+work complete in code is `resolved` without a live trial, whose risk is accepted;
 `get_issue` lists them under `issue.unacceptedRisks` beforehand, and the
 supervisor either accepts each in the same call with `acceptRisks: [{id | text,
 reason}]`, recorded with `by: supervisor`, or records `partially-resolved` and
@@ -269,8 +271,8 @@ lists them in the evidence; it has no override); `finish {}` ends the
 activation gracefully. `create_followups` is refused to the supervisor: opening
 follow-ups on every closure grew issues faster than the work they tracked (51
 of 85 issues by 2026-10-24), so follow-up issues are the operator's, from the
-issue page. A residual risk that is a correctness or security defect goes to
-`ask_operator` with a recommendation. Archiving is refused until a
+issue page. A residual risk that is a correctness or security defect goes to the
+consult panel with a recommendation. Archiving is refused until a
 disposition exists.
 
 `mark_landed {project, issueId, runId, applied, handChanges, commit?, checkout?,
@@ -576,10 +578,11 @@ supervisor's to act on within its authority; it grants none.
 
 When a panel is wired in, `ask_operator` takes a `kind`:
 
-- `reserved` with `reservedBy` (`production`, `irreversible`, `rules-or-limits`,
-  `owner-question`, `operator-capability`): what the charter reserves to the
-  operator. The question is open at once, and a `brief`-mode consult attaches
-  the plain wording when it arrives.
+- `reserved` with `reservedBy` (`production`, `irreversible`, `rules-or-limits`):
+  what the charter reserves to the operator. The question is open at once, and a
+  `brief`-mode consult attaches the plain wording when it arrives.
+  `owner-question` and `operator-capability` are voted on first: docs/consult.md
+  "For the top-level supervisor".
 - `undecided` with a `consultId`: a question the panel did not settle
   (`escalated` or `unavailable`). It is recorded with that consult's brief and
   positions. A consult that resolved is refused: there is an answer.

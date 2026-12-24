@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { worktreeGitArgs, engineGitEnv } from './engine-git.mjs'
 import { fenceStubSet, isResultPath } from './fingerprint.mjs'
+import { generatedFiles } from './generated-files.mjs'
 import { splitPatch } from './patch-check.mjs'
 import { writeAtomic } from './persistence.mjs'
 
@@ -30,6 +31,13 @@ const withoutFenceStubs = async (dir, paths, stubs) => {
   return paths.filter((rel) => !fence.has(rel))
 }
 
+/** Untracked paths without the project's generated files: the same predicate, Git directory, index and baseline as the fingerprint's. */
+const withoutGenerated = async (dir, paths, generated, { gitDir, index, baseline }) => {
+  if (!generated?.length) return paths
+  const left = await generatedFiles(dir, generated, { gitDir, index, baseline })
+  return paths.filter((rel) => !left.has(rel))
+}
+
 const git = async (dir, args, { maxBuffer = 64 * 1024 * 1024, gitDir = null, timeout = 0, index = null } = {}) => {
   try {
     return (await exec('git', [...worktreeGitArgs(dir, gitDir), ...args], { env: engineGitEnv({ GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) }), maxBuffer, timeout })).stdout
@@ -43,11 +51,12 @@ const git = async (dir, args, { maxBuffer = 64 * 1024 * 1024, gitDir = null, tim
 /**
  * `index` names an index file to read instead of the worktree's own: "tracked"
  * is then what that index holds (the diff against a commit that is not the
- * worktree's base, delivery-return.mjs).
+ * worktree's base, delivery-return.mjs). `generated` is the run's
+ * `workspace.generatedFiles` and needs the run's `baseline` (generated-files.mjs).
  *
  * @returns {{ text: string, files: number, truncated: boolean, bytes: number }}
  */
-export async function candidateDiff (workspacePath, { baseCommit = null, maxBytes = DEFAULT_DIFF_LIMIT, gitDir = null, fenceStubs = [], resultCollections = null, index = null } = {}) {
+export async function candidateDiff (workspacePath, { baseCommit = null, maxBytes = DEFAULT_DIFF_LIMIT, gitDir = null, fenceStubs = [], resultCollections = null, index = null, generated = null, baseline = null } = {}) {
   if (!workspacePath) return { text: '', files: 0, truncated: false, bytes: 0 }
   const base = baseCommit ?? 'HEAD'
   const parts = []
@@ -58,8 +67,10 @@ export async function candidateDiff (workspacePath, { baseCommit = null, maxByte
   // Untracked files are part of the candidate too; render each as a new file.
   // The scope is the fingerprint's, not .gitignore's: a file the writer adds
   // AND ignores is still delivered, so the reviewer sees it, marked (audit I10).
+  // Only the project's generated files are left out, as the fingerprint leaves them out.
   const list = async (extra) => (await git(workspacePath, ['ls-files', '--others', '-z', ...extra], { gitDir, index })).split('\0').filter(Boolean)
-  const untracked = (await withoutFenceStubs(workspacePath, await list(FINGERPRINT_EXCLUDES.map((e) => `--exclude=${e}`)), fenceStubs)).filter((file) => !isResultPath(file, resultCollections)).sort()
+  const listed = await withoutFenceStubs(workspacePath, await list(FINGERPRINT_EXCLUDES.map((e) => `--exclude=${e}`)), fenceStubs)
+  const untracked = (await withoutGenerated(workspacePath, listed, generated, { gitDir, index, baseline })).filter((file) => !isResultPath(file, resultCollections)).sort()
   const notIgnored = new Set(await list(['--exclude-standard']))
   for (const file of untracked) {
     files += 1
@@ -121,9 +132,10 @@ export async function reviewDiff ({ diff, dir, revision, previous = null, maxByt
 }
 
 /** The paths candidateDiff would show, without their content: tracked changes and untracked files. */
-export async function candidatePaths (workspacePath, { baseCommit = null, gitDir = null, timeout = 30000, fenceStubs = [] } = {}) {
+export async function candidatePaths (workspacePath, { baseCommit = null, gitDir = null, timeout = 30000, fenceStubs = [], generated = null, baseline = null } = {}) {
   const names = async (args) => (await git(workspacePath, args, { gitDir, timeout })).split('\0').filter(Boolean)
   const tracked = await names(['diff', '--name-only', '-z', '--no-ext-diff', '--no-renames', baseCommit ?? 'HEAD', '--'])
   const untracked = await names(['ls-files', '--others', '-z', ...FINGERPRINT_EXCLUDES.map((e) => `--exclude=${e}`)])
-  return [...new Set([...tracked, ...await withoutFenceStubs(workspacePath, untracked, fenceStubs)])]
+  const listed = await withoutFenceStubs(workspacePath, untracked, fenceStubs)
+  return [...new Set([...tracked, ...await withoutGenerated(workspacePath, listed, generated, { gitDir, baseline })])]
 }

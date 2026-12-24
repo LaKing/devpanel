@@ -43,6 +43,8 @@ const fields = {
 }
 /** What makes a decision the operator's whatever the evidence says (ask_operator kind reserved). */
 export const RESERVED_BY=['production','irreversible','rules-or-limits','owner-question','operator-capability']
+/** Of these, the ones the consult panel votes on before a person is asked. */
+export const CONSULT_FIRST=['owner-question','operator-capability']
 function validate (value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       typeof value.message !== 'string' || !Object.hasOwn(value,'action') ||
