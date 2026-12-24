@@ -55,13 +55,15 @@ export default async function (t) {
     t.eq('no configuration errors', cfg.errors.length, 0, cfg.errors.map((e) => e.message).join('; '))
     t.ok('the plan-and-implement strategy has its refactoring overlay', cfg.strategies.get('plan-and-implement').intents.has('refactoring'),
       [...cfg.strategies.get('plan-and-implement').intents.keys()].join(','))
-    // The normal catalogue is these five; further offered playbooks (prompt,
-    // refactoring) may be added. Asserting properties rather than the exact
+    // The normal catalogue is these five; further offered playbooks (prompt)
+    // may be added. Asserting properties rather than the exact
     // list keeps a new playbook from breaking this test.
     const offered = [...cfg.playbooks.values()].filter(p=>!p.deprecated).map(p=>p.id)
     t.ok('the five normal playbooks are offered', ['analysis','deployment','implementation','plan-and-implement','triage'].every((id) => offered.includes(id)), offered.join(','))
     // Removed 2026-11-07 with no alias: staging releases are the deployment playbook's staging environment.
     t.eq('no Staging playbook or strategy is left in the catalogue', [cfg.playbooks.has('staging'), cfg.strategies.has('staging')], [false, false])
+    // Removed 2026-12-23: the work is plan-and-implement with its refactoring intent.
+    t.eq('no Refactoring playbook is left in the catalogue', cfg.playbooks.has('refactoring'), false)
     t.eq('one-off campaign playbooks are not offered', offered.filter((id) => /^migration-/.test(id)), [])
 
     const defaults = {}
@@ -70,12 +72,12 @@ export default async function (t) {
       t.ok(`${id} resolves`, r.ok, r.errors?.map((e) => e.message).join('; '))
       defaults[id] = r.resolved?.intent?.id ?? null
     }
-    const expected = { analysis: null, deployment: null, implementation: null, 'plan-and-implement': null, prompt: null, refactoring: 'refactoring', triage: null }
+    const expected = { analysis: null, deployment: null, implementation: null, 'plan-and-implement': null, prompt: null, triage: null }
     t.eq('each known playbook carries its default intent', JSON.stringify(Object.fromEntries(Object.keys(expected).map((id) => [id, defaults[id] ?? null]))), JSON.stringify(expected))
 
-    const refactoring = (await resolvePlaybook('refactoring', { root: CONFIG_ROOT, config: cfg })).resolved
+    const refactoring = (await resolvePlaybook('plan-and-implement', { root: CONFIG_ROOT, config: cfg, runOptions: { intent: 'refactoring' } })).resolved
     t.eq('the intent is snapshotted with its guidance', typeof refactoring.intent.guidance.triage, 'string')
-    t.eq('and its source', refactoring.intent.source, 'playbook')
+    t.eq('and its source', refactoring.intent.source, 'run')
     t.ok('and contributes to the config hash', /^sha256:/.test(refactoring.intent.hash))
     t.ok('the parameter definitions list every intent for the dialog', refactoring.parameterDefinitions.intents.some((i) => i.id === 'refactoring' && i.title))
   }

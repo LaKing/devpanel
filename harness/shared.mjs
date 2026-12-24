@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { classifyFailure, redactDiagnostic } from '../gui/server/runtime/failure.mjs'
 import { runProcess, ProcessError } from '../gui/server/runtime/process.mjs'
 
 /*
@@ -148,12 +149,14 @@ export async function probeModels (result, { invoke, models, profile = 'default'
           result.modelAccess[model] = { status: 'unknown', detail: 'probe cancelled or timed out' }
           break
         }
-        const detail = (error.stderr ?? error.message ?? '').toString().slice(0, 200)
-        const credentialish = /auth|credential|api key|unauthor|forbidden|401|403/i.test(detail)
+        const detail = providerDetail(error.providerDetail, error.stderr?.toString(), error.message, 'Model probe failed')
+        const failure = classifyFailure(error).class
+        const status = { quota: 'quota', 'rate-limit': 'rate-limit', transient: 'unavailable' }[failure]
+        const credentialish = failure === 'auth' || (!status && /\bauth\b|authentication|credential|api key|unauthor|forbidden|\b40[13]\b/i.test(detail))
         result.authentication = credentialish
           ? { status: 'invalid', detail }
           : { status: result.authentication.status === 'ok' ? 'ok' : 'unknown', detail }
-        result.modelAccess[model] = { status: credentialish ? 'unknown' : 'denied', detail }
+        result.modelAccess[model] = { status: credentialish ? 'unknown' : status ?? (/denied|access|not allowed|permission/i.test(detail) ? 'denied' : 'error'), detail }
       }
     }
   } finally {
@@ -349,4 +352,10 @@ export function cumulativeDelta (previous, reported) {
   const totals = {}
   for (const k of keys) totals[k] = reported[k]
   return { delta, totals, basis }
+}
+
+// Limit persistent diagnostics to one short provider message.
+export function providerDetail (...values) {
+  const text = values.find(v => typeof v === 'string' && v.trim()) ?? ''
+  return redactDiagnostic(text).replace(/\s+/g, ' ').trim().slice(0, 240)
 }

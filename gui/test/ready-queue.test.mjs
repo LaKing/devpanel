@@ -27,6 +27,24 @@ export default async function (t) {
     t.eq('a cycle does not hang or drop a row', cycle.rows.map((r) => r.id).sort(), ['a', 'b'])
   }
 
+  t.section('a slot plan respects prerequisites, remaining starts and module sharing between projects')
+  {
+    const sized = (id, m, more = {}) => issue(id, { sizing: { affectedModules: [m] }, ...more })
+    const members = { p: [sized('a', 'lib/a'), sized('b', 'lib/b'), issue('c', { dependsOn: on('a') })], other: [sized('d', 'lib/a'), sized('e', 'lib/e')] }
+    const plan = overrides => buildReadyQueue({ issuesByProject: members, modulePools: { p: 'pool', other: 'pool' }, state: state(overrides) })
+    t.eq('no overlap or blocked dependent', (await plan()).nextBatch.map(m => m.id).sort(), ['b', 'd', 'e'])
+    t.eq('limit session starts', (await plan({ starts: 9 })).nextBatch.length, 1)
+    t.eq('pending reservation consumes capacity', (await plan({ launches: [{ status: 'reserved' }] })).nextBatch.length, 2)
+    t.eq('a full panel offers none', (await plan({ starts: 10 })).nextBatch, [])
+    const now = Date.now()
+    const old = { status: 'blocked', runId: 'r2', endedAt: new Date(now - 1000).toISOString(), blockedReason: 'checks-repeated' }
+    const repeats = ['r1', 'r2'].map(runId => ({ runId, at: old.endedAt, blocking: [{ module: 'lib/a', test: 'a/save' }] }))
+    const q = await build([issue('a', { latestRun: old, priority: 'urgent', recentCheckBlocks: repeats }), issue('b')],
+      { now, refused: { 'p/a': new Date(now).toISOString() } })
+    t.eq('ready independent work ahead of a stalled retry', q.nextBatch.map(i => i.id), ['b', 'a'])
+    t.eq('recurrence on separate runs shown', [q.recurring?.[0]?.test, q.recurring?.[0]?.runs], ['a/save', 2])
+  }
+
   t.section('what is a member: open, undecided issues; never an inquiry')
   {
     const q = await build([issue('open'), issue('decided', { disposition: { value: 'resolved' } }), issue('inquiry', { kind: 'inquiry' }), issue('closed', { status: 'resolved' })])

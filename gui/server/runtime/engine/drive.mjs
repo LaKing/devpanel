@@ -146,6 +146,8 @@ export class EngineDrive {
 
   async finish (result) {
     // What the last ending said about the extra round; an earlier ending's goes with it.
+    if (result.repeated) this.run.repeatedChecks = result.repeated
+    else delete this.run.repeatedChecks
     if (result.extensionDenied) this.run.extensionDenied = result.extensionDenied
     else delete this.run.extensionDenied
     if (result.driveNotRun) this.run.driveNotRun = result.driveNotRun

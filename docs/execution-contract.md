@@ -42,7 +42,7 @@ Three things decide how a run behaves, and they are deliberately separate:
   to the config hash, so a preview and a start agree on it.
 
 The playbook catalogue (analysis, triage, implementation, plan-and-implement,
-refactoring, deployment, prompt) is described in `docs/tactical-playbooks.md`.
+deployment, prompt) is described in `docs/tactical-playbooks.md`.
 The pingpong playbooks (`standard-change`, `tight-change`, `careful-change`,
 `prototype`, `review`) were removed on 2026-09-25; the `author-auditor-pingpong`
 and `analysis` strategy templates remain for snapshotted runs.
@@ -343,9 +343,11 @@ why (`targetedDeclined`): a partial set would not prove the repair.
 The audit of that revision waits for the result, which it reads in `checks.latest`
 with `tier: targeted` and `targeted.tests`. A failure is the failed-check path, as a
 smoke's: another author round and no full drive for those bytes, except on the last
-allowed round (`checks.latest.failedTargeted` then keeps it in sight). A passing
+allowed round (`checks.latest.failedTargeted` then keeps it in sight) and for a
+tree-wide failure on the modules tier ("The modules tier"). A passing
 drive whose selftest reports do not show every named test as run is `unavailable`
-(`targeted.missing`): a filter matching nothing proves nothing. **A targeted result
+(`targeted.missing`): a filter matching nothing proves nothing. A test that ran and
+failed is a failure, not a missing test. **A targeted result
 never counts for closure**: every reader of the closure evidence takes the full tier
 only, so approval still drives the whole target, from scratch, since no smoke kept an
 instance (`continuation.reason: smoke-not-kept`). A targeted drive is a target of its
@@ -487,14 +489,17 @@ never held or cached) and reruns the candidate's checks; Continue gives the
 author a round anyway; Resume is not offered, as replay reaches the same stop.
 The check history marks such a check `inconclusive: true`.
 
-The modules tier has no base, and its like case is a drive whose every command
+The corresponding modules case is a drive whose every command
 passed and whose readable reports name no failed test, gated only because a
 selftest report could not be read or was never shown (`unreadableReportOnly`).
 It still blocks, since a pass nobody could examine proves no test, but it stops
 the same way and for the same reason: `checks-inconclusive`, no author round, the
 explanation naming the unreadable report and that no test is known to have
-failed. A drive with a named failed test, or a failed command, is an ordinary
-failed check.
+failed. Named failures normally go to the author. A module comparison that
+could not run is another reason to stop for fresh checks. Its original failure
+remains visible and blocks delivery. It consumes no author round and breaks
+the repeated-failure sequence. A separate failing subscriber or hook still
+needs attention.
 
 A drive that tested nothing is that case with its own name (`testedNothing`,
 baseline-failures.mjs): no module or core directory was affected, so the drive ran
@@ -561,16 +566,71 @@ or an instance of the run's own ("A stage instance per run" below).
   command failed in the run's previous modules drive come first
   (`checkHistory[].modules.failedFilters`; recorded on the check as
   `modules.failedFirst`), modules and core alike, the order otherwise unchanged.
-- **No base, every failure blocks.** The tier runs no base drive, reads no
-  baseline cache, makes no baseline comparison and records no selftest history,
-  because its instance is the shared stage loaded with this candidate and its
-  tests are only the affected modules'. `gatingResult` of a `tier: modules` record
-  is its result, except that a passing drive whose selftest report names a failed
-  test, or whose report cannot be read or was never shown (the declaration
-  must collect one), gates `failed`; there is no
-  baseline-known path. A failed drive returns the author through the ordinary
-  failed-check path above.
-- **A failed test is not driven twice.** A second drive costs the staging host
+- **Inherited module failures.** A main drive with a named test selector can
+  recheck its failed tests on the candidate and then on the saved base. The
+  candidate, its rerun and the base must agree on every test name, module and
+  thread and diagnostic digest. When a name occurs more than once, every
+  observation needs a distinct thread. Each drive must report exactly the
+  same threads and outcomes, including passes. Scheduling order can vary.
+  Proof version 2 includes the indented
+  diagnostic lines under the runner's FAIL heading. A summary with the same
+  count and a different list of failing files cannot qualify. The test
+  command must produce its own report. The reconstructed base must agree
+  with the launch snapshot in every file, including executable modes.
+  Each check must complete all required commands and establish the tree
+  before and after commands. A stage instance must be dedicated to this run.
+  After the named candidate check, the engine destroys that instance and
+  requires a fresh one for the base under the same slot policy. It keeps
+  all three check directories and both observation records. When the
+  instance declares a base identity, each drive must observe the same
+  service generation and release before and after commands. A mismatch
+  between drives stops the comparison before the next test. If a comparison
+  is unavailable before any command runs, the engine can repeat that narrow
+  drive once when retries are enabled and the instance is safe to replace.
+  It keeps both attempts. It never repeats a memory-pressure wait, a failed
+  cleanup or a changed stage. An interrupted comparison records the reason
+  in `modules.proof` and stops at `checks-inconclusive`. A drive that failed
+  before its test command (load, restart or readiness), or whose test command
+  timed out, got a signal or could not start, is such an interruption: it
+  observed no test. The stop also applies when every
+  substantial finding is `awaitsCheck`. A finding of a reviewer's own still
+  goes to the author. Refresh checks can
+  verify the candidate again when the stage is healthy. Confirmation
+  rechecks the proof against the recorded revision, tree and run base. The raw
+  result stays visible. The gate can pass with `modules.inheritedFailures`
+  and a matching `modules.proof`. Timeouts, skipped or ambiguous observations,
+  missing reports, edits to a failing module's tests or the test launcher,
+  changed dependency manifests, an excessive selection and
+  other required command failures keep the check blocked. A diagnostic with
+  `required: false` may exit with status 1 through 123. A signal, timeout or
+  launch failure still invalidates the proof. Subscriber and hook failures
+  still block. The ordinary full-tier baseline cache is separate.
+- **A targeted failure left to the modules drive.** A test that scans the whole
+  tree (`treeWide` in the report) can fail on files the run did not change. Only
+  the modules drive compares with the base. The planner therefore permits that
+  drive after a failed targeted drive when all of this is true
+  (`awaitsModulesDrive`, `checks.latest.awaitsModules`):
+  - the targeted drive completed, its report shows every named test and no other
+    command failed;
+  - each failed test was a tree-wide failure of the run's latest modules drive,
+    with the same failure signature;
+  - that drive's comparison did not see the test pass on the base
+    (`modules.proof.base.passed`);
+  - every reviewer approved, or every substantial finding is `awaitsCheck`.
+
+  The revision gets one modules drive, which gates with its own result. Its report
+  must show each of these tests as run. A test that is missing, skipped or reused,
+  or that lacks a module and thread of the targeted report, makes the check
+  `unavailable` and `unproven`. Until the modules drive passes the gate, closure
+  counts the failure as owed, also when checks are `optional` and that drive could
+  not run. The rule accepts no failure. In every other case the author gets the round.
+- **Repeated checks.** Three approved, distinct revisions in consecutive
+  repair rounds with the same stable failing tests and diagnostics stop at
+  `checks-repeated`. The engine persists the names, revision identifiers and
+  check directories on `run.repeatedChecks`. Continue starts a new sequence.
+  An incomplete drive, a timeout, another finding or a changed failure breaks
+  the sequence. A repeat in another run is advisory and grants no exemption.
+- **No automatic full retry after a test failure.** A second drive costs the staging host
   another drive, and the same bytes on the same instance fail the same test. When
   every failed required command of the drive is one of its test or browser
   commands and exited on its own (`failedInTests`, modules-tier.mjs; the same
@@ -598,7 +658,8 @@ or an instance of the run's own ("A stage instance per run" below).
   declares `modulePool.hookReader` (`runtime/module-hooks.mjs`), each revision is
   read with that command: on each base once, on the revision's rebuild, and,
   when a hook changed, on every other pool member at its committed HEAD with the
-  framework's collections replaced by the candidate's. A command run with its
+  framework's collections, and the other top-level entries that a member links from
+  the framework (`frameworkShared`, for example its core and tools), replaced by the candidate's. A command run with its
   working directory at the tree, inside the panel's local check fence (read-only,
   offline), it prints `{declarations: [{module, hook, signature}], subscribers:
   [{module, hook, parameters}]}`: a wrapper around the framework's own declaration
@@ -610,7 +671,7 @@ or an instance of the run's own ("A stage instance per run" below).
   combined sets: the run's lock (each module once), the drive's filters (each
   in-tree module tested once) and, per other project, a **subscriber drive**: that
   project's own modules tier on its staging host, on its HEAD with the candidate's
-  framework (`runChecks`' `prepared` tree: every framework collection of that HEAD is
+  framework (`runChecks`' `prepared` tree: every framework collection and shared entry of that HEAD is
   removed first, so one the candidate deleted does not survive; `identity.dropped`),
   filtered to its subscribers. Each
   subscriber drive is folded into the revision's modules check (`subscribers` on
@@ -619,7 +680,9 @@ or an instance of the run's own ("A stage instance per run" below).
   in that form, timeout, a fence not proved, or a changed hook while a pool member's
   checkout cannot be read (its subscribers would be unknown) — is `hooks.state: unavailable` with the
   reason and `viaHooks: null` (unknown, never empty), and the revision's modules
-  check is `unavailable`: the round is vetoed and closure cannot pass on it.
+  check is `unavailable` and `unproven`: the round is vetoed and closure cannot pass on it. No
+  drive starts and no instance is created for that revision. Refresh checks reads
+  the revision again before it drives.
   `undeclared` (an empty `viaHooks`, nothing blocked) only when no pool member
   declares a reader; the notice to auditors, the report and the page then say
   the subscribers of other projects were *not read*, never that there are none.
@@ -664,18 +727,21 @@ are the framework's answers; the panel computes none of them and keeps no result
   removed. The answer is read strictly (`stored-results/format.mjs`): one that calls a
   record reused which was not supplied, or was supplied for other content, is unreadable.
 
-| Commands | Records given | Valid answer | `null` | Missing or unreadable |
+| Commands | Records given | Valid answer | `null` | Missing, unreadable or mismatched |
 |---|---|---|---|---|
 | passed | yes | the report decides | plain drive | plain drive |
 | passed | no | the report decides | the report decides, nothing is kept | plain drive |
 | a test failed | either | to the author, no second drive | same | same |
 | other failure | either | the usual retry | same | same |
 
-  A **plain drive** is the same list without `--results=`; its own report alone decides.
-  It is recorded as an attempt with the reason (`stored.fallback`). After a missing answer
-  the run stays in plain mode (`run.modules.plain`); after an unreadable one every run with
-  that script text does, until the panel restarts. A well-formed `failed` entry counts as a
-  failed test whatever the exit code or the rest of the answer says.
+  A **plain drive** runs the same commands without `--results=`. Its own report
+  decides the outcome. The attempt records the reason in `stored.fallback`.
+  A valid answer for an unexpected module or different test inputs receives
+  `mismatch`. The panel discards those results. After a missing or mismatched
+  answer only this run stays in plain mode (`run.modules.plain`). An unreadable
+  format disables reuse for every run with that script text until the panel
+  restarts. A well-formed `failed` entry counts as a failed test whatever the
+  exit code or the rest of the answer says.
 - **Every module reused** passes when the report shows tests that ran (the framework's
   tree-wide ones do each time). With none, the drive is `testedNothing` and blocks. So
   does any other passing drive of such a framework whose readable report shows no test
@@ -704,7 +770,7 @@ are the framework's answers; the panel computes none of them and keeps no result
   that report. If any test lacks a declared module, the drive claims every module.
   A test name alone cannot establish which module it covers.
 - **Voiding.** A failed or interrupted check voids its contents: no record of them is
-  given to a drive until a newer pass is delivered. The live file is removed only when the
+  given to a drive until a newer pass is recorded. The live file is removed only when the
   identity inside it is that of the failed content, which is known before the tests from
   the reader's `contents` (the base's own, for a proof on the base), else from the answer's
   `failed` entry or from the panel's own last delivery, and only while git calls the file
@@ -715,11 +781,30 @@ are the framework's answers; the panel computes none of them and keeps no result
   pending writes and removes only that attempt's marks. No result is voided. If a
   module cannot be updated during cleanup, the panel processes the remaining modules
   before reporting the error. A diagnostic drive is no check and voids nothing.
-- **Delivery.** An `apply-to-source` delivery writes the fresh passes of the delivered
-  revision's check, each by one rename, only where the live module holds the tested bytes,
-  git ignores the file, and no later check of that content failed
-  (`delivery.moduleResults`). Nothing else writes one, and a failed write never fails the
-  delivery.
+- **Saving passes.** The panel saves fresh passes after the modules drive,
+  even when another module failed. It repeats the write at delivery so a module
+  changed by the candidate can qualify once its tested bytes reach the source.
+  Both writes require the tested module checksum, a Git-ignored result path
+  and no later invalidation. When the reader supplies a dependency graph,
+  the panel also checks the live source checksum of every reachable dependency
+  under the source locks. This includes framework inputs of subscribers in
+  other projects. A pending dependency change leaves the live result intact.
+  The framework checks its own content identity on reuse. The check reports `modules.saved` and delivery reports `moduleResults`.
+  A failed write does not affect the gate. The drive must verify the tree
+  after commands. Every test in a new record must have a reported pass and
+  the reported threads must agree with the record. The newest test wins for
+  identical inputs. A newer result for different bytes cannot prevent saving
+  the result of the version now in the live source. A protected HEAD tree receives no writes or removals.
+- **Dependency evidence.** With `modules.verifyDependencyClosure` the panel
+  also requires a matching digest of every reachable module's input identity
+  and outgoing dependency edges. It follows both code and test dependencies,
+  visits each module once and sorts the graph before comparison. The stored
+  evidence is bound to the exact record under the pool's content state. A
+  waiting drive checks the graph on a direct handoff too. An incomplete
+  reading, replaced file or missing evidence requires a fresh test. The
+  framework still checks the run mode and the required test keys. This option
+  controls reuse within the selected drive. Full verification remains
+  responsible for effects outside the selected tests and undeclared edges.
 - **A seat's own file** is never read and never delivered: `candidateProjection`
   (fingerprint.mjs) leaves it out of revisions, diffs, composed trees and overlap, for
   resumed runs too, and a change set naming one is refused at the last step
@@ -1455,7 +1540,7 @@ quietly rewrite a requirement, which is precisely what must not happen.
 | `checks.requirement` | Meaning |
 |---|---|
 | `required` | auto-close needs a `passed` result bound to the approved fingerprint |
-| `optional` | a result, if there is one, must not be `failed`; absence does not block |
+| `optional` | a result, if there is one, must not be `failed`; absence does not block. A result marked `unproven` blocks: the check owes an answer about this content and could not give it (`requirementMet`) |
 | `none` | checks play no part in this strategy |
 
 *Result* is a runtime outcome, recorded per fingerprint in `run.json`:
@@ -1659,7 +1744,7 @@ Delivery is explicit, because these are different completion points:
 | `commit` | a verified commit on `devpanel/<issue>/<run>` in the repository that owns the worktree, parented on the base commit, built from a throwaway index; the patch is written too. A playbook may strengthen `worktree-diff` to `commit`, never weaken |
 | `merge` | reserved; integration is the operator-approved step below |
 
-Implementation, Plan and implement, and Refactoring default to `apply-to-source`.
+Implementation, Plan and implement, and Prompt default to `apply-to-source`.
 An operator may select `worktree-diff` in the start dialog, via
 `runOptions.delivery`, or in playbook YAML. Patch-only completion is displayed as
 “Patch ready — source not updated”; it remains a legitimate delivery contract.
@@ -2056,6 +2141,19 @@ to identify unchanged inputs across launch attempts. The preflight check
 reads the checkout again for the base policy, path and lock refusals. It
 has no use for a retry key, so it leaves out the diff used only for that key.
 A second unstable reading also refuses a direct start before any model probe.
+
+The project may temporarily bind specific directories to their Git trees
+with `workspace.codingHeadTrees`. Only coding runs on isolated working-tree
+bases use this setting. Each entry names a literal path and the full object
+ID of its committed tree. While it matches, the snapshot and destination
+comparison use that committed subtree. The launcher refuses an issue whose
+sized modules overlap the protected directory before probing any model.
+Seats see it as read-only, and delivery rejects a change inside it or a
+replacement of an ancestor. The live working copy remains untouched. A
+different committed tree expires the entry for new starts and invalidates
+the old run's destination comparison. The preview and ready queue report
+expired paths so the operator can review remaining local edits. Analysis
+and deployment keep their ordinary inputs.
 
 `workspace.excludes` (project or playbook) names pathspec globs a `working-tree`
 snapshot leaves out — runtime state, secret directories, symlinked dependency
@@ -3448,22 +3546,22 @@ toward `maxCostUsd`. Unknown prices remain explicit in `budgets.used.costUnknown
 export, its totals and the overview show reported, estimated and unknown cost apart and count a
 run with known money beside unknown steps as partial (`runtime/run-cost.mjs`).
 
-No model is ever put in a seat's place automatically. A confirmed provider quota
-failure records the model in the availability store (held until its reset, or an
-assumed half hour) and ends the run as `failed` with `failure.class: 'quota'`: the
-workspace, the sessions and every completed step are kept, and an operator's Resume
-continues it once the model answers again. What stops is what met the quota; the
-other seats' work is not redone. The top-level supervisor's own model is treated
-the same way: its activation stops and its runs go on (docs/top-level-supervisor.md
-"When the supervisor itself fails").
+The run supervisor stops on quota by default. A playbook may opt in to
+replacement of numbered auditor seats by listing verified roster IDs in
+`fallbackModels`. A held auditor or a quota refusal during preflight can
+trigger one alternate per seat within the existing probe budget. The whole
+assignment must pass preflight. During a run, the replacement is probed
+before the seat starts a new session. Candidates must be available, have
+sufficient context and occupy no other seat, including an alias on another
+connection. Each configured alternate contributes its roster hash to the
+snapshot. A changed roster entry or an explicitly selected seat model rules
+out automatic substitution for that selection. Authentication errors never
+trigger the fallback. The original snapshot stays
+intact. The run records `modelOverrides` and `modelSubstitutions`.
 
-A replacement used to be chosen by the service (another connection first, then by
-name), which once put the weakest model of the roster in an author's seat and in
-the supervisor's. The selector still exists as a mechanism (`runtime/model-fallback.mjs`,
-`engine.quotaFallback`, a playbook's `fallbackModels`, `run.modelOverrides` and
-`run.modelSubstitutions` on older records) but the server installs none. A seat
-is given another model only by a person, through `runOptions.participants` on a
-new run.
+Without an eligible replacement, a runtime quota failure preserves the work
+for Resume after the hold. The top-level supervisor's own activation stops
+on quota and its runs continue.
 
 ## The auditor's voice
 
@@ -3617,8 +3715,8 @@ or `met: true` with one, is a contract violation repaired like any other. Both
 apply only to runs whose snapshot's `closureConfirmation` contract defines
 `unmet`; an older run replays as it was recorded.
 
-When closure of an `implementation` or `plan-and-implement` run (Refactoring
-included) is blocked as `closure-conditions-unmet` and every other condition
+When closure of an `implementation` or `plan-and-implement` run
+is blocked as `closure-conditions-unmet` and every other condition
 holds — same-revision approval, checks satisfied, no outstanding blocking
 finding, authority — and the confirmation names the current revision and
 classifies each unmet criterion `missing-work` or `missing-evidence`, the

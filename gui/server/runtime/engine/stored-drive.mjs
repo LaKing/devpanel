@@ -1,12 +1,16 @@
 // Engine part: the modules tier with stored selftest results (stored-results.mjs): what a drive is told of them, the
-// answer that cannot stand, the extra modules and the proof of what the revision broke, and the write at delivery.
+// answer that cannot stand, the extra modules and the proof of what the revision broke, and publishing fresh passes.
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { isSelftestReport, selftestEntries, selftestReport, gatingResult } from '../baseline-failures.mjs'
+import { attemptTiming } from '../check-timings.mjs'
+import { headTreeConflict } from '../head-trees.mjs'
+import { destroyInstance } from '../stage-instances.mjs'
+import { MODULE_PROOF_VERSION, changedProofInputs, observationKey, proofSignatures, requiredFor } from '../module-proof.mjs'
 import { runChecks } from '../checks.mjs'
 import { changedManifests } from '../dependency-sync.mjs'
 import { RESULTS_SLOT, exitedOnItsOwn, extraLimit, modulesDrive, modulesSelftestFailures } from '../modules-tier.mjs'
-import { rejectScript, statedModules, storedMode, storedSupport, unusableAnswer, writeRecord } from '../stored-results.mjs'
+import { rejectScript, statedModules, storedMode, storedSupport, unusableAnswer, writeRecords } from '../stored-results.mjs'
 import * as store from '../store.mjs'
 import { usableTestName } from '../targeted-tier.mjs'
 import { attemptRecord } from './basics.mjs'
@@ -42,7 +46,10 @@ export class EngineStoredDrive {
     if (!support.supported || !projectPath) return { supported: false, reason: support.reason ?? 'the live source of this project is not known' }
     const read = await this.readingAt(reading)
     return { ...support, kind, ...storedMode(support, this.run.modules.plain ?? null), pool: this.run.modulePool?.id ?? `project:${this.run.issue?.project}`, projectPath, collections: configured.modules.collections,
-      modules: null, attribution: null, contents: read?.contents ?? null, dependencies: read?.dependencies ?? null }
+      // A subscriber is tested on its HEAD with the candidate's framework
+      // collections overlaid. Those inputs come from the run's source.
+      ...(kind === 'subscriber' ? { framework: { path: this.run.workspace.source?.path ?? this.projectPath, collections: this.run.modulePool.frameworkCollections } } : {}),
+      headTrees: this.run.workspace.base?.headTrees, modules: null, attribution: null, contents: read?.contents ?? null, dependencies: read?.dependencies ?? null }
   }
 
   /** What a hook reading said beside its hooks (readRevisionHooks): `{ dependencies, contents }`, or null. */
@@ -85,7 +92,7 @@ export class EngineStoredDrive {
    */
   async extraChecks (result, { target, revision, common, record, fingerprint: fp }) {
     const extra = target.stored?.extra
-    if (!extra || target.tier !== 'modules' || gatingResult(result, this.run) !== 'passed' || this.controller.signal.aborted) return
+    if (!extra || target.tier !== 'modules' || gatingResult(result, { workspace: { baseCommit: common.baseCommit } }) !== 'passed' || this.controller.signal.aborted) return
     const said = result.modules.extra = { reason: extra.reason, modules: extra.modules.length, state: 'incomplete', failures: [] }
     const manifests = changedManifests(fp?.entries, target.modules.instance?.syncDependencies?.manifests)
     if (manifests.length) { said.detail = `the revision changes dependency manifests (${manifests.slice(0, 3).join(', ')}), so another drive would install them on the whole stage again`; return }
@@ -107,6 +114,85 @@ export class EngineStoredDrive {
     else if (unusable ?? read.unreadable[0]) said.detail = unusable?.reason ?? read.unreadable[0].error
     else said.state = 'passed'
     await this.persist({ type: 'extra-modules', revision, state: said.state, dir: drive.dir, failures: said.failures.length })
+  }
+
+  // The main gate requires positive evidence for every failure. Unlike the
+  // optional extra drive, neither historical names nor missing evidence suffice.
+  async compareModuleFailures (result, { target, revision, common, record, fingerprint: fp }) {
+    const failures = result.modules.selftestFailures
+    const selector = target.modules.targeted
+    if (!selector?.test || !common.baseCommit || !failures.length || result.modules.reportUnreadable ||
+        !fp?.entries || fp.fingerprint !== revision || result.revision !== revision || changedProofInputs(fp.entries, target, failures) ||
+        (target.kind === 'ssh' && !target.stageInstance) ||
+        failures.length > (selector.maxTests ?? 20) || this.controller.signal.aborted ||
+        failures.some(f => f.command !== target.modules.test.id + '-1' || f.fromAnswer || f.modules || !f.module || !usableTestName(f.test)) ||
+        changedManifests(fp?.entries, target.modules.instance?.syncDependencies?.manifests).length) return
+    if (result.stored?.failed?.some(s => !failures.some(f => f.module === s.module && (!s.test || s.test === f.test)))) return
+    const signatures = await proofSignatures(common.runDir, target, result, failures)
+    if (!signatures) return
+    const proof = result.modules.proof = { version: MODULE_PROOF_VERSION, revision, baseCommit: common.baseCommit, signatures, state: 'unproven',
+      command: failures[0].command, required: requiredFor(target, result), key: observationKey(failures, signatures) }
+    const selection = { tests: failures.map(f => f.test), scenarios: [] }
+    const baseReading = this.run.hooks?.base?.baseCommit === common.baseCommit ? await this.readingAt(this.run.hooks.base.file) : null
+    const checksums = record?.modules?.checksums
+    const attribution = checksums ? { modules: [...new Set(failures.map(f => f.module))], checksums } : null
+    for (const base of [false, true]) {
+      if (this.controller.signal.aborted) return
+      if (base && target.stageInstance) {
+        // A load into a previously tested instance can inherit fixtures and
+        // runtime data from the candidate. Start the base from a fresh slot.
+        const name = target.stageInstance.name
+        const removed = await destroyInstance(name, { reason: 'module-base-proof', clock: this.clock, runId: this.runId })
+        proof.reset = { name, passed: removed?.passed === true }
+        const held = this.run.stageInstances?.findLast(s => s.name === name && !s.destroyed)
+        if (held && removed) held.destroyed = removed
+        if (!proof.reset.passed) proof.reason = 'reset-failed'
+        if (!proof.reset.passed || this.controller.signal.aborted) return
+      }
+      const stored = target.stored ? { ...target.stored, kind: 'proof', mode: 'named', modules: null,
+        contents: base ? baseReading?.contents ?? null : target.stored.contents, attribution } : null
+      const narrow = modulesDrive(target, { selection, instanceName: target.stageInstance?.name ?? null, stored }).target
+      const expected = result.stageInstance?.baseIdentity
+      if (expected) narrow.stageInstance.expectedBaseIdentity = expected
+      const key = base ? 'base' : 'candidate'
+      const observe = async retry => {
+        const check = await runChecks({ ...common, target: narrow, ...(base
+          ? { revision: null, base: true, dirName: 'proof-base-' + path.basename(result.dir) + (retry ? '-retry' : '') }
+          : { revision, fingerprint: fp }) })
+        this.noteStageInstance(check)
+        return check
+      }
+      let check = await observe(false)
+      // One more narrow attempt only before the test was dispatched. Never
+      // repeat a pressure wait, cross a stage change or reuse a dirty base.
+      if (check.result === 'unavailable' && !proof.retry && target.retryFailed !== 0 &&
+          !this.controller.signal.aborted && !check.retrySkipped && !check.environmental && !check.instancePoolFull &&
+          !check.stageInstance?.baseChanged && !check.commands?.length &&
+          (!check.stageInstance || check.stageInstance.state === 'not-created' || check.stageInstance.destroyed?.passed)) {
+        proof.retry = { step: key, dir: check.dir, ...attemptTiming(check), result: check.result }
+        check = await observe(true)
+      }
+      const observed = await proofSignatures(common.runDir, narrow, check, failures)
+      const states = base ? await testStates({ runDir: common.runDir, target: narrow, check }) : null
+      proof[key] = { dir: check.dir, ...attemptTiming(check), result: check.result, signatures: observed, treeIdentity: check.treeIdentity,
+        ...(check.stageInstance?.baseIdentity ? { stageBase: check.stageInstance.baseIdentity } : {}),
+        ...(base ? { baseCommit: check.baseCommit, baseFingerprint: check.baseFingerprint, baseMatchesSnapshot: check.baseMatchesSnapshot, passed: failures.map(f => f.test).filter(test => states.get(test) === 'PASS'), fresh: check.stageInstance?.fresh } : { revision: check.revision }) }
+      if (check.stageInstance?.baseChanged || (check.stageInstance?.baseIdentity && expected !== check.stageInstance.baseIdentity)) {
+        proof.reason = 'stage-base-changed'
+        return
+      }
+      if (check.result === 'unavailable') {
+        proof.reason = check.retrySkipped?.reason ?? check.environmental?.cause ?? 'unavailable'
+        return
+      }
+      if (base ? (check.baseCommit !== common.baseCommit || !check.baseFingerprint || !check.baseMatchesSnapshot || (target.stageInstance && !check.stageInstance?.fresh))
+        : (check.revision !== revision || check.treeIdentity !== result.treeIdentity)) return
+      if (!observed || observed.some((v, i) => v !== signatures[i])) return
+    }
+    if (!this.controller.signal.aborted) {
+      proof.state = 'inherited'
+      result.modules.inheritedFailures = failures.splice(0)
+    }
   }
 
   /**
@@ -162,20 +248,27 @@ export class EngineStoredDrive {
   }
 
   /**
-   * At delivery: the fresh passes of the delivered revision's check, each into its module in the live source, where
-   * that module now holds the tested bytes (stored-results/content.mjs writeRecord). Never fails the delivery.
+   * After a drive and again at delivery, publish each fresh pass into the live source where
+   * the module and its reachable inputs hold the tested bytes. Never fails the delivery.
    */
-  async writeStoredResults (revision) {
-    const check = this.run.checkResults.filter((c) => c.revision === revision && c.tier === 'modules' && gatingResult(c, this.run) === 'passed').at(-1)
+  async writeStoredResults (revision, completed = null) {
+    const check = completed ?? this.run.checkResults.filter((c) => c.revision === revision && c.tier === 'modules' && gatingResult(c, this.run) === 'passed').at(-1)
     const files = [check?.stored, check?.modules?.extra?.stored, ...(check?.subscribers ?? []).map((s) => s.stored)].map((s) => s?.recordsFile).filter(Boolean)
     if (!files.length) return null
     const said = { written: [], skipped: [] }
     for (const file of files) {
       const records = await fs.readFile(path.join(store.runDir(this.issuePath, this.runId), file), 'utf8').then(JSON.parse).catch((error) => { said.skipped.push({ module: null, reason: `${file} cannot be read: ${error.message}` }); return [] })
-      for (const r of records) {
-        const done = await writeRecord(this.run.modulePool?.id ?? `project:${this.run.issue?.project}`, r, { runId: this.runId, clock: this.clock }).catch((error) => ({ skipped: error.message }))
-        if (done.written) said.written.push(r.module)
-        else said.skipped.push({ module: r.module, reason: done.skipped })
+      const pending = records.filter(r => {
+        if (!headTreeConflict(this.run.workspace.base?.headTrees, [r.module])) return true
+        said.skipped.push({ module: r.module, reason: 'read-only HEAD tree' })
+        return false
+      })
+      const results = await writeRecords(this.run.modulePool?.id ?? `project:${this.run.issue?.project}`, pending,
+        { runId: this.runId, clock: this.clock, ...(completed ? { lockWaitMs: 0 } : {}) }).catch(error => pending.map(() => ({ skipped: error.message })))
+      for (const [i, done] of results.entries()) {
+        const { module } = pending[i]
+        if (done.written) said.written.push(module)
+        else said.skipped.push({ module, reason: done.skipped })
       }
     }
     return said

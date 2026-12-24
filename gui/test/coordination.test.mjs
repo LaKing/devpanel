@@ -9,7 +9,7 @@ import { CONFIG_ROOT } from './helpers.mjs'
 
 const fence = out => JSON.stringify(out)
 const revision = prompt => (prompt.match(/Current revision: (sha256:[a-f0-9]{64})/) ?? [])[1] ?? null
-const start = f => startRun({playbookId:f.playbookId,issue:{...f.issue,project:'devpanel-project'},issuePath:f.issuePath,projectPath:f.projectPath,harnesses:f.harnesses,stepStore:f.stepStore,workspaceProvider:f.workspaceProvider,configRoot:f.configRoot,probe:f.probe,clock:f.clock,deliveryProvider:f.delivery})
+const start = (f, extra = {}) => startRun({playbookId:f.playbookId,issue:{...f.issue,project:'devpanel-project'},issuePath:f.issuePath,projectPath:f.projectPath,harnesses:f.harnesses,stepStore:f.stepStore,workspaceProvider:f.workspaceProvider,configRoot:f.configRoot,probe:f.probe,clock:f.clock,deliveryProvider:f.delivery,...extra})
 
 export default async function(t) {
   t.section('every playbook resolves to a coordination-only coordinator')
@@ -25,11 +25,9 @@ export default async function(t) {
     else t.ok(`${id} has no coordinator seat to disable`,true,'single-seat strategy')
     t.ok(`${id} leaves worker tools enabled`,Object.values(resolved?.participants??{}).filter(p=>p.role!=='coordinator').every(p=>!p.coordinationOnly))
   }
-  t.eq('refactoring reuses the existing plan/implementation strategy',cfg.playbooks.get('refactoring').strategy,'plan-and-implement')
-
-  t.section('refactoring is audited for preserved functionality before delivery')
+  t.section('the refactoring intent of plan-and-implement is audited for preserved functionality before delivery')
   const seen=[];const original=scriptFor()
-  const f=await engineFixture({playbook:'refactoring',script:turn=>{
+  const f=await engineFixture({playbook:'plan-and-implement',script:turn=>{
     seen.push(turn)
     if(turn.stepId.startsWith('brief')) return fence({targetRole:'planner',prompt:'Simplify the scoped code while preserving behavior.'})
     if(turn.stepId.startsWith('audit-')) {
@@ -52,7 +50,9 @@ export default async function(t) {
   const input=await coordinationInput({inputs:[{file:inputFile}]},80)
   t.eq('input excerpts are bounded',input.excerpts[0].text.length,80)
   t.eq('missing input is explicit',input.excerpts[0].truncated,true)
-  const e=await start(f)
+  const runOptions = { intent: 'refactoring' }
+  const expectConfigHash = (await resolvePlaybook(f.playbookId, { root: f.configRoot, projectId: 'devpanel-project', runOptions })).resolved.configHash
+  const e=await start(f,{runOptions,expectConfigHash})
   await fs.writeFile(path.join(approvalDir,'note.md'),'LIVE-EDIT-MUST-NOT-ENTER-FROZEN-RUN')
   await e.drive()
   t.eq('completed after audited correction',e.run.status,'completed')

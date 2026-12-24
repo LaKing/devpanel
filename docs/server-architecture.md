@@ -89,7 +89,7 @@ For the high-level repository map, commands, and invariants, see [`CLAUDE.md`](.
 - `runtime/integrate.mjs` — operator-approved merge of a `commit` delivery into the project's integration branch:
   bound to the delivered revision, refused when the candidate's repository is not the declared source repository
   or the target is checked out dirty; conflicts abort and are recorded. `commit` delivery lives in `launch.mjs`.
-- `runtime/source-delivery.mjs` — default delivery for Implementation, Plan and implement and Refactoring:
+- `runtime/source-delivery.mjs` — default delivery for Implementation, Plan and implement and Prompt:
   apply the verified patch to the bound development checkout, under a repository lock, without committing
   or staging. Destination fingerprint verification gates resolution. `worktree-diff` remains selectable.
   Changed materialized-symlink paths are refused; drift on the patch's own paths is merged three-way (`runtime/source-merge.mjs`, owner routes too: `delivery.merged`, `delivery.conflicts` with their lines, `delivery.mergedFrom`, `mergeCheck` saying no check ran on the merged bytes) and only a conflict leaves the patch for manual application, reconcile or a rerun, drift elsewhere is applied beside (`application.composed`), and the next run of the

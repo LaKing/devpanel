@@ -13,8 +13,9 @@ const git = (dir, ...args) => sh('git', ['-C', dir, '-c', 'user.email=t@t', '-c'
  * Each module `<c>/<m>` has one test, named by its `test-name` file, else `<m>/works`. It fails when the module
  * holds a `broken` file, or when any module holds `breaks/<m>`. `treewide` runs in every call.
  *
- * `control.json` outside the tree steers the answers: `answer` (valid | null | missing | version | garbage |
- * silent), `hold` (a file whose presence keeps the script waiting; `holdWithout`: only in a tree without that file), `noModule` (the tester states no module),
+ * `control.json` outside the tree steers the answers: `answer` (valid | null | missing | version | mismatch | garbage |
+ * silent | foreign: also a passed module that the tree does not hold), `hold` (a file whose presence keeps the script waiting; `holdWithout`: only in a tree without that file), `noModule` (the tester states no module),
+ * `failureThreads` (report the same failure once on each named thread),
  * `passAlone` (tests that pass when run by name), `needsFile` (without it in the tree, no named test runs), `contents`/`dependencies`/`fail` for the reader.
  */
 const COMMON = (control) => `
@@ -29,7 +30,7 @@ const testOf = (m) => { try { return fs.readFileSync(path.join(root, m, 'test-na
 const broken = (m) => fs.existsSync(path.join(root, m, 'broken')) || modules().some((o) => fs.existsSync(path.join(root, o, 'breaks', m.split('/')[1])))
 const entry = (m, fails) => ({ test: testOf(m), ...(control.noModule ? {} : { module: m }), ...(fails ? { error: 'assertion failed' } : {}) })
 const log = (...words) => fs.appendFileSync(path.join(CONTROL, 'log'), words.join(' ') + '\\n')
-const report = (tests) => console.log('== inst/runtime/selftest.report\\n' + JSON.stringify({ tests }))
+const report = (tests) => console.log('== inst/runtime/selftest.report\\n' + JSON.stringify({ tests: tests.flatMap(t => { const threads = t.error ? control.failureThreads : t.skipped || t.reused || t.thread ? null : ['admin', 'worker']; return threads ? threads.map(thread => ({ ...t, thread })) : [t] }) }))
 const hold = () => { while (control.hold && fs.existsSync(control.hold) && !(control.holdWithout && fs.existsSync(path.join(root, control.holdWithout)))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20) }
 `
 
@@ -43,7 +44,7 @@ const named = rest.filter((a) => !a.startsWith('--'))
 log(option ? 'results' : 'plain', given.map((r) => r.module).sort().join(',') || '-', ...named)
 fs.writeFileSync(path.join(CONTROL, 'started'), named.join(' '))
 hold()
-const tests = control.noTreewide ? [] : [{ test: 'treewide' }, { test: 'treewide' }], records = {}, failed = {}
+const tests = control.noTreewide ? [] : [{ test: 'treewide', thread: 'admin' }, { test: 'treewide', thread: 'worker' }], records = {}, failed = {}
 for (const m of named.filter((n) => fs.existsSync(path.join(root, n)) && /^(@c|own-modules)\\/./.test(n))) {
   const was = given.find((r) => r.module === m && r.content === identity(m))
   if (was) { tests.push(...Object.entries(was.tests).map(([test, t]) => ({ test, module: m, skipped: true, reason: 'reused: passed on the same content', reused: { verifiedAt: was.verifiedAt, ms: t.ms } }))); continue }
@@ -52,9 +53,13 @@ for (const m of named.filter((n) => fs.existsSync(path.join(root, n)) && /^(@c|o
   if (bad) failed[m] = 'failed: ' + testOf(m)
   else records[m] = { schema: 'module-testresults/v1', module: m, content: identity(m), tests: { [testOf(m)]: { result: 'pass', threads: ['admin', 'worker'], ms: 1000 } }, verifiedAt: '2026-01-01T00:00:00.000Z' }
 }
+if (control.answer === 'foreign') {
+  tests.push({ test: 'x/works', module: '@app/x' })
+  records['@app/x'] = { schema: 'module-testresults/v1', module: '@app/x', content: 'content-app', tests: { 'x/works': { result: 'pass', threads: ['admin', 'worker'], ms: 1000 } }, verifiedAt: '2026-01-01T00:00:00.000Z' }
+}
 report(tests)
 const set = (more) => JSON.stringify({ schema: 'module-testresults-set/v1', records, failed, ...more })
-const line = { valid: set({}), null: 'null', version: set({ schema: 'module-testresults-set/v9' }), garbage: '{oops', silent: set({ records: {}, failed: {} }) }[control.answer ?? 'valid']
+const line = { valid: set({}), mismatch: set({ records: Object.fromEntries(Object.entries(records).map(([m, r]) => [m, { ...r, content: 'other-input' }])) }), null: 'null', version: set({ schema: 'module-testresults-set/v9' }), garbage: '{oops', silent: set({ records: {}, failed: {} }), foreign: set({}) }[control.answer ?? 'valid']
 if (option && line) console.log('== inst/runtime/module.testresults\\n' + line)
 process.exit(Object.keys(failed).length ? 1 : 0)
 `

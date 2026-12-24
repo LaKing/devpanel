@@ -4,6 +4,8 @@ import { openDependencies } from './issue-dependencies.mjs'
 import { settled } from './issue-family.mjs'
 import { ASSESS_PLAYBOOKS } from './reporters.mjs'
 import { admits } from './runtime/spending-policy.mjs'
+import { conflictMessage, headTreeConflict } from './runtime/head-trees.mjs'
+import { capacityOffers } from './queue-capacity.mjs'
 import { concurrentStarts } from './supervisor-starts.mjs'
 
 /*
@@ -41,7 +43,7 @@ const STATE_RANK = { running: 0, ready: 1, blocked: 2, decide: 3 }
 // What each block's end is told as. Not `start-limit`, nor the panel's `finishing` and `session-starts`: only Start and
 // New session end those, and the first prompt after either carries the whole queue.
 const FREED_AS = {
-  'checkout-held': 'checkout-released', dependency: 'dependency-settled', 'module-lock': 'module-lock-released', 'verification-gate': 'verification-ended', 'model-held': 'model-available',
+  'checkout-held': 'checkout-released', 'head-tree': 'head-tree-released', dependency: 'dependency-settled', 'module-lock': 'module-lock-released', 'verification-gate': 'verification-ended', 'model-held': 'model-available',
   'spending-window': 'spending-window-rolled', 'start-unverified': 'start-verified', 'report-trust': 'trust-raised', 'owner-input': 'owner-answered', 'unreadable-run': 'run-record-settled',
   'launch-unresolved': 'launch-reconciled', 'failed-launch': 'launch-retry-authorized', 'own-run': 'run-ended'
 }
@@ -132,7 +134,7 @@ function spendingBlock ({ maxCostUsd, state, spending, usage, now }) {
  * is null when nothing chose one: then only the modules its triage named are in the way. `wanted` is a start that was
  * refused, tested at its own cost.
  */
-function playbookBlocks ({ playbook, facts, wanted, maxCostUsd }, { issueId, level, locked, holder, state, spending, usage, now }) {
+function playbookBlocks ({ playbook, facts, wanted, maxCostUsd }, { issueId, level, locked, trees, affected, holder, state, spending, usage, now }) {
   const blocks = []
   if (level === 'assess' && playbook && !ASSESS_PLAYBOOKS.includes(playbook)) blocks.push({ kind: 'report-trust', playbook, until: until(TRUST_ENDS) })
   if (!holder && facts?.holder && facts.holder.issueId !== issueId) blocks.push({ kind: 'checkout-held', playbook, issueId: facts.holder.issueId, runId: facts.holder.runId ?? null, until: until('that run settles') })
@@ -141,6 +143,13 @@ function playbookBlocks ({ playbook, facts, wanted, maxCostUsd }, { issueId, lev
   // A holder may be a run whose recorded decision waits for the module (`reserved`, since when, behind whom): it is not overtaken.
   // Only a playbook that writes code takes modules.
   if (locked.length && facts?.coding !== false) blocks.push({ kind: 'module-lock', modules: [...new Set(locked.map((c) => c.module))], holders: locked.map(({ module, runId, project: p, issueId, reserved, since, behind, state: s }) => ({ module, runId, project: p, issueId, ...(reserved ? { reserved: true, since, behind, state: s } : {}) })), until: until('module-lock') })
+  // Match the exact requested workspace when known. An unspecific offer
+  // follows the project's default coding workspace, just as for module locks.
+  if (trees && facts?.coding !== false && (facts?.usesHeadTrees ?? trees.byDefault)) {
+    const module = headTreeConflict(trees.active, affected)
+    if (trees.unavailable) blocks.push({ kind: 'start-unverified', playbook, reason: trees.unavailable, until: until('the coding HEAD trees can be verified') })
+    else if (module) blocks.push({ kind: 'head-tree', playbook, module, reason: conflictMessage(module), until: until('the committed tree, protection or issue scope changes') })
+  }
   if (facts?.gate) blocks.push({ kind: 'verification-gate', playbook, cycleId: facts.gate.cycleId, until: until('the full verification cycle ends') })
   if (facts?.held?.length) blocks.push({ kind: 'model-held', playbook, models: facts.held, until: until('the hold ends or a person clears it') })
   if (facts?.unavailable) blocks.push({ kind: 'start-unverified', playbook, reason: facts.unavailable, until: until('what a start of it needs can be read') })
@@ -153,7 +162,7 @@ function playbookBlocks ({ playbook, facts, wanted, maxCostUsd }, { issueId, lev
  * One issue's row; `starts`, {startId: {coding, kinds}}, every start of it the supervisor may make again, with what holds
  * each; and for an issue on its way from triage to coding its coding starts, whoever asked (`attribution`, handoffs.mjs).
  */
-async function rowOf (project, issue, { state, holders, reportLevels, lookup, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null, refused = {}, spending = null, usage = null, now, outside = false }) {
+async function rowOf (project, issue, { state, holders, reportLevels, lookup, codingTrees = {}, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null, refused = {}, spending = null, usage = null, now, outside = false }) {
   const key = keyOf(project, issue.id), latest = issue.latestRun ?? null, blocks = []
   const level = reportLevels[key] ?? 'any'
   if (issue.unreadableNewerRuns?.length) blocks.push({ kind: 'unreadable-run', runs: issue.unreadableNewerRuns, until: until('a person establishes what the unreadable run record holds') })
@@ -181,7 +190,8 @@ async function rowOf (project, issue, { state, holders, reportLevels, lookup, mo
 
   // Each start is judged as the playbook it was for, with its own options: a read-only one starts during a freeze, another may seat other models.
   const fact = recommended[key] ?? null, automatic = refusedAutomatic(fact, latest)
-  const reading = { issueId: issue.id, level, locked: moduleConflicts[key] ?? [], holder: holder && holder.issueId !== issue.id, state, spending, usage, now }
+  const trees = issue.kind === 'inquiry' ? null : codingTrees[project]
+  const reading = { issueId: issue.id, level, trees, affected: issue.sizing?.affectedModules ?? [], locked: moduleConflicts[key] ?? [], holder: holder && holder.issueId !== issue.id, state, spending, usage, now }
   const held = (start, common = blocks) => ({ ...start, blocks: [...common, ...playbookBlocks(start, reading)] })
   const recommendation = { id: startId(fact?.playbook), playbook: fact?.playbook ?? null, facts: fact, wanted: Boolean(automatic), maxCostUsd: automatic?.maxCostUsd ?? null, coding: fact?.coding !== false }
   const starts = standingStarts(refused[key], latest).map((asked) => {
@@ -275,7 +285,7 @@ function inDependencyOrder (members, focus) {
  * temporary), an operator (asked for), or the recommendation nobody may start from here. Both are read by handoffs.mjs
  * only: never shown, offered or news. `starts` is what the next reading's wake is compared by.
  */
-export async function buildReadyQueue ({ issuesByProject, holders = {}, reportLevels = {}, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null, state, spending = null, usage = null, ownedIssues = [], refused = {}, eligibleSince = null, now = Date.now() }) {
+export async function buildReadyQueue ({ issuesByProject, codingTrees = {}, modulePools = {}, holders = {}, reportLevels = {}, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null, state, spending = null, usage = null, ownedIssues = [], refused = {}, eligibleSince = null, now = Date.now() }) {
   const campaign = state.campaign ?? null, focus = state.focus ?? []
   const lookup = new Map(), members = [], apart = []
   const outside = { issues: 0, projects: [] }
@@ -287,7 +297,7 @@ export async function buildReadyQueue ({ issuesByProject, holders = {}, reportLe
     for (const issue of left?.issues ?? []) if (recommended[keyOf(project, issue.id)]) apart.push({ project, issue })
     for (const issue of rest?.issues ?? []) members.push({ project, issue })
   }
-  const facts = { state, holders, reportLevels, lookup, moduleConflicts, moduleWaits, recommended, requested, refused, spending, usage, now }
+  const facts = { state, holders, reportLevels, lookup, codingTrees, moduleConflicts, moduleWaits, recommended, requested, refused, spending, usage, now }
   const rows = [], outsideRows = [], attribution = {}, starts = {}
   const add = async (list, project, issue, outside) => {
     const read = await rowOf(project, issue, { ...facts, outside })
@@ -297,14 +307,16 @@ export async function buildReadyQueue ({ issuesByProject, holders = {}, reportLe
   }
   for (const { project, issue } of inDependencyOrder(members, focus)) await add(rows, project, issue, false)
   for (const { project, issue } of apart) await add(outsideRows, project, issue, true)
+  const expiredHeadTrees = Object.entries(codingTrees).flatMap(([project, trees]) => (trees.expired ?? []).map(path => ({ project, path })))
   const because = panelBlocks({ state, spending, usage, now })
   const canStartNow = because.length === 0
   if (eligibleSince && canStartNow) for (const row of rows) if (eligible(row)) row.eligibleSince = eligibleSince[keyOf(row.project, row.id)] ?? new Date(now).toISOString()
   return {
     generatedAt: new Date(now).toISOString(),
+    ...(expiredHeadTrees.length ? { expiredHeadTrees } : {}),
     scope: campaign ? { campaign: { projects: campaign.projects ?? [], leaveReporters: campaign.leaveReporters ?? [] } } : { campaign: null, reading: 'no campaign is declared: the whole panel, ordered by focus' },
     canStartNow, because, concurrent: { used: concurrentStarts(state), limit: state.limits?.maxConcurrent ?? null },
-    next: canStartNow ? rows.find(eligible) ?? null : null,
+    ...capacityOffers({ rows, eligible, lookup, modulePools, state, spending, used: concurrentStarts(state), canStartNow, now }),
     rows, outsideRows, attribution, starts, outside,
     holders: Object.fromEntries(Object.entries(holders).filter(([, h]) => h))
   }

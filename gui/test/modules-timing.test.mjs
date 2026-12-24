@@ -147,7 +147,7 @@ export default async function (t) {
       const again = await resolvePlaybook('implementation', { root: f.configRoot, projectId: P })
       t.eq('the configHash depends only on the files, so an unchanged project keeps it', again.resolved.configHash, plain.resolved.configHash)
       await writeProject(f, INFRA(DECLARED({ timing: 'approved' })))
-      for (const id of ['implementation', 'plan-and-implement', 'refactoring', 'prompt']) {
+      for (const id of ['implementation', 'plan-and-implement', 'prompt']) {
         const r = await resolvePlaybook(id, { root: f.configRoot, projectId: P })
         t.eq(`approved: ${id} resolves with the timing on the target`, [r.ok, r.resolved?.checks.target.timing, modulesTiming(r.resolved?.checks.target)], [true, 'approved', 'approved'], JSON.stringify(r.errors))
       }
@@ -730,7 +730,7 @@ echo "PASS $1  passed"
       await writeProject(f, INFRA(DECLARED({ timing: 'approved' })))
       const all = await run(['--project', P], { DEVPANEL_CONFIG_ROOT: f.configRoot })
       t.eq('every playbook resolves with the approved project', all.code, 0, all.out)
-      t.ok('and each coding playbook says its modules timing', all.out.split(NL).filter((l) => l.includes('timing=approved')).length >= 4, all.out)
+      t.ok('and each coding playbook says its modules timing', all.out.split(NL).filter((l) => l.includes('timing=approved')).length >= 3, all.out)
       await fs.rm(path.join(f.configRoot, `projects/${P}.yaml`))
       await fs.writeFile(path.join(f.configRoot, 'playbooks/pingpong.yaml'), pingpongPlaybook('approved'))
       const refused = await run(['pingpong'], { DEVPANEL_CONFIG_ROOT: f.configRoot })

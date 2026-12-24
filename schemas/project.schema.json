@@ -61,7 +61,7 @@
       "required": [
         "commands"
       ],
-      "description": "Check commands run on THIS host in the rebuilt candidate, for a project without SSH staging. Used by every playbook that records revisions (implementation, plan-and-implement, refactoring) as a `kind: local` target, through the local check fence: labelled local-enforced (Linux, fence proved), local-unconfined (fence switched off, or a host without one under the install's opt-in) or local-refused (no fence and no opt-in: nothing runs). A project declares either this or infrastructure.testDrive, never both. See docs/project-infrastructure.md \"Local checks\".",
+      "description": "Check commands run on THIS host in the rebuilt candidate, for a project without SSH staging. Used by every playbook that records revisions (implementation, plan-and-implement) as a `kind: local` target, through the local check fence: labelled local-enforced (Linux, fence proved), local-unconfined (fence switched off, or a host without one under the install's opt-in) or local-refused (no fence and no opt-in: nothing runs). A project declares either this or infrastructure.testDrive, never both. See docs/project-infrastructure.md \"Local checks\".",
       "properties": {
         "requirement": {
           "enum": [

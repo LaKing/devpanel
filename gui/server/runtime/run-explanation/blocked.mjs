@@ -1,6 +1,7 @@
 // The explanation of a blocked run: the unmet closure conditions and every blocked reason.
 import { acceptCheckUnavailable, checksOnlyBlock, reconcilePending, reconcileUnavailable, unansweredDeliveryReturn } from '../run-control.mjs'
 import { runResult } from '../run-result.mjs'
+import { interruptedModuleProof } from '../module-proof.mjs'
 import { testedNothing, unreadableReportOnly } from '../baseline-failures.mjs'
 import { driveWords, awaitedDriveFailed, ROLE, plural, mergeSummary, firstLine, BUDGET, spentBudget, latestConfirmation, checkFailureWords, modulesWords, selftestWords, returnWords, notReturnedWords, workerNotReturnedWords, deliveryNotReturnedWords } from './words.mjs'
 
@@ -103,20 +104,36 @@ export function blocked (run, outputs, kept) {
         next: 'Recover picks up where it stopped. Abandon keeps the work and lets you start fresh.' }
     case 'checks-inconclusive': {
       const check = (run.checkResults ?? []).filter((c) => c.revision === run.revisions?.at(-1)?.fingerprint).at(-1)
+      const interrupted = interruptedModuleProof(check)
+      // The loop stops here too when the reviewers only wait for this check's evidence (replay.mjs): nobody approved then.
+      const approved = (run.approvals ?? []).some((a) => a.revision === check?.revision)
+      const reviewers = approved ? 'the reviewers approved' : 'the reviewers wait only for the checks'
+      if (interrupted) {
+        return { ...base, headline: 'Stopped because the module failure comparison was interrupted',
+          detail: 'The tests failed, but ' + interrupted + '. Delivery remains blocked. No author round was spent on it.',
+          next: 'Check the stage and use Refresh checks when it is ready. This checks the same candidate again.' }
+      }
       // Nothing was tested at all: not a failed test, not a report the drive failed to show.
       if (testedNothing(check)) {
-        return { ...base, headline: 'Stopped: the reviewers approved, but the modules tier tested nothing',
+        return { ...base, headline: `Stopped: ${reviewers}, but the modules tier tested nothing`,
           detail: `${modulesWords(check, run)}Nothing failed, and nothing was tested. No author round was spent on it.`,
           next: 'Refresh checks and Continue would drive the same paths and test nothing again. Verify this change another way and record the outcome yourself, or start a new run whose change the modules tier can test.' }
       }
       if (unreadableReportOnly(check)) {
-        return { ...base, headline: 'Stopped: the reviewers approved and every check command passed, but a selftest report could not be read',
+        return { ...base, headline: `Stopped: ${reviewers} and every check command passed, but a selftest report could not be read`,
           detail: `${modulesWords(check, run)}No test is known to have failed. No author round was spent on it, since no source change answers a report the drive did not show.`,
           next: 'Look at the staging drive first: the selftest command must print its report (a "== …/selftest.report" line and the JSON array). Then Refresh checks reruns the checks on this candidate. Continue gives the author a round anyway.' }
       }
-      return { ...base, headline: 'Stopped: the reviewers approved, but the comparison base did not finish its tests',
+      return { ...base, headline: `Stopped: ${reviewers}, but the comparison base did not finish its tests`,
         detail: `${selftestWords(check?.baselineComparison?.selftest)}The base was driven twice. No author round was spent on it, since no source change can answer it.`,
         next: 'Refresh checks drives a fresh base and reruns the checks on this candidate. If the base keeps stopping early, look at the staging drive (timeouts, load) first. Continue gives the author a round anyway.' }
+    }
+    case 'checks-repeated': {
+      const streak = run.repeatedChecks
+      const tests = streak?.tests?.slice(0, 6).join(', ')
+      return { ...base, headline: 'Stopped after the same tests failed on successive revisions',
+        detail: 'The reviewers approved each change, but the same diagnostics recurred on ' + (streak?.revisions?.length ?? 'several') + ' different revisions' + (tests ? ' (' + tests + ')' : '') + '. The last candidate and its check logs are retained.',
+        next: 'Inspect the repeated failures. Refresh checks after correcting a test environment, or use Continue to give the author new instructions.' }
     }
     case 'checks-failed-unchanged':
     case 'rounds-exhausted': {

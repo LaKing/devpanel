@@ -1,9 +1,19 @@
+import { exitedOnItsOwn } from './instance-drive.mjs'
+
 // Keep command measurements when another revision replaces checkResults.
 // The smoke already accounts for commands reused in a continued full drive.
-export function attemptTiming ({ at, durationMs, commands }) {
+export function attemptStats ({ stored, resources, cache }) {
+  const counts = stored?.tested && stored.tests ? { ...stored.tests, savedMs: stored.saved?.ms ?? null, unknown: stored.saved?.unknown ?? 0 } : cache
+  return { ...(resources ? { resources } : {}), ...(counts ? { cache: counts } : {}) }
+}
+
+export function attemptTiming ({ at, durationMs, commands, stored, resources, cache }) {
   const timing = { at, durationMs }
+  Object.assign(timing, attemptStats({ stored, resources, cache }))
   if (Array.isArray(commands)) timing.commands = commands.filter(c => !c.fromSmoke).map(c => ({
-    id: c.id, durationMs: c.durationMs ?? null, passed: c.passed, ...(c.timedOut ? { timedOut: true } : {})
+    id: c.id, durationMs: c.durationMs ?? null, passed: c.passed, ...(c.timedOut ? { timedOut: true } : {}),
+    // A signal, a launch failure or a timeout: such a command gave no answer (module-proof.mjs).
+    ...(c.passed === false && !exitedOnItsOwn(c) ? { interrupted: true } : {})
   }))
   return timing
 }

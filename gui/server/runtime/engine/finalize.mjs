@@ -6,7 +6,7 @@ import { fingerprint, FINGERPRINT_RULE, LEGACY_FINGERPRINT_RULE, candidateProjec
 import * as store from '../store.mjs'
 import { tierTarget } from '../baseline-cache.mjs'
 import { isModulesTarget } from '../modules-tier.mjs'
-import { gateReason, gatingResult } from '../baseline-failures.mjs'
+import { gateReason, gatingResult, requirementMet } from '../baseline-failures.mjs'
 import { dropReservation, endContinuation, oweEnded, reserveModules } from '../module-locks.mjs'
 import { mergeOntoSource, keepCandidate, reconcileUnavailable } from '../source-reconcile.mjs'
 import { FINALIZABLE_BLOCKS, uuid } from './basics.mjs'
@@ -311,7 +311,7 @@ export class EngineFinalize {
         // The whole record: a refused check never joins checkResults (closure reads those), so its commands stay readable from here (check-log.mjs).
         entry.checks = check ? { ...check, gating, reason: gateReason(check, gateRun), error: check.error ?? null }
           : { result: 'not-run', gating, reason: target ? 'the staging drive runs on a reconciled candidate only when checks are required' : 'no check target' }
-        const satisfied = requirement === 'none' ? true : requirement === 'optional' ? gating !== 'failed' : gating === 'passed'
+        const satisfied = requirementMet(requirement, gating, check)
         // A failure the operator accepted on the approved revision stays accepted on its merge; one nobody named does not.
         const accepted = this.run.closure.acceptedCheckRisk
         if (!satisfied && check && accepted?.revision === approved.revision && acceptanceCovers(accepted, check, gateRun)) entry.acceptedCheckRisk = true

@@ -12,6 +12,7 @@ import { ensureGitStore } from '../git-store.mjs'
 import * as store from '../store.mjs'
 import { classifyUntracked, describeBlocking, includeNested, nestedRepositories, snapshotPathspec, statusCounts } from '../working-tree.mjs'
 import { runProcess } from '../process.mjs'
+import { activeHeadTrees } from '../head-trees.mjs'
 import { sourceTarget, bindSourceOwners } from '../source-delivery.mjs'
 import { holdSnapshotLocks } from '../source-lock.mjs'
 import { run, BIG, withinCheckout } from './basics.mjs'
@@ -71,6 +72,8 @@ export const gitWorktreeProvider = {
     // ones that stay inside the checkout.
     const checkoutExcludes = selection ? await withinCheckout(projectPath, excludes) : excludes
     const checkoutMounts = await withinCheckout(projectPath, toolingMounts)
+    const headTrees = await activeHeadTrees(policy, projectPath, headCommit, args => git(args).then(r => r.stdout))
+    const fixed = headTrees.map(tree => tree.path)
     let baseCommit
     let snapshotRef = null
     // Nested repositories whose content the snapshot carries (working-tree only).
@@ -100,18 +103,21 @@ export const gitWorktreeProvider = {
       // A commit object of the checkout as it is, built through a throwaway
       // index so the project's own index is never touched. Parent HEAD, so
       // history shows what it was cut from.
-      const indexFile = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-base-')), 'index')
-      const env = engineGitEnv({ GIT_INDEX_FILE: indexFile, ...snapshotIdentity, ...objectEnv })
       // The same classification the launch condition read with. If it says the
       // tree cannot be snapshotted, say so here rather than letting `git add -A`
       // fail halfway through with its own words: a reading and a build that
       // disagree is how a run gets approved and then dies holding the money.
-      const scan = await classifyUntracked({ projectPath, excludes: [...checkoutExcludes, ...checkoutMounts], run: (args) => run('git', args, BIG).then((r) => r.stdout) })
+      const scan = await classifyUntracked({ projectPath, excludes: [...checkoutExcludes, ...checkoutMounts, ...fixed], run: (args) => run('git', args, BIG).then((r) => r.stdout) })
+      if (policy.allowUntracked === false && (scan.entries.length || scan.unstable.length)) {
+        throw Object.assign(new Error('working-tree refuses untracked or moving paths under workspace.allowUntracked=false'), { code: 'UNTRACKED_BASE' })
+      }
       if (scan.blocking.length) {
         const error = new Error(`${describeBlocking(scan.blocking)}. Base policy "working-tree" snapshots the checkout as it is, and this path is not something git can record.`)
         error.code = 'UNREADABLE_WORKTREE'
         throw error
       }
+      const indexFile = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'devpanel-base-')), 'index')
+      const env = engineGitEnv({ GIT_INDEX_FILE: indexFile, ...snapshotIdentity, ...objectEnv })
       try {
         await git(['read-tree', headCommit], { env })
         // `git add` without --force fails ("The following paths are ignored…")
@@ -123,7 +129,19 @@ export const gitWorktreeProvider = {
           // check-ignore exits 0 when the path is ignored, 1 when it is not.
           try { await run('git', ['-C', projectPath, 'check-ignore', '-q', '--', target], BIG); ignoredMounts.add(target) } catch { /* not ignored */ }
         }
-        await git(['add', '-A', '--', ...snapshotPathspec([...checkoutExcludes, ...checkoutMounts.filter((t) => !ignoredMounts.has(t))])], { env })
+        await git(['add', '-A', '--', ...snapshotPathspec([...checkoutExcludes, ...fixed, ...checkoutMounts.filter((t) => !ignoredMounts.has(t))])], { env })
+        // The throwaway index was seeded with HEAD. A pathspec, Git filter or
+        // directory replacement must never smuggle a live change into a pin.
+        if (fixed.length) await git(['diff', '--quiet', '--cached', headCommit, '--', ...fixed], { env })
+        if (policy.allowUntracked === false) {
+          // A new file can appear between the scan and git add. Check the
+          // private index against the checkout index before cutting the tree.
+          const added = (await git(['diff', '--cached', '--no-renames', '--name-only', '--diff-filter=A', '-z', headCommit], { env })).stdout.split('\0').filter(Boolean)
+          if (added.length) {
+            const tracked = new Set((await git(['ls-files', '-z'])).stdout.split('\0'))
+            if (added.some(name => !tracked.has(name))) throw Object.assign(new Error('Untracked paths entered the working-tree snapshot'), { code: 'UNTRACKED_BASE' })
+          }
+        }
         // Nested repositories (host settings nestedRepositories: include) are
         // gitlinks in that index; their content replaces them below.
         if (policy.nested === 'include') nestedRoots = await nestedRepositories({ projectPath, git: (args) => git(args, { env }).then((r) => r.stdout) })
@@ -315,7 +333,7 @@ export const gitWorktreeProvider = {
       gitEntry,
       ...(repository ? { repository, sourceBase } : {}),
       isolation: 'git-worktree',
-      base: { policy: kind, ref, headCommit, snapshotRef, dirtyPaths, untrackedPaths, excludes, ...(selection ? { selection: SELECTION_RULE } : {}), ...(sourceRevision ? { sourceRevision } : {}), ...(nested.length ? { nested } : {}), ...(guard ? { snapshotLock: guard.record } : {}) },
+      base: { policy: kind, ref, headCommit, snapshotRef, dirtyPaths, untrackedPaths, excludes, ...(headTrees.length ? { headTrees } : {}), ...(selection ? { selection: SELECTION_RULE } : {}), ...(sourceRevision ? { sourceRevision } : {}), ...(nested.length ? { nested } : {}), ...(guard ? { snapshotLock: guard.record } : {}) },
       // Left out of every fingerprint of this worktree (workspaceProjection).
       ...(toolingMounts.length ? { toolingMounts } : {}),
       fenceStubs: [...FENCE_STUBS],

@@ -128,6 +128,7 @@ export default async function (t) {
     t.eq('the base runs from the commit alone', (await fs.readFile(path.join(c.runDir, base.dir, 'digest.stdout'), 'utf8')).split(NL)[0], 'VALUE 1')
     t.ok('in its named directory, beside a numbered candidate check', base.dir === path.join('checks', 'base-test') && cand.dir === path.join('checks', '001'), base.dir + ' ' + cand.dir)
     t.ok('recording what it ran', base.baseCommit === c.ws.baseCommit && typeof base.baseFingerprint === 'string' && base.materialization.verified === true)
+    t.eq('checkout matches the original snapshot', base.baseMatchesSnapshot, true)
     const cmp = await compareWithBaseline({ runDir: c.runDir, baseline: base, candidate: cand })
     const digest = cmp.commands.find((x) => x.id === 'digest')
     t.eq('the candidate-only line is added, the base-only line removed', [digest?.added, digest?.removed], [['VALUE 2'], ['VALUE 1']])

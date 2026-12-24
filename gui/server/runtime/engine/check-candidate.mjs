@@ -42,17 +42,21 @@ export class EngineCheckCandidate {
       onRemovalPending: (entry) => this.keepPendingRemoval(entry),
       writeGate: this.writeGate('check-reconstruction')
     }
-    // The modules tier has no base drive, cache, comparison or stability record: it
-    // drives the candidate (a failure retried as any check's), and a failed test in its
-    // reports blocks the revision (execution-contract.md "The modules tier").
+    // The modules tier uses a narrow proof instead of the full baseline drive.
     if (isModulesTarget(target)) {
+      // Which subscribers the revision affects is unknown, so no drive could make this check pass: none is started, and no
+      // instance created. The first reading says so before any review of the revision; Refresh checks reads again.
+      if (record?.hooks?.state === 'unavailable') {
+        return { revision: current, result: 'unavailable', unproven: true, target: target.kind ?? null, tier: target.tier, at: this.clock.iso(), durationMs: 0, materialization: null, commands: [], dir: null, modules: { selftestFailures: [] },
+          error: `the pool's hook reader could not read this revision, so the subscribers a hook change affects are unknown and nothing was driven: ${record.hooks.error}` }
+      }
       const drive = async (driven) => {
         const first = await runChecks({ ...common, target: driven, revision: current, fingerprint: fp })
         // Tests that ran and failed are the answer for these bytes: no second drive (failedInTests).
         const inTests = failedInTests(driven, first) && !this.controller.signal.aborted
         const retrySkipped = inTests ? { reason: 'tests-failed', commands: first.commands.filter((c) => c.required !== false && !c.passed).map((c) => ({ command: c.id })) }
           // Nor after a dependency install the stage itself reported failed: a retry would restart its base instance again (dependency-sync.mjs).
-          : syncFailedForGood(first) && !this.controller.signal.aborted ? { reason: 'dependency-sync-failed', commands: [{ command: SYNC_ID }] } : null
+          : syncFailedForGood(first) && !this.controller.signal.aborted ? { reason: 'dependency-sync-failed', commands: [{ command: SYNC_ID }] } : first.retrySkipped ?? null
         if (retrySkipped) await this.persist({ type: 'checks-retry-skipped', revision: current, ...retrySkipped })
         return retrySkipped ? { ...first, retrySkipped } : this.retryFailedCheck(first, { common: { ...common, target: driven }, revision: current, fingerprint: fp, target: driven, earlier: [], base: null })
       }
@@ -64,8 +68,13 @@ export class EngineCheckCandidate {
       Object.assign(result, { tier: target.tier, modules: { selftestFailures: failures, ...(unreadable.length ? { reportUnreadable: unreadable } : {}) } })
       for (const d of this.noteStageInstance(result)) await this.persist({ type: 'stage-instance-disturbed', revision: current, ...d })
       if (target.tier === 'modules') {
+        await this.compareModuleFailures(result, { target, revision: current, common, record, fingerprint: fp })
         await this.subscriberChecks(result, { revision: current, common, record })
         await this.extraChecks(result, { target, revision: current, common, record, fingerprint: fp })
+        if (!this.controller.signal.aborted && result.result !== 'unavailable' && !result.modules.reportUnreadable) {
+          const saved = await this.writeStoredResults(current, result).catch(error => ({ error: error.message }))
+          if (saved) result.modules.saved = saved
+        }
       }
       return result
     }

@@ -223,7 +223,7 @@ export async function preflight (resolved, { probe, depth = 'model', root = CONF
         findings.push(finding('modelAccess',
           access.status === 'ok' ? 'pass' : access.status === 'unknown' ? 'unknown' : 'fail',
           `${label}/${wire}: ${access.status}${access.detail ? ` — ${access.detail}` : ''}`,
-          { connection: label, model: wire }))
+          { connection: label, model: wire, ...(access.status === 'quota' ? { access: access.status, roles: conn.participants.filter(p => p.model.wire === wire).map(p => p.role) } : {}) }))
       }
     }
 

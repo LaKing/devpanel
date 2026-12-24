@@ -1,5 +1,7 @@
 import crypto from 'node:crypto'
 
+import { activeHeadTrees, conflictMessage, expiredHeadTrees, headTreeConflict } from './runtime/head-trees.mjs'
+import { withinCheckout } from './runtime/launch/basics.mjs'
 import { inspectSourceRepository } from './runtime/source-repository.mjs'
 import { GIT_OUTPUT_LIMIT, classifyUntracked, describeBlocking, gitRead, snapshotPathspec, statusCounts, streamGit } from './runtime/working-tree.mjs'
 
@@ -26,7 +28,7 @@ export async function inspectBaseConditions (options) {
   return { code, dirtyPaths, blockedReason }
 }
 
-async function inspectInputs ({ projectPath, workspace = {}, configHash, listLimit = GIT_OUTPUT_LIMIT }, withKey) {
+async function inspectInputs ({ projectPath, workspace = {}, configHash, listLimit = GIT_OUTPUT_LIMIT, affectedModules = [] }, withKey) {
   // Two runners: one bound to the project, one free — classification has to ask
   // a NESTED repository for its own HEAD.
   const raw = async (args) => (await gitRead('git', args, {
@@ -50,7 +52,14 @@ async function inspectInputs ({ projectPath, workspace = {}, configHash, listLim
       return { key: hash({ projectPath, base, condition: 'DIRTY_BASE' }), code: 'DIRTY_BASE', dirtyPaths, resolvableBy: 'commit-action', blockedReason: `base policy "head" requires a clean checkout in ${projectPath}; clean it or explicitly select another base policy. A still-dirty checkout is not a useful retry.` }
     }
     const ref = typeof base === 'object' ? (await git(['rev-parse', '--verify', `${base.commit}^{commit}`])).trim() : head
-    const excludes = workspace.excludes ?? []
+    const headTrees = await activeHeadTrees(workspace, projectPath, head, git)
+    const expired = expiredHeadTrees(workspace, headTrees)
+    const protectedModule = headTreeConflict(headTrees, affectedModules)
+    if (protectedModule) {
+      return { key: hash({ projectPath, configHash, head, condition: 'HEAD_TREE_CONFLICT', protectedModule }), code: 'HEAD_TREE_CONFLICT',
+        resolvableBy: 'operator', blockedReason: conflictMessage(protectedModule) }
+    }
+    const excludes = await withinCheckout(projectPath, [...(workspace.excludes ?? []), ...(workspace.tooling?.mounts ?? []).map(m => m.target), ...headTrees.map(t => t.path)])
     const diff = withKey && base === 'working-tree' ? await streamedHash(['-C', projectPath, 'diff', '--binary', 'HEAD', '--', ...snapshotPathspec(excludes)]) : null
     const untracked = []
     if (base === 'working-tree') {
@@ -66,16 +75,23 @@ async function inspectInputs ({ projectPath, workspace = {}, configHash, listLim
       if (scan.unstable.length) {
         return { key: hash({ projectPath, base, condition: 'MOVING_WORKTREE', at: Date.now() }), code: 'MOVING_WORKTREE', resolvableBy: 'operator', blockedReason: `the working tree changed while it was being read (${scan.unstable[0].path}: ${scan.unstable[0].reason}); a base cut from it would not be the tree anyone inspected.` }
       }
+      if (workspace.allowUntracked === false && scan.entries.length) {
+        const paths = scan.entries.map(([name]) => name)
+        return { key: hash({ projectPath, base, condition: 'UNTRACKED_BASE', paths }), code: 'UNTRACKED_BASE', resolvableBy: 'operator',
+          blockedReason: `working-tree refuses ${paths.length} untracked path(s) under workspace.allowUntracked=false, including ${paths.slice(0, 3).join(', ')}` }
+      }
       if (withKey) untracked.push(...scan.entries)
     }
     if (!withKey) return {}
     // `head` and the key travel together: the key proves whether the source
     // moved, the head says what it was when it was read.
-    return { key: hash({ configHash, projectPath, base, ref, diff, untracked }), head, base, ref }
+    return { key: hash({ configHash, projectPath, base, ref, diff, untracked }), head, base, ref,
+      ...(base === 'working-tree' ? { changes: { ...(headTrees.length ? { headTrees } : {}), ...(expired.length ? { expiredHeadTrees: expired } : {}), dirtyPaths, untrackedPaths: untracked.length,
+        untrackedSample: untracked.slice(0, 20).map(([name]) => name.slice(0, 240)) } } : {}) }
   } catch (error) {
     // Readable, but a listing is over the stated limit: not what "unreadable"
     // would send an operator to look for.
-    if (error.code === 'GIT_OUTPUT_LIMIT') return { key: hash({ projectPath, condition: error.code }), code: error.code, resolvableBy: 'operator', blockedReason: error.message }
+    if (['GIT_OUTPUT_LIMIT', 'HEAD_TREE_UNAVAILABLE'].includes(error.code)) return { key: hash({ projectPath, condition: error.code }), code: error.code, resolvableBy: 'operator', blockedReason: error.message }
     return { key: hash({ projectPath, condition: 'unreadable-repository' }), blockedReason: `cannot inspect the source checkout: ${error.stderr?.trim() || error.message}` }
   }
 }

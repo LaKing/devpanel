@@ -3,6 +3,7 @@
 import { readRegularFile } from '../runtime/persistence.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { blockingTests } from '../runtime/recurring-tests.mjs'
 import { runResult } from '../runtime/run-result.mjs'
 import { explainRun, limitRaises } from '../runtime/run-explanation.mjs'
 import { journalOverlay, pauseIdOf, readJournalFinding, readOutputs } from '../runtime/store.mjs'
@@ -40,6 +41,8 @@ export function readPart (store) {
 
     const unreadable = []
     const runs = await runSummaries(dir, unreadable)
+    const recentCheckBlocks = runs.slice(0, 6).filter(r => r.blockingTests?.length)
+      .map(r => ({ runId: r.runId, at: r.endedAt ?? r.startedAt, blocking: r.blockingTests }))
 
     return {
       id: dirName,
@@ -102,6 +105,7 @@ export function readPart (store) {
       // The newest run, reduced to what a list can tag an issue with. Read from
       // persisted state, so a run driven by another process is described too.
       latestRun: runs[0] ?? null,
+      ...(recentCheckBlocks.length ? { recentCheckBlocks } : {}),
       // Records that exist and cannot be read, started after latestRun: the newest
       // run may be one of these, so latestRun alone cannot say the issue's run settled.
       // A run id starts with its time, so string order is start order.
@@ -174,7 +178,9 @@ export function readPart (store) {
           try { outputs[last.number] = JSON.parse(await readRegularFile(path.join(dir, 'runs', runId, 'outputs', `${last.number}.json`), 'utf8')) } catch { /* no output */ }
         }
         const disposition = runResult(run, outputs)
+        const blocking = blockingTests(run).slice(0, 12)
         const summary = {
+          ...(blocking.length ? { blockingTests: blocking } : {}),
           runId: run.runId ?? runId,
           status: run.status ?? null,
           outcome: run.outcome ?? null,

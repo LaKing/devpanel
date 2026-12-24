@@ -9,5 +9,5 @@
  */
 export { SET_SCHEMA, readAnswer } from './stored-results/format.mjs'
 export { claimContents, claimKey, standingClaims } from './stored-results/claims.mjs'
-export { beginTesting, endTesting, liveChecksum, liveModuleDir, sweepTesting, usableRecord, writeRecord } from './stored-results/content.mjs'
+export { beginTesting, endTesting, liveChecksum, liveModuleDir, sweepTesting, usableRecord, writeRecord, writeRecords } from './stored-results/content.mjs'
 export { openStored, rejectScript, statedModules, storedMode, storedSupport, unusableAnswer } from './stored-results/drive.mjs'

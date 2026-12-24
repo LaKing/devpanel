@@ -1,6 +1,6 @@
 # Tactical playbooks
 
-The start dialog offers eight playbooks. Triage uses a coordinator for a short handoff
+The start dialog offers seven playbooks. Triage uses a coordinator for a short handoff
 and an investigator for the technical work and final disposition. Other coordinated
 playbooks may occupy additional worker seats. Every occupied seat has its own
 session and scratch directory.
@@ -12,7 +12,6 @@ advance past a round until every occupied seat has returned a valid result.
 | Analysis | `analyser` | `analyser-2` … `analyser-5` | Combined investigation and actionable issues |
 | Triage | `investigator` | none | Coordinator handoff, precise investigation, direct disposition |
 | Implementation | `implementer` | `auditor-1` … `auditor-4` | Approved changes applied to development source and verified; patch-only delivery selectable |
-| Refactoring | `planner` (also implements) | `auditor-1` … `auditor-4` (first occupied by default) | Simpler structure with preserved functionality |
 | Plan and implement | `planner` (also implements) | `auditor-1` … `auditor-4` | Plan consensus followed by implementation consensus |
 | Deployment | `release-operator` | `verifier-1` … `verifier-4` | Checkpointed staging release and recorded tests (the default `staging` environment), or promotion of the exact successfully staged archive to production |
 | Prompt | `worker` | none | One seat does the whole task; delivered, unreviewed |
@@ -29,7 +28,7 @@ the run stops with its work kept and is resumed once the model answers again
 `fallbackModels`, an allowlist of roster IDs captured in the run snapshot, is still
 validated and recorded, but the server installs no selector that would read it.
 
-Implementation, Plan and implement, and Refactoring default to `apply-to-source`.
+Implementation, Plan and implement, and Prompt default to `apply-to-source`.
 Starting one authorizes engine-owned application at the destination shown in
 readiness/preview. Choose `worktree-diff` to review a patch before applying it.
 Source drift or a changed path under a materialized symlink leaves the patch and
@@ -42,8 +41,8 @@ longer resolve for new runs. Already snapshotted runs retain their own algorithm
 Review of existing material belongs in Analysis.
 
 Default seats (since 2026-09-26): every coordinator is Claude Opus 5.5 (`opus-5-5`)
-at medium effort. The source writer of Implementation, Plan and implement and
-Refactoring (`implementer` / `planner`) is Opus 5.5 at medium, and their `auditor-1`
+at medium effort. The source writer of Implementation and Plan and implement
+(`implementer` / `planner`) is Opus 5.5 at medium, and their `auditor-1`
 is occupied by default with Fable 5.2 (`fable-5-2`, since 2026-12-08; GPT-6.2 Sol before) at medium, so those playbooks are
 independently audited unless a run empties the seat. The audit prompts define what may block: an acceptance
 criterion unmet on a path that ordinary use reaches, a regression, or a new way to lose data or to pass an access
@@ -397,12 +396,14 @@ Use it for
 small, well-specified changes; anything that needs a plan or a second opinion
 belongs in Implementation.
 
-## Refactoring
+## The refactoring intent
 
-`refactoring` reuses the Plan and implement strategy with a refactoring intent,
-not a duplicated phase interpreter. A planner owns the redesign and implementation;
-one independent auditor is occupied by default and more may be assigned. The
-coordinator defines scope and routes reports, not the architecture.
+Refactoring is Plan and implement with the `refactoring` intent, chosen in the start
+dialog or as `runOptions.intent: refactoring`. It is not the default: a run started
+without it gets none of the guidance below. The separate Refactoring playbook, the same
+strategy with this intent preset, was removed on 2026-12-23. The planner owns the
+redesign and implementation; the coordinator defines scope and routes reports, not
+the architecture.
 
 The objective is less unnecessary code, clearer responsibilities and interfaces,
 readable control flow and robust structure while preserving all requested behavior.

@@ -2,7 +2,7 @@
 // names, the checks, the conditions, an acceptance asked for and the authority to act.
 import { acceptanceCovers } from '../run-control.mjs'
 import { fingerprint, candidateProjection } from '../fingerprint.mjs'
-import { gatingResult } from '../baseline-failures.mjs'
+import { gatingResult, requirementMet } from '../baseline-failures.mjs'
 import { isFull } from './check-schedule.mjs'
 
 /** The names the content has before the disk is read: the approved revision, and what a reconciliation merged. */
@@ -72,6 +72,8 @@ export class EngineClosureEvidence {
     // Only the full drive counts: a smoke result never stands in for it.
     const check = this.run.checkResults.filter((c) => c.revision === current && isFull(c)).at(-1) ?? { result: 'unavailable' }
     const requirement = this.snapshot.checks.requirement
+    // A targeted failure left to the full drive stays owed until that drive passes the gate, also when it could not run or is missing.
+    const owed = (this.run.checkHistory ?? []).some((h) => h.revision === current && h.awaitsModules)
     // Failures the unchanged base of the same source revision has too do not
     // block (baseline-known); a new one, or a comparison not made, does.
     // A carried result is judged on the base it was driven on, the run's, not B′.
@@ -79,10 +81,7 @@ export class EngineClosureEvidence {
     const gating = gatingResult(check, gateRun)
     const inherited = check.baselineComparison?.failures ?? null
 
-    const checksSatisfied =
-      requirement === 'none' ? true
-        : requirement === 'optional' ? gating !== 'failed'
-          : gating === 'passed'
+    const checksSatisfied = requirementMet(requirement, gating, owed ? { ...check, unproven: true } : check)
 
     // An acceptance speaks for the content it named (or that content merged onto
     // the source), and only for the failures it named.

@@ -103,7 +103,7 @@ export class EngineRevisionModules {
         for (const member of pool.members.filter((m) => m.project !== own && m.path)) {
           const into = path.join(runDir, 'compose', `${as}-${member.project}`)
           try {
-            const prepared = await composeTree({ project: member.project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, from: root, into, revision: fp.fingerprint, baseline, signal: this.controller.signal })
+            const prepared = await composeTree({ project: member.project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, frameworkShared: pool.frameworkShared, from: root, into, revision: fp.fingerprint, baseline, signal: this.controller.signal })
             readings.push({ project: member.project, inTree: false, reading: await read({ revision: fp.fingerprint, prepared }, `hooks-${as}-${member.project}`) })
           } finally { await fs.rm(into, { recursive: true, force: true }).catch(() => {}) }
         }
@@ -238,8 +238,8 @@ export class EngineRevisionModules {
 
   /**
    * A modules check's hook and subscriber parts (module-hooks.mjs), folded into the drive's
-   * result so it gates and counts for closure as one: an unavailable hook reading makes the
-   * check unavailable; each other project with subscribers gets a drive of its own modules
+   * result so it gates and counts for closure as one (an unavailable hook reading ended the check
+   * before the drive, checkCandidate): each other project with subscribers gets a drive of its own modules
    * tier on its HEAD with the candidate's framework, and a drive that does not pass fails
    * (or leaves unavailable) the whole check. `result.subscribers` keeps each drive.
    */
@@ -251,7 +251,6 @@ export class EngineRevisionModules {
       result.error = [result.error, error].filter(Boolean).join('; ')
       if (result.result === 'passed' || (to === 'failed' && result.result !== 'failed')) result.result = to
     }
-    if (record.hooks?.state === 'unavailable') worse('unavailable', `the pool's hook reader could not read this revision, so the subscribers a hook change affects are unknown: ${record.hooks.error}`)
     const drives = combinedSets(record.affectedModules).subscriberDrives
     if (!Object.keys(drives).length) return
     result.subscribers = []
@@ -266,7 +265,7 @@ export class EngineRevisionModules {
       const into = path.join(common.runDir, 'compose', `drive-${as}-${project}`)
       let drive
       try {
-        const prepared = await composeTree({ project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, from: common.workspacePath, into, revision, baseline: common.baseline, signal: this.controller.signal })
+        const prepared = await composeTree({ project, memberPath: member.path, frameworkCollections: pool.frameworkCollections, frameworkShared: pool.frameworkShared, from: common.workspacePath, into, revision, baseline: common.baseline, signal: this.controller.signal })
         // Another project's tree: an instance of its own, beside the run's (instance-drive.mjs), and its own live records.
         const stored = await this.storedFor(configured, { kind: 'subscriber', root: prepared.tree, projectPath: member.path, reading: `checks/hooks-${as}-${project}/reading.json` })
         const { target } = modulesDrive(configured, { affected: { modules, core: null }, files: [], instanceName: instanceName(this.runId, project), stored: stored.supported ? { ...stored, modules } : null })

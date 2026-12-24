@@ -87,6 +87,12 @@ export function parseRetryAfter (text, now = Date.now()) {
  * Classify a runtime failure. Cancellation is never classified here; callers
  * handle AbortError before asking.
  */
+export function redactDiagnostic (text) {
+  return String(text).replace(/\b(?:Bearer|Basic)\s+[\w+/=.-]+|\bsk-[\w-]+/gi, '[redacted]')
+    .replace(/((?:api[_-]?key|authorization|password|token|secret|cookie)["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s"',}]+)/gi, '$1[redacted]')
+    .replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[redacted]@')
+}
+
 export function classifyFailure (error, { now = Date.now() } = {}) {
   const parts = [error?.message, error?.stderr, error?.stdout, error?.code != null ? `code ${error.code}` : null]
   if (error?.payload) parts.push(JSON.stringify(error.payload).slice(0, 2000))
@@ -126,8 +132,8 @@ export function classifyFailure (error, { now = Date.now() } = {}) {
     // A seat that touched the operator's CLI configuration (config-guard.mjs).
     ...(error?.integrity ? { integrity: error.integrity } : {}),
     // A refusal's words are the failure; the first line of the error is only `codex exited 1`.
-    message: refusal ?? error?.message ?? String(error),
-    evidence: text.slice(0, 1000)
+    message: redactDiagnostic(refusal ?? error?.message ?? String(error)),
+    evidence: redactDiagnostic(text).slice(0, 1000)
   }
 }
 

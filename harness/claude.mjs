@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import { resolveCommand } from '../gui/server/runtime/command.mjs'
 import { runProcess, ProcessError } from '../gui/server/runtime/process.mjs'
-import { NL, installationProbe, probeModels, createLedger, cancelledError, runtimeError, withReap } from './shared.mjs'
+import { providerDetail, NL, installationProbe, probeModels, createLedger, cancelledError, runtimeError, withReap } from './shared.mjs'
 import { WORKER_TOOLS, brokerServers, READ_TOOLS } from './claude/tools.mjs'
 import { credentialState, credentialChange, resolveConnection } from './claude/connection.mjs'
 import { runtimeErrors, runtimeResult, finalResult, streamObserver } from './claude/events.mjs'
@@ -235,7 +235,9 @@ async function invokeOnce ({
     // agent working on a rate-limit bug writes "429" in its answer, and taking
     // that for a provider error would hold a healthy model host-wide.
     const result = events.result ?? finalResult(run.stdout)
-    throw runtimeError(`claude exited ${run.code}`, { code: run.code, stderr: run.stderr.trim().slice(-2000), stdout: runtimeErrors(run.stdout), payload: result ? runtimeResult(result) : null, invocationId,
+    const stdout = runtimeErrors(run.stdout)
+    const detail = providerDetail(result?.is_error && result.result, stdout, run.stderr)
+    throw runtimeError(`claude exited ${run.code}${detail ? ': ' + detail : ''}`, { providerDetail: detail, code: run.code, stderr: run.stderr.trim().slice(-2000), stdout, payload: result ? runtimeResult(result) : null, invocationId,
       credentials: credentialFile ? credentialChange(credentialFile, credentialsAtStart, await credentialState(credentialFile)) : null })
   }
 
@@ -249,7 +251,8 @@ async function invokeOnce ({
   }
 
   if (payload.is_error) {
-    throw runtimeError(`claude reported an error: ${payload.subtype ?? 'unknown'}`, { payload, invocationId,
+    const detail = providerDetail(payload.result, runtimeErrors(run.stdout), run.stderr)
+    throw runtimeError(`claude reported an error: ${payload.subtype ?? 'unknown'}${detail ? ': ' + detail : ''}`, { providerDetail: detail, payload, invocationId,
       credentials: credentialFile ? credentialChange(credentialFile, credentialsAtStart, await credentialState(credentialFile)) : null })
   }
 

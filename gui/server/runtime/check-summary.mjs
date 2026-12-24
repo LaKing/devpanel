@@ -13,7 +13,7 @@ export function checkSummary (check, fullEvidence = null) {
     // A smoke result answers whether the revision boots; only the full drive counts for closure.
     ...(check.tier ? { tier: check.tier, tierNote: check.tier === 'smoke' ? 'Smoke tier: boot and lint only. A failure returns the revision to the author; a pass does not stand in for the full drive, which runs on the approved revision and is what closure counts.'
       : check.tier === 'targeted' ? 'Targeted tier: the named tests and browser scenarios in `targeted`, with their setup commands. A failure returns the revision to the author. Closure reads the wider drive of the approved revision.'
-        : check.tier === 'modules' ? `Modules tier: lint, the candidate loaded into ${check.stageInstance ? 'the run\'s own stage instance (created from the candidate on the run\'s first drive)' : 'the stage instance'}, and the selftests of the affected modules and core directories. Every failure blocks (no base comparison); this is the result closure counts.${check.modules?.extra ? ' The modules in `modules.extra` ran apart: a failure there blocks only with the verdict caused, and incomplete coverage there is no pass.' : ''}`
+        : check.tier === 'modules' ? `Modules tier: lint, the candidate loaded into ${check.stageInstance ? 'the run\'s own stage instance (created from the candidate on the run\'s first drive)' : 'the stage instance'}, and the selftests of the affected modules and core directories. Only identical failures reproduced on the candidate and its base can be inherited; this is the result closure counts.${check.modules?.extra ? ' The modules in `modules.extra` ran apart: a failure there blocks only with the verdict caused, and incomplete coverage there is no pass.' : ''}`
           : 'Full drive: the result closure counts.' } : {}),
     ...(check.targeted ? { targeted: check.targeted } : {}),
     ...(check.targetedDeclined ? { targetedDeclined: check.targetedDeclined } : {}),
@@ -79,6 +79,7 @@ function modulesSummary (check) {
     tested: [...new Set(check.modules.tests.flatMap((t) => t.names ?? t.filters ?? [t.filter]))],
     ...(check.modules.failedFirst?.length ? { failedFirst: check.modules.failedFirst } : {}),
     failed: read.failed, notRun: read.notRun,
+    ...(check.modules.proof ? { proof: check.modules.proof, inheritedFailures: check.modules.inheritedFailures ?? [] } : {}),
     selftestFailures: named.slice(0, 60), ...(named.length > 60 ? { selftestFailuresTotal: named.length } : {}),
     ...(check.modules.reportUnreadable?.length ? { reportUnreadable: check.modules.reportUnreadable } : {}),
     // No module or core directory was affected: no selftest ran, so the gate cannot pass (baseline-failures testedNothing).

@@ -10,6 +10,7 @@ import { runProcess } from './process.mjs'
 import { pinConnection, sshConnection, shellQuote } from './ssh.mjs'
 import { awaitCycle } from '../cycle-gates.mjs'
 import { releaseNotices } from './release-notices.mjs'
+import { pressureNow } from './drive-resources.mjs'
 
 /*
  * The stage instances this panel has on its staging hosts (docs/project-infrastructure.md
@@ -131,7 +132,8 @@ async function clearSlot (file, record, { connection = null, reason, clock }) {
 export async function holdInstance ({ instance, host, kind, ssh = null, connection = null, runId = null, runDir = null, clock = systemClock, signal = null, onWait = null, dir: resultDir = null, pollMs = POLL_MS, slotsDir = null,
   // The full verification (cycle-gates.mjs): a fresh drive asks `gate` before every slot attempt; `held` is the
   // ticket of a drive already admitted (`heldTicket`: its own replacement), which never waits on the cycle.
-  gate = null, heldTicket = null, beforeCycleWait = null }) {
+  gate = null, heldTicket = null, beforeCycleWait = null,
+  pressureLimit = hostSettings().testDrive.pauseNewInstancesAt, readPressure = pressureNow }) {
   const cap = instanceCap(instance)
   const mine = held.get(instance.name)
   if (mine) return { fresh: false, slot: mine.record.slot, cap, waitMs: 0 }
@@ -152,6 +154,7 @@ export async function holdInstance ({ instance, host, kind, ssh = null, connecti
   }
   let ticket = null
   let ownFailures = 0
+  let pressuredSince = null
   try {
     for (;;) {
       if (signal?.aborted) throw aborted()
@@ -166,6 +169,26 @@ export async function holdInstance ({ instance, host, kind, ssh = null, connecti
         ticket = answer.ticket
       }
       const version = slotNotices.version()
+      // On co-located machines memory PSI can defer new instances. Recheck
+      // the freeze on every poll without reserving any new slot or ticket.
+      if (pressureLimit > 0) {
+        const psi = await readPressure()
+        if (psi != null && psi >= pressureLimit) {
+          ticket?.release()
+          ticket = null
+          if (instance.tryOnly) throw Object.assign(new Error('no spare instance during memory pressure'), { code: 'INSTANCE_POOL_FULL' })
+          pressuredSince ??= clock.now()
+          if (clock.now() - pressuredSince >= 90_000) {
+            throw Object.assign(new Error(`memory pressure still high after 90s (PSI some avg10 ${psi}% ≥ ${pressureLimit}%): no new stage instance`), { code: 'MEMORY_PRESSURE' })
+          }
+          if (wait && wait.reason !== 'memory-pressure') await endWait()
+          await beginWait('memory-pressure')
+          await slotNotices.wait([dir], version, pollMs, signal)
+          continue
+        }
+        pressuredSince = null
+        if (wait?.reason === 'memory-pressure') await endWait()
+      }
       const recorded = await slotsOf(dir)
       const records = new Map(await Promise.all(recorded.map(async (slot) => [slot, await readRecord(recordFile(dir, slot))])))
       // An earlier instance of this name goes first: nothing may be created while it stands.
@@ -228,10 +251,10 @@ export async function holdInstance ({ instance, host, kind, ssh = null, connecti
 }
 
 /** The instance came up: its record says since when, for whoever reads the slots. */
-export async function markLive (name, { revision = null, manifests = null, stageMark = null, clock = systemClock } = {}) {
+export async function markLive (name, { revision = null, manifests = null, stageMark = null, baseIdentity = null, clock = systemClock } = {}) {
   const mine = held.get(name)
   if (!mine) return
-  mine.record = { ...mine.record, liveSince: mine.record.liveSince ?? clock.iso(), revision, manifests, stageMark }
+  mine.record = { ...mine.record, liveSince: mine.record.liveSince ?? clock.iso(), revision, manifests, stageMark, ...(baseIdentity ? { baseIdentity } : {}) }
   await fs.writeFile(mine.file, JSON.stringify(mine.record, null, 2)).catch(() => {})
 }
 
@@ -240,6 +263,7 @@ export const liveManifests = (name) => held.get(name)?.record.manifests
 
 /** The host journal's length (sync-records.mjs stageMark) when the held instance's last drive began; undefined when none is held. */
 export const liveStageMark = (name) => held.get(name)?.record.stageMark
+export const liveBaseIdentity = name => held.get(name)?.record.baseIdentity
 
 /** Give a slot back for an instance that was never created: nothing is on the host. */
 export async function releaseInstance (name) {

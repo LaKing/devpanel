@@ -57,7 +57,9 @@ export class EngineFence {
       // so worker `git status/diff/log` keep working, staging does not.
       readOnly: [...(writer ? [] : [ws.path]), ...(repo && !writer ? [repo.worker] : []), ...(repo ? [path.join(repo.engine, 'objects')] : []),
         ...new Set([...roots, ...relatedSnapshots(ws)]), ...(!repo && ws.source?.repository ? [ws.source.repository] : [])],
-      entries: isFile ? [entry] : [],
+      // entries bind after the writable worktree. A directory mount before
+      // its parent would be hidden by that parent.
+      entries: [...(isFile ? [entry] : []), ...(writer ? (ws.base?.headTrees ?? []).map(t => path.join(ws.path, t.path)) : [])],
       panelRoot
     }
   }

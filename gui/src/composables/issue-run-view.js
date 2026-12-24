@@ -45,6 +45,7 @@ export function useIssueRunView (page) {
           ? 'A turn left changes the integrity check could not accept. Inspect changes to keep partial work, confirm a restoration, or abandon the run.'
           : 'Execution was interrupted. Its last outcome is unverified. Abandon this run to keep its work and logs and allow a fresh run, or close the issue.',
       'protocol-repair-exhausted': 'A participant could not produce the required output shape after repeated attempts. Review the responses below.',
+      'checks-repeated': 'The same errors recurred across three approved revisions. The last candidate is retained for inspection, Refresh checks or Continue.',
       'rounds-exhausted': 'The review loop hit its round cap without agreement. The issue stays open.',
       'budget-exhausted': 'A budget ran out. Resume this run with a larger allowance to keep its completed work and sessions.',
       'closure-not-authorised': 'Everything else is satisfied, but the evidence is review-only and this playbook requires verified. Closing is a human decision.',

@@ -140,7 +140,7 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  * @returns { missing: true } when the project has neither an issue directory nor an archive,
  *          else { missing: false, lines } (unreadable and skipped lines, rows by run id, totals last)
  */
-export async function exportRuns ({ issuesDir, project, from = null, to = null, now = Date.now(), jobs = Math.min(4, availableParallelism()) }) {
+export async function exportRuns ({ issuesDir, project, from = null, to = null, verifyBundles = true, now = Date.now(), jobs = Math.min(4, availableParallelism()) }) {
   if (!isProjectId(project)) throw Object.assign(new Error(`not a project id: ${JSON.stringify(project)}`), { code: 'BAD_PROJECT' })
   if (!Number.isInteger(jobs) || jobs < 1 || jobs > MAX_EXPORT_JOBS) throw new RangeError(`jobs must be 1..${MAX_EXPORT_JOBS}`)
   const projDir = path.join(issuesDir, project)
@@ -239,7 +239,7 @@ export async function exportRuns ({ issuesDir, project, from = null, to = null, 
         entries.push({ runId, record: m, where, configHash: m.playbook?.configHash ?? null })
       })
     } else if (sidecar.state === 'absent') report(runsFile, 'missing beside its bundle')
-    if (hasBundle) {
+    if (hasBundle && (verifyBundles || sidecar.state !== 'ok')) {
       let names = null
       try { names = await listBundle(bundle) } catch (e) { report(bundle, e.killed ? 'listing timed out' : e) }
       if (names && sidecar.state === 'ok') {
@@ -329,10 +329,9 @@ export async function exportRuns ({ issuesDir, project, from = null, to = null, 
   }
   rows.sort((a, b) => byCodeUnit(a.runId, b.runId) || byCodeUnit(a.issue, b.issue))
 
-  return {
-    missing: false,
-    lines: [...notes, ...skipped, ...rows, { totals: totalsOf(rows, { unreadable: notes.length, skipped: skipped.length, now, project, from, to, issuesDir }) }]
-  }
+  const totals = totalsOf(rows, { unreadable: notes.length, skipped: skipped.length, now, project, from, to, issuesDir })
+  if (!verifyBundles) totals.archiveRead = 'index only, use --verify-bundles to check bundle membership'
+  return { missing: false, lines: [...notes, ...skipped, ...rows, { totals }] }
 }
 
 function row (loc, { runId, record, configHash }, next, now) {

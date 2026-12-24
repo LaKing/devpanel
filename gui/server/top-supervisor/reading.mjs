@@ -60,8 +60,8 @@ export function readingPart (ts) {
     const issuesByProject = listed ?? Object.fromEntries(await Promise.all(projects.map(async ({ id }) => [id, await ts.tools.listIssues(id)])))
     // A refused start stays on offer once it was offered, until it starts: declined or slow, it keeps its place.
     const refused = { ...ts.state.capacityOffered, ...ts.state.capacityRefused }
-    const { holders, reportLevels, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null } = await ts.tools.readyQueueFacts(issuesByProject, { refused })
-    const queue = await buildReadyQueue({ issuesByProject, holders, reportLevels, moduleConflicts, moduleWaits, recommended, requested, state: ts.state, spending: ts.spending, usage: ts.spending.active ? ts.ledger.usage(ts.clock.now()) : null, ownedIssues: openOwnedIssues(), refused, eligibleSince: ts.state.eligibleSince ?? {}, now: ts.clock.now() })
+    const { holders, reportLevels, codingTrees = {}, modulePools = {}, moduleConflicts = {}, moduleWaits = {}, recommended = {}, requested = null } = await ts.tools.readyQueueFacts(issuesByProject, { refused })
+    const queue = await buildReadyQueue({ issuesByProject, holders, reportLevels, codingTrees, modulePools, moduleConflicts, moduleWaits, recommended, requested, state: ts.state, spending: ts.spending, usage: ts.spending.active ? ts.ledger.usage(ts.clock.now()) : null, ownedIssues: openOwnedIssues(), refused, eligibleSince: ts.state.eligibleSince ?? {}, now: ts.clock.now() })
     ts.state.eligibleSince = Object.fromEntries(queue.rows.filter((row) => row.eligibleSince).map((row) => [`${row.project}/${row.id}`, row.eligibleSince]))
     // Written down beside the reading, never waited for: what issues wait for between triage and coding (handoffs.mjs).
     ts.tools.handoffs?.observe({ queue, recommended, issuesByProject, active: ['active', 'working'].includes(ts.state.status) && !ts.closing, working: ts.state.status === 'working' })

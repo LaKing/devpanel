@@ -15,6 +15,7 @@ import { collectionMatcher, moduleChecksums } from '../modules-tier.mjs'
 import { readRegularFile, writeJson } from '../persistence.mjs'
 import { acquireSourceLocks, releaseSourceLocks } from '../source-lock.mjs'
 import { identityOf, recordProblem, moduleOfRecord } from './format.mjs'
+import { digest } from './dependencies.mjs'
 
 /*
  * One file per module, <pool>/content/<hash>.json beside the module locks. It is no store of results: it never
@@ -137,13 +138,31 @@ async function settleDead (state, { platform, clock }) {
 export async function usableRecord (pool, content, { platform = hostPlatform(), clock = systemClock, handed = null } = {}) {
   return update(pool, content, async (state) => {
     await settleDead(state, { platform, clock })
+    const incompatible = record => {
+      const problem = recordProblem(record)
+      if (problem) return { withheld: problem }
+      if (moduleOfRecord(record) !== content.module) return { withheld: 'the record names another module' }
+      if (content.identity && identityOf(record) !== content.identity) return { withheld: 'the current test inputs differ (module, core or dependencies)', known: record }
+      if (content.closure !== undefined) {
+        if (!content.closure) return { withheld: 'the reader did not bind every reachable dependency to this tree', known: record }
+        const evidence = handed ?? state.written
+        if (evidence?.closure !== content.closure || (!handed && evidence?.recordDigest !== digest(record))) {
+          return { withheld: 'the complete dependency graph or its recorded test inputs differ or are unknown', known: record }
+        }
+      }
+      return null
+    }
     if (handed) {
+      const conflict = incompatible(handed.record)
+      if (conflict) return conflict
       const since = state.voided.find((v) => matches(v, { checksum: content.checksum, identity: identityOf(handed.record) }) && v.at >= handed.testedAt)
       return since ? { withheld: `a check of this content ${since.reason === 'interrupted' ? 'was interrupted' : 'failed'} at ${since.at}`, known: handed.record } : { record: handed.record }
     }
     const live = await liveRecord(content.dir, content.module)
     if (live.state === 'none') return {}
     if (live.state === 'unusable') return { withheld: `testresults.json is not used: ${live.reason}` }
+    const conflict = incompatible(live.record)
+    if (conflict) return conflict
     const mark = state.voided.find((v) => matches(v, { checksum: content.checksum, identity: live.identity }))
     if (mark) return { withheld: `a check of this content ${mark.reason === 'interrupted' ? 'was interrupted' : 'failed'} at ${mark.at}`, known: live.record }
     return { record: live.record }
@@ -224,33 +243,89 @@ export async function liveChecksum (dir, module) {
   return moduleChecksums(files.map(({ rel }, i) => ({ path: `${module}/${rel}`, mode: hashed[i].mode, contentHash: hashed[i].contentHash })), [module.split('/')[0]])[module] ?? null
 }
 
-/**
- * Write one delivered pass into the live source: `{ written: true }` or `{ skipped: reason }`. Only when the live
- * module holds the tested bytes, git ignores the file there, and no check of that content failed since. The bytes
- * are prepared inside the repository's Git directory, so no untracked file ever shows, and published by one rename.
- */
-export async function writeRecord (pool, { module, dir, checksum, record, testedAt }, { runId, clock = systemClock, lockWaitMs = 30_000 }) {
-  const linked = await linkedModule(dir)
-  if (linked) return { skipped: linked }
-  if (!await fs.stat(dir).then((s) => s.isDirectory(), () => false)) return { skipped: 'the module is not in the live source' }
-  const git = async (...args) => (await exec('git', ['-C', dir, ...args])).stdout.trim()
-  const common = await fs.realpath(await git('rev-parse', '--path-format=absolute', '--git-common-dir'))
-  const locks = await acquireSourceLocks([common], { purpose: 'stored-results', runId, clock, waitMs: lockWaitMs })
+// A drive can report many passes with the same dependencies. Resolve the
+// repositories once, lock them together in source-lock order and hash each
+// input once while those locks are held. No hash survives a publication.
+export async function writeRecords (pool, records, { runId, clock = systemClock, lockWaitMs = 30_000 }) {
+  const sources = new Map()
+  const source = async (dir, module) => {
+    const key = dir + '\0' + module
+    if (sources.has(key)) return sources.get(key)
+    const linked = await linkedModule(dir)
+    if (linked) throw new Error(linked)
+    if (!await fs.stat(dir).then(s => s.isDirectory(), () => false)) throw new Error('the module is not in the live source')
+    const { stdout } = await exec('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
+    const live = { dir, module, common: await fs.realpath(stdout.trim()) }
+    sources.set(key, live)
+    return live
+  }
+  const plans = []
+  for (const row of records) {
+    try {
+      const problem = publicationProblem(row)
+      if (problem) { plans.push({ skipped: problem }); continue }
+      const root = await source(row.dir, row.module)
+      const dependencies = []
+      const isFramework = collectionMatcher(row.framework?.collections)
+      for (const [module, checksum] of row.inputs ?? []) {
+        const project = isFramework(module.split('/')[0]) ? row.framework.path : row.projectPath
+        const dir = await liveModuleDir(project, module)
+        dependencies.push({ source: await source(dir, module), checksum })
+      }
+      plans.push({ row, root, dependencies })
+    } catch (error) { plans.push({ skipped: error.message }) }
+  }
+  const locks = await acquireSourceLocks([...sources.values()].map(s => s.common), { purpose: 'stored-results', runId, clock, waitMs: lockWaitMs })
   try {
-    return await update(pool, { module, dir }, async (state) => {
-      const content = { checksum, identity: identityOf(record) }
-      const newer = state.voided.find((v) => matches(v, content) && v.at >= testedAt)
-      if (newer) return { skipped: `a later check of this content ${newer.reason === 'interrupted' ? 'was interrupted' : 'failed'} at ${newer.at}` }
-      if (await liveChecksum(dir, module) !== checksum) return { skipped: 'the module in the live source is not the one that was tested' }
-      if (!await exec('git', ['-C', dir, 'check-ignore', '-q', RESULT_FILE]).then(() => true, () => false)) return { skipped: `git does not ignore ${RESULT_FILE} there, so the file would become source` }
-      const prepared = path.join(common, `devpanel-${crypto.randomUUID()}.${RESULT_FILE}`)
-      try {
-        await fs.writeFile(prepared, JSON.stringify(record, null, 2) + '\n', { mode: 0o644, flag: 'wx' })
-        await fs.rename(prepared, path.join(dir, RESULT_FILE))
-      } finally { await fs.rm(prepared, { force: true }) }
-      state.voided = state.voided.filter((v) => !matches(v, content))
-      state.written = { ...content, at: clock.iso(), runId }
-      return { written: true }
-    })
+    const results = []
+    for (const plan of plans) {
+      results.push(plan.skipped ? plan : await publish(pool, plan, runId, clock).catch(error => ({ skipped: error.message })))
+    }
+    return results
   } finally { await releaseSourceLocks(locks) }
+}
+
+export async function writeRecord (pool, row, options) {
+  return (await writeRecords(pool, [row], options))[0]
+}
+
+function publicationProblem ({ module, identity, record, testedAt, closure, inputs, projectPath }) {
+  const problem = recordProblem(record)
+  if (problem || moduleOfRecord(record) !== module) return problem ?? 'the record names another module'
+  if (identity && identity !== identityOf(record)) return 'the record differs from the tested input identity'
+  if (closure !== undefined && (!identity || !/^[0-9a-f]{64}$/.test(closure) || !Array.isArray(inputs))) return 'missing dependency evidence'
+  if (inputs !== undefined && (!Array.isArray(inputs) || !path.isAbsolute(projectPath ?? '') ||
+      inputs.some(pair => !Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' ||
+        pair[0].split('/').length !== 2 || pair[0].split('/').some(s => !s || s === '.' || s === '..') ||
+        !/^sha256:[0-9a-f]{64}$/.test(pair[1])))) return 'invalid dependency evidence'
+  if (!Number.isFinite(Date.parse(testedAt))) return 'missing test time'
+  return null
+}
+
+const readChecksum = source => (source.reading ??= liveChecksum(source.dir, source.module))
+
+async function publish (pool, { row, root, dependencies }, runId, clock) {
+  const { module, dir, checksum, record, testedAt, closure } = row
+  const { common } = root
+  return update(pool, { module, dir }, async (state) => {
+    const content = { checksum, identity: identityOf(record) }
+    const previous = state.written
+    if (previous?.checksum === checksum && previous.identity === content.identity && previous.closure === closure &&
+        Date.parse(previous.testedAt) > Date.parse(testedAt)) return { skipped: 'a more recent test already published a result' }
+    const newer = state.voided.find((v) => matches(v, content) && v.at >= testedAt)
+    if (newer) return { skipped: `a later check of this content ${newer.reason === 'interrupted' ? 'was interrupted' : 'failed'} at ${newer.at}` }
+    if (await readChecksum(root) !== checksum) return { skipped: 'the module in the live source is not the one that was tested' }
+    for (const input of dependencies) {
+      if (await readChecksum(input.source) !== input.checksum) return { skipped: 'the live dependency ' + input.source.module + ' differs from the one tested' }
+    }
+    if (!await exec('git', ['-C', dir, 'check-ignore', '-q', RESULT_FILE]).then(() => true, () => false)) return { skipped: `git does not ignore ${RESULT_FILE} there, so the file would become source` }
+    const prepared = path.join(common, `devpanel-${crypto.randomUUID()}.${RESULT_FILE}`)
+    try {
+      await fs.writeFile(prepared, JSON.stringify(record, null, 2) + '\n', { mode: 0o644, flag: 'wx' })
+      await fs.rename(prepared, path.join(dir, RESULT_FILE))
+    } finally { await fs.rm(prepared, { force: true }) }
+    state.voided = state.voided.filter((v) => !matches(v, content))
+    state.written = { ...content, testedAt, at: clock.iso(), runId, ...(closure ? { closure, recordDigest: digest(record) } : {}) }
+    return { written: true }
+  })
 }

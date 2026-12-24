@@ -22,6 +22,20 @@ const failed = (code = 1, stderr = 'ps: failed') => ({ ok: false, code, stdout: 
 export default async function (t) {
   const platformBefore = process.platform
 
+  t.section('drive metrics use the selected platform and tolerate missing counters')
+  {
+    const calls = []
+    const linux = platformFor('linux', { readFile: async file => {
+      calls.push(file)
+      if (file.endsWith('memory')) throw Error('no PSI')
+      return file
+    } })
+    t.eq('pressure alone', await linux.memoryStats({ pressureOnly: true }), { psi: '' })
+    t.eq('no other counters on admission', calls, ['/proc/pressure/memory'])
+    t.eq('missing PSI preserves both other readings', await linux.memoryStats(), { mem: '/proc/meminfo', vm: '/proc/vmstat', psi: '' })
+    for (const id of ['darwin', 'win32']) t.eq(id + ' has no Linux counters', await platformFor(id).memoryStats(), {})
+  }
+
   t.section('linux, against this host (verbatim probes)')
   if (process.platform !== 'linux') t.skip('the real /proc probes', 'not linux')
   else {

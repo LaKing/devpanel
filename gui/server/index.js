@@ -14,6 +14,7 @@ import * as issues from './issues.js'
 import { createNotifier } from './notifications/notifier.mjs'
 import { webPushTransport } from './notifications/webpush.mjs'
 import { createIssue, IssueError, listProjects } from './issues.js'
+import { createDeliveryHealth } from './delivery-health.mjs'
 import { certDir, logDir } from './project-path.mjs'
 import { loadToken, requireToken, socketAuth, tokenFile } from './auth.mjs'
 import { localLogin, localLoginMiddleware } from './local-login.mjs'
@@ -166,6 +167,11 @@ const resumingActor = (req) => req.actor ?? ((typeof req.body?.actor === 'string
 
 app.get('/api/projects', route(async (_req, res) => {
   res.json(await listProjects())
+}))
+
+const deliveryHealth = createDeliveryHealth({ issuesDir: issues.ISSUES_DIR, listProjectIds: issues.listProjectIds })
+app.get('/api/delivery-health', route(async (_req, res) => {
+  res.set('Cache-Control', 'no-store').json(await deliveryHealth())
 }))
 
 Object.assign(ctx, { app, route, resumingActor })

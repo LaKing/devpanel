@@ -48,6 +48,7 @@ export const api = {
   runProjectAction: (project, action) => request(`/api/projects/${enc(project)}/actions/${enc(action)}`, { method: 'POST' }),
   actionOperation: (project, operationId, after = 0) => request(`/api/projects/${enc(project)}/actions/operations/${enc(operationId)}?after=${after}`),
   stopProjectAction: (project, operationId) => request(`/api/projects/${enc(project)}/actions/operations/${enc(operationId)}/stop`, { method: 'POST' }),
+  deliveryHealth: () => request('/api/delivery-health'),
   supervisor: () => request('/api/supervisor'),
   supervisorStatus: () => request('/api/supervisor/status'),
   /** The supervisor's chat: older messages a page at a time (ending before index `before`), one message whole. */

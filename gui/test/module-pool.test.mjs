@@ -22,6 +22,10 @@ export default async function (t) {
     await fs.writeFile(path.join(dir('framework-project'), '@c', 'README.md'), 'not a module\n')
     await fs.mkdir(path.join(dir('instance-a-project'), 'a-modules', 'm'), { recursive: true })
     await fs.symlink(path.join(dir('framework-project'), '@c'), path.join(dir('instance-a-project'), '@c'))
+    // Beside its collections an instance links the framework's core; a link to anything else is its own affair.
+    await fs.mkdir(path.join(dir('framework-project'), 'core'))
+    await fs.symlink(path.join(dir('framework-project'), 'core'), path.join(dir('instance-a-project'), 'core'))
+    await fs.symlink(root, path.join(dir('instance-a-project'), 'elsewhere'))
     await fs.mkdir(path.join(dir('instance-b-project'), 'b-modules', 'n'), { recursive: true })
     await fs.mkdir(path.join(dir('standalone-project'), 's-modules', 'q'), { recursive: true })
     const projects = new Map([
@@ -49,6 +53,7 @@ export default async function (t) {
       t.eq('a framework module reached through an instance\'s link belongs to the framework, so one lock key serves every member', fromInstance.modules.get('@c/x').owner, 'framework-project')
       t.eq('read from any member, the pool is the same', poolRecord(fromFramework).owners, owners)
       t.eq('the framework\'s collections and its hook reader are the pool\'s', [fromInstance.frameworkCollections, fromInstance.hookReader], [['@*'], { run: 'read-hooks' }])
+      t.eq('and what an instance links from the framework beside them', [fromInstance.frameworkShared, fromFramework.frameworkShared], [['core'], ['core']])
       t.eq('nothing ambiguous or unreadable', [fromInstance.ambiguous, fromInstance.unreadable], [[], []])
       const alone = await poolOf('standalone-project', { projects, resolvePath })
       t.eq('a pool of its own has its own modules and no framework', [alone.framework, poolRecord(alone).owners], [null, { 's-modules/q': 'standalone-project' }])

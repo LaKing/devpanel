@@ -1,3 +1,4 @@
+import { interruptedModuleProof, provenInheritance } from './module-proof.mjs'
 import { isSuiteLevel } from './baseline-failures/selftest-report.mjs'
 export { commandOutput, outputParts, failureFingerprints, failureIdentities, compareFailures } from './baseline-failures/output.mjs'
 export { SELFTEST_REPORT, isSelftestReport, selftestReport, isSuiteLevel, selftestEntries, selftestStates, failedSelftests, skippedSelftests, passedSelftests, readReport, unfinishedSuites, compareSelftestReports } from './baseline-failures/selftest-report.mjs'
@@ -39,12 +40,12 @@ export { SELFTEST_REPORT, isSelftestReport, selftestReport, isSuiteLevel, selfte
  * on it (`checks-inconclusive`) instead of giving the author a round, and Refresh checks drives a fresh base,
  * since an unfinished base is never kept or cached (engine.checkCandidate).
  *
- * The modules tier has no base, and its like case is `unreadableReportOnly`: the same stop, for the same reason.
+ * A modules drive can lose its report or its comparison with the saved base. Both need fresh checks.
  * Before this, three runs of 2026-11-07 whose every command and test passed gave their author a round for a
  * report line the staging script did not print, and ended `checks-failed-unchanged`.
  */
 export function inconclusiveBase (check, run) {
-  if (unreadableReportOnly(check)) return true
+  if (unreadableReportOnly(check) || interruptedModuleProof(check)) return true
   const selftest = check?.baselineComparison?.selftest
   if (selftest?.verdict !== 'not-made' || !selftest.baseUnfinished) return false
   return gatingResult({ ...check, baselineComparison: { ...check.baselineComparison, selftest: null } }, run) === 'passed'
@@ -124,14 +125,29 @@ const selftestBlocks = (check) => ['new-failures', 'not-made'].includes(check?.b
  * pass. `result` itself always stays what ran.
  */
 export function gatingResult (check, run) {
-  // The modules tier has no base: a failure blocks, and so does a failed test or an
-  // unreadable report behind a passing exit (execution-contract.md "The modules tier").
-  if (check?.tier === 'modules' || (check?.tier === 'targeted' && check.modules)) return check.result === 'passed' && modulesReportBlocks(check) ? 'failed' : check?.result
+  if (check?.tier === 'modules' || (check?.tier === 'targeted' && check.modules)) {
+    const inherited = check.modules?.inheritedFailures
+    if (inherited?.length) {
+      if (check.tier !== 'modules' || !provenInheritance(check, run) || modulesReportBlocks(check) ||
+          check.subscribers?.some(s => s.gating !== 'passed')) {
+        return check.result === 'passed' ? 'failed' : check.result
+      }
+      return 'passed'
+    }
+    return check.result === 'passed' && (modulesReportBlocks(check) || check.modules?.proof?.state === 'inherited') ? 'failed' : check.result
+  }
   if (check?.result === 'passed') return selftestBlocks(check) ? 'failed' : 'passed'
   if (check?.result !== 'failed') return check?.result
   const f = check.baselineComparison?.failures
   return f?.verdict === 'baseline-known' && Boolean(f.sourceRevision) && f.sourceRevision === run?.workspace?.baseCommit && !selftestBlocks(check) ? 'passed' : 'failed'
 }
+
+/**
+ * Whether the checks requirement is met. An optional check blocks only when it failed, or when it is `unproven`: it owes an
+ * answer about this content that it could not give (its hook subscribers are unknown, or a failure left to it was not run).
+ */
+export const requirementMet = (requirement, gating, check) =>
+  requirement === 'none' || gating === 'passed' || (requirement === 'optional' && gating !== 'failed' && !check?.unproven)
 
 /**
  * In words, which condition made `gatingResult` anything but passed, or null
@@ -153,7 +169,9 @@ export function gateReason (check, run) {
     else if (check.modules?.reportUnreadable?.some((r) => r.noTestRan)) parts.push('the drive tested nothing: the selftest report shows no test that ran')
     else if (testedNothing(check)) parts.push('the drive tested nothing: no module or core directory was affected, so no selftest ran and no report was read')
     else if (check.modules?.reportUnreadable?.length) parts.push(`selftest report unreadable: ${check.modules.reportUnreadable.map((r) => `${r.command} (${r.error})`).join(', ')}`)
-    return parts.join('; ') + ' (the modules tier has no base: every failure blocks)'
+    const interrupted = interruptedModuleProof(check)
+    if (interrupted) parts.push(interrupted)
+    return parts.join('; ') + ' (no base proof of an identical failure)'
   }
   const parts = []
   const f = check.baselineComparison?.failures

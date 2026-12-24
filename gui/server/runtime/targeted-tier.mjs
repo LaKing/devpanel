@@ -1,5 +1,6 @@
-import { isSelftestReport, isSuiteLevel, readReport, selftestStates } from './baseline-failures.mjs'
-import { collectionMatcher } from './modules-tier.mjs'
+import { isSelftestReport, isSuiteLevel, selftestEntries, selftestStates } from './baseline-failures.mjs'
+import { collectionMatcher, printedReport } from './modules-tier.mjs'
+import { baseRefutes } from './module-proof.mjs'
 
 /*
  * Which tests a repair revision's targeted tier runs (`tiers.targeted`,
@@ -51,7 +52,7 @@ export const namedFailuresOf = (check) => {
   const selftest = check?.baselineComparison?.selftest
   return [...(check?.modules?.selftestFailures ?? []), ...(selftest?.newFailures ?? []), ...(selftest?.unjudged ?? [])]
     // A module the stored-results answer failed names no test that could be run by name.
-    .filter((f) => !f.fromAnswer).map(({ command, test, module, modules }) => ({ command, test, ...(modules ? { modules } : module ? { module } : {}) }))
+    .filter((f) => !f.fromAnswer).map(({ command, test, module, modules, treeWide }) => ({ command, test, ...(modules ? { modules } : module ? { module } : {}), ...(treeWide ? { treeWide } : {}) }))
 }
 
 /**
@@ -82,6 +83,26 @@ export function selectTargeted ({ target, run, revision }) {
   for (const f of run.outstandingFindings ?? []) {
     if (f.blocking === true && f.failingTests?.length) sources.push({ from: 'finding', id: f.id, tests: f.failingTests })
   }
+  // Fill spare capacity with recent failures in the affected modules only.
+  // Never displace a required test or resurrect a superseded full drive.
+  const relevant = new Set(revisions[at].affectedModules?.modules ?? [])
+  if (declared.test && relevant.size) {
+    const chosen = new Set(sources.flatMap(s => s.tests))
+    const scenarios = new Set(sources.flatMap(s => s.scenarios ?? []))
+    const recent = []
+    const history = (run.checkHistory ?? []).filter(h => h.revision !== revision && h.tier === 'modules').slice(-3).reverse()
+    for (const h of history) {
+      if (h.gating === 'passed') break
+      if (h === drive || h.gating !== 'failed' || h.inconclusive) continue
+      for (const f of h.namedFailures ?? []) {
+        if (chosen.size + scenarios.size >= (declared.maxTests ?? DEFAULT_MAX_TESTS)) break
+        if (!relevant.has(f.module) || !usableTestName(f.test) || chosen.has(f.test)) continue
+        chosen.add(f.test)
+        recent.push(f.test)
+      }
+    }
+    if (recent.length) sources.push({ from: 'recent-module-failures', tests: recent })
+  }
   const names = [...new Set(sources.flatMap((s) => s.tests))].sort()
   const scenarios = [...new Set(sources.flatMap((s) => s.scenarios ?? []))].sort()
   if (!names.length && !scenarios.length) return { declined: { reason: 'no-named-tests' } }
@@ -89,6 +110,62 @@ export function selectTargeted ({ target, run, revision }) {
   if (unusable.length) return { declined: { reason: 'unusable-name', names: unusable.slice(0, 10).map((name) => String(name).slice(0, MAX_NAME_LENGTH)) } }
   if (names.length + scenarios.length > (declared.maxTests ?? DEFAULT_MAX_TESTS)) return { declined: { reason: 'too-many', names: [...names, ...scenarios].slice(0, 10) } }
   return { tests: names, ...(scenarios.length ? { scenarios } : {}), sources }
+}
+
+/** The signature an earlier modules drive recorded for each of its failed tests that scan the whole tree. */
+function knownTreeWide (drive) {
+  const { moduleProof: proof, inheritedFailures = [], namedFailures = [], failurePattern } = drive
+  // The proof lists its signatures in the order of the drive's failures. A comparison that was interrupted leaves
+  // no pattern (repeated-checks.mjs), and then they are the only record of how the test failed.
+  const signed = (failures) => failures.map((f, i) => [f, proof?.signatures?.length === failures.length ? proof.signatures[i] : null])
+  return new Map([...signed(inheritedFailures), ...signed(namedFailures).map(([f, signature]) => [f, failurePattern?.signatures?.[f.test] ?? signature])]
+    .filter(([f, signature]) => f.treeWide && signature).map(([f, signature]) => [f.test, signature]))
+}
+
+/**
+ * Whether a failed targeted drive leaves its answer to the modules drive of the same revision (execution-contract.md
+ * "The modules tier"). A test that scans the whole tree can fail on files this run never touched, and only the modules
+ * drive compares with the base, so an author round cannot settle it. True only when every failure is such a test, failed
+ * the same way (`pattern`, repeated-checks.mjs: null for anything but a complete drive with readable failures) in the
+ * run's latest modules drive, and that drive's comparison did not see it pass on the base. It waives nothing: the
+ * modules drive gates the revision with its own result, and must show each of these tests as run (`unprovenOwed`).
+ */
+export function awaitsModulesDrive ({ check, pattern, history = [] }) {
+  const failures = check.modules?.selftestFailures ?? []
+  if (check.tier !== 'targeted' || check.result !== 'failed' || !pattern?.signatures || !failures.length) return false
+  if (check.targeted?.missing?.length || check.targeted?.missingScenarios?.length) return false
+  // The latest one, usable or not: evidence of a drive before one that could not run may be out of date.
+  const earlier = history.findLast((h) => h.tier === 'modules' && h.result !== 'not-run')
+  if (!['passed', 'failed'].includes(earlier?.result)) return false
+  const known = knownTreeWide(earlier)
+  return failures.every((f) => known.has(f.test) && known.get(f.test) === pattern.signatures[f.test] && !baseRefutes(earlier.moduleProof, f.test))
+}
+
+/**
+ * The tests a failed targeted drive of `revision` left to its modules drive that this drive does not show as run. Each of
+ * them must have run, for the same module, on every thread the targeted report has it on: a thread that is gone would take
+ * its failure along. A targeted report that can no longer be read proves none of them. The filters of a modules drive select by module, and which tree-wide tests it adds is the candidate's
+ * own declaration: without this, a revision that takes its failing test out of that selection would pass the gate.
+ */
+export async function unprovenOwed ({ runDir, target, check, history = [], revision }) {
+  const owed = history.findLast((h) => h.revision === revision && h.awaitsModules)?.namedFailures ?? []
+  if (!owed.length) return []
+  const earlier = history.findLast((h) => h.revision === revision && h.awaitsModules)
+  const read = async (of) => {
+    const rows = []
+    for (const { id, report } of target.commands ?? []) if (isSelftestReport(report)) rows.push(...selftestEntries(await printedReport(runDir, of, id), { threads: true }))
+    return rows
+  }
+  const place = (e) => JSON.stringify([e.test, e.module, e.thread ?? null])
+  // The history keeps the directory of a check and not its commands, and a selftest command prints a report only when it ran.
+  const left = await read({ dir: earlier.dir, commands: (target.commands ?? []).map(({ id }) => ({ id, passed: true })) })
+  const now = await read(check)
+  const ran = (e) => e.state === 'PASS' || e.state === 'FAIL'
+  return owed.map((f) => f.test).filter((test) => {
+    const rows = now.filter((e) => e.test === test)
+    const places = left.filter((e) => e.test === test).map(place)
+    return !places.length || !rows.length || !rows.every(ran) || !places.every((p) => rows.some((e) => place(e) === p))
+  })
 }
 
 /** Inspect the selected commands' evidence, including browser-only module repairs. */
@@ -106,15 +183,16 @@ export async function namedCheckEvidence ({ runDir, target, check, selection }) 
 
 /**
  * The named tests the drive's selftest reports do not show as run (passed or
- * failed): a filter that matched nothing must not read as a pass.
+ * failed): a filter that matched nothing must not read as a pass. A failed command's
+ * report counts too, or a test that ran and failed would be told as missing beside its failure.
  */
 export async function missingNamedTests ({ runDir, target, check, tests }) {
   const ran = new Set()
   for (const { id, report } of [...(target.commands ?? []), ...(target.finallyCommands ?? [])]) {
     if (!isSelftestReport(report)) continue
-    const read = await readReport(runDir, check, id)
-    if (!read.report) continue
-    for (const [test, state] of selftestStates(read.report).state) if (state !== 'SKIP') ran.add(test)
+    const printed = await printedReport(runDir, check, id)
+    if (!printed) continue
+    for (const [test, state] of selftestStates(printed).state) if (state !== 'SKIP') ran.add(test)
   }
   return tests.filter((test) => !ran.has(test))
 }

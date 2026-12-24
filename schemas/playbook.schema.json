@@ -141,7 +141,7 @@
         "type": "string",
         "minLength": 1
       },
-      "description": "Optional roster allowlist for automatic quota substitutions. Omitted preserves default selection; an empty list disables substitution. Does not change the initially assigned seats."
+      "description": "Explicit list of verified alternatives for numbered auditor seats on quota exhaustion. Omit or leave empty to disable automatic substitution."
     },
     "checks": {
       "type": "object",
@@ -245,6 +245,24 @@
       "additionalProperties": false,
       "description": "Per-playbook workspace choices. The base, symlink policy and isolation may be chosen here; clean-base rules are the strategy's.",
       "properties": {
+        "codingHeadTrees": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "Project-only. During isolated coding runs on a working-tree base, keep these plain directories read-only at HEAD while their Git tree id matches.",
+          "items": {
+            "type": "object",
+            "required": ["path", "tree"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "pattern": "^[a-zA-Z0-9_@-][a-zA-Z0-9_@.-]*(/[a-zA-Z0-9_@-][a-zA-Z0-9_@.-]*)*$" },
+              "tree": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" }
+            }
+          }
+        },
+        "allowUntracked": {
+          "type": "boolean",
+          "description": "Set false to refuse a working-tree snapshot with untracked paths outside workspace exclusions and tooling mounts."
+        },
         "base": {
           "oneOf": [
             {
@@ -697,7 +715,7 @@
               "properties": { "finallyCommands": { "contains": { "required": ["report"] } } }
             }
           ],
-          "description": "The modules tier (docs/project-infrastructure.md \"The modules tier\"): the per-revision check of coding playbooks on a Boilerplate project. Each drive runs, in this order: lint of the revision's changed .mjs/.vue files, load of the candidate into the stage instance, restart, readiness, one `test` command per affected module and per core directory (and one `browser` command per affected module when declared), then finallyCommands. No base drive and no baseline comparison: a failing affected-module test blocks the revision. In base-instance mode (no `instance`) a drive holds every drive slot of its stage host; with `instance` the tier runs on an instance of the run's own. The test slot or a finalizer must declare `report: selftest`; a passing drive whose report names a failed test, or shows none, gates failed. No declared id may be a generated `<test.id>-<n>` or `<browser.id>-<n>`.",
+          "description": "The modules tier (docs/project-infrastructure.md \"The modules tier\"): the per-revision check of coding playbooks on a Boilerplate project. Each drive runs, in this order: lint of the revision's changed .mjs/.vue files, load of the candidate into the stage instance, restart, readiness, one `test` command per affected module and per core directory (and one `browser` command per affected module when declared), then finallyCommands. The gate can inherit identical failures reproduced by named tests on the candidate and its saved base. In base-instance mode (no `instance`) a drive holds every drive slot of its stage host; with `instance` the tier runs on an instance of the run's own. The test slot or a finalizer must declare `report: selftest`; a passing drive whose report names a failed test, or shows none, gates failed. No declared id may be a generated `<test.id>-<n>` or `<browser.id>-<n>`.",
           "properties": {
             "collections": {
               "type": "array",
@@ -715,6 +733,10 @@
                 "approved"
               ],
               "description": "When the tier drives. every-revision (default, also when absent): each recorded revision, beside its reviews. approved: decided on the findings the round's reviews hold when the engine decides whether to launch it, only when every occupied reviewer approved or every substantial finding is marked awaitsCheck; a round whose reviews hold a finding of their own is not driven and the author's next turn begins at once, a drive for an all-awaitsCheck round approves nothing (the re-review may still reject the revision), and a failure of the drive returns the author. Only a final round with mixed findings (an ordinary blocker and at least one awaitsCheck finding) records driveNotRun.reason rejected-round; a final round with only ordinary blockers starts no drive and records no driveNotRun. Module locks are still taken with each revision before review. Refuses strategies whose shape cannot serve it (R0-R7, execution-contract.md \"The modules tier\"). On a playbook target it may stand here or as the target's timing, never as two different values."
+            },
+            "verifyDependencyClosure": {
+              "type": "boolean",
+              "description": "Supply stored test records only with matching evidence for the entire reachable graph from the pool reader. Missing or incomplete readings force fresh tests. The framework still decides whether the tests and mode match."
             },
             "rootFilter": {
               "type": "string",
@@ -880,6 +902,11 @@
                       "minimum": 1
                     }
                   }
+                },
+                "baseIdentity": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Optional read-only command on the instance host. Its stable nonempty output identifies the running base service and its release for module and targeted checks. A change invalidates in-flight evidence."
                 },
                 "syncDependencies": {
                   "type": "object",

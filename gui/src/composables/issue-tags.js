@@ -17,6 +17,7 @@ export const BLOCKED_TEXT = {
   'delivery-failed': 'delivery failed',
   'preflight-refused': 'preflight refused',
   'closure-conditions-unmet': 'not closeable',
+  'checks-repeated': 'same tests still failing',
   'checks-inconclusive': 'base unfinished',
   'task-incomplete': 'task incomplete'
 }

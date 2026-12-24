@@ -6,11 +6,13 @@ import path from 'node:path'
 
 import { isSelftestReport, selftestEntries, selftestReport } from '../baseline-failures/selftest-report.mjs'
 import { RESULTS_SLOT, exitedOnItsOwn, moduleChecksums, revisionFiles } from '../modules-tier.mjs'
+import { headTreeConflict } from '../head-trees.mjs'
 import { readRegularFile } from '../persistence.mjs'
 import { shellQuote } from '../ssh.mjs'
 import { claimContents, claimKey } from './claims.mjs'
+import { dependencyClosure, onStageBase, publicationInputs } from './dependencies.mjs'
 import { beginTesting, endTesting, liveModuleDir, trackedResults, usableRecord } from './content.mjs'
-import { figuresOf, readAnswer, resultSet } from './format.mjs'
+import { figuresOf, identityOf, readAnswer, resultSet } from './format.mjs'
 
 /**
  * Whether the tier's test command takes stored results: `{ supported, script?, reason? }`. The command names its
@@ -89,13 +91,16 @@ const sum = (values) => ({ ms: values.reduce((n, v) => n + (v ?? 0), 0), unknown
  */
 export async function openStored ({ stored, entries, target, result, dir, runDir, runId, clock, signal, platform, onWait }) {
   const checksums = moduleChecksums(revisionFiles(entries), stored.collections)
+  const closureOf = target.modules.verifyDependencyClosure && stored.mode === 'results' ? dependencyClosure(stored, checksums) : null
   const contents = await Promise.all(contentsOf(stored, checksums).map(async (c) => ({ ...c, dir: await liveModuleDir(stored.projectPath, c.module),
+    ...(closureOf ? { closure: closureOf(c.module) } : {}),
     // The reader's identity counts for these bytes only: the same module of the same checksum.
     identity: stored.contents?.[c.module]?.checksum === c.checksum ? stored.contents[c.module].identity : null })))
   const commandId = `${target.modules.test.id}-1`
   const voids = stored.kind !== 'diagnostic'
   // Whether an interruption may remove live files: a drive of named tests only where the tester's word bounds what it touched.
   const removable = !['targeted', 'proof'].includes(stored.kind) || Boolean(stored.attribution?.modules.every((m) => m in checksums))
+  const mayRemove = module => removable && !headTreeConflict(stored.headTrees, [module])
   const state = { claim: null, mark: null, record: null, startedAt: null, supplied: [], handed: new Map(), withheld: [], known: new Map(), waited: null, answer: null, problem: null }
   const notRun = async (command, why) => {
     const log = `${command.id}.log`
@@ -107,6 +112,11 @@ export async function openStored ({ stored, entries, target, result, dir, runDir
     covers: (command) => command.id === commandId,
 
     async run (command, once, put) {
+      // The instance is acquired after openStored. Bind the environment
+      // before joining another drive's claim or reading any live records.
+      if (closureOf && target.stageInstance?.baseIdentity) {
+        for (const c of contents) c.closure = onStageBase(c.closure, result.stageInstance?.baseIdentity)
+      }
       const wait = { id: crypto.randomUUID(), from: null }
       state.claim = await claimContents(contents, { holder: { runId, kind: stored.kind }, signal, onWait: async ({ phase, holders }) => {
         const said = { id: wait.id, host: result.driveSlot?.host ?? null, reason: 'module-content', dir: result.dir }
@@ -134,7 +144,7 @@ export async function openStored ({ stored, entries, target, result, dir, runDir
           const file = await put(resultSet(state.supplied))
           filled = { ...command, run: command.run.replace(RESULTS_SLOT, () => shellQuote(file)) }
         }
-        if (voids) state.mark = await beginTesting(stored.pool, contents.map((c) => ({ ...c, remove: removable })), { runId, clock, platform })
+        if (voids) state.mark = await beginTesting(stored.pool, contents.map((c) => ({ ...c, remove: mayRemove(c.module) })), { runId, clock, platform })
         state.startedAt = clock.iso()
         state.record = await once(filled)
       } catch (error) {
@@ -146,6 +156,22 @@ export async function openStored ({ stored, entries, target, result, dir, runDir
       }
       const stdout = await fs.readFile(path.join(dir, `${command.id}.stdout`), 'utf8').catch(() => '')
       state.answer = readAnswer(stdout, stored.mode === 'results' ? state.supplied : [])
+      if (state.answer.state === 'valid' && stored.mode === 'results') {
+        const wanted = new Map(contents.map(c => [c.module, c.identity]))
+        for (const [module, record] of state.answer.records) {
+          // A triage can list a module of the application that composes this tree (affected.notInTree). Its filter ran, but
+          // no checksum of the candidate covers it: its record is not stored, and says nothing against the others.
+          if (!(module in checksums)) {
+            state.answer.records.delete(module)
+            continue
+          }
+          if (wanted.has(module) && (!wanted.get(module) || wanted.get(module) === identityOf(record))) continue
+          // The schema is understood. Only this run saw an answer for
+          // different inputs, so it cannot disqualify the script globally.
+          state.answer = { state: 'mismatch', reason: 'unexpected module or test input identity for ' + module, records: new Map(), reused: new Set(), failed: state.answer.failed }
+          break
+        }
+      }
       return state.record
     },
 
@@ -171,7 +197,7 @@ export async function openStored ({ stored, entries, target, result, dir, runDir
       const valid = answer.state === 'valid'
       const proven = valid ? new Set(answer.records.keys()) : new Set()
       const marks = new Map()
-      const mark = (module, reason, remove) => { if (!marks.has(module)) marks.set(module, { reason, remove }) }
+      const mark = (module, reason, remove) => { if (!marks.has(module)) marks.set(module, { reason, remove: remove && !headTreeConflict(stored.headTrees, [module]) }) }
       for (const f of answer.failed) mark(f.module, 'failed', true)
       for (const modules of failing.values()) for (const m of modules) mark(m, 'failed', true)
       const rest = () => contents.filter((c) => !marks.has(c.module) && !proven.has(c.module))
@@ -181,17 +207,23 @@ export async function openStored ({ stored, entries, target, result, dir, runDir
       else if (unstated || (!record.passed && !marks.size)) for (const c of rest()) mark(c.module, 'failed', false)
       const voided = state.mark ? await endTesting(stored.pool, contents, state.mark, marks, { runId, clock }) : []
       // An unavailable drive hands nothing on and leaves nothing for delivery: its commands may have tested other bytes than the revision's.
-      const bound = valid && stored.mode === 'results' && result.result !== 'unavailable'
+      const ended = record.passed || (record.exitCode === 1 && exitedOnItsOwn(record) && marks.size > 0)
+      const bound = valid && ended && !unstated && !answer.unaccounted && stored.mode === 'results' && result.result !== 'unavailable' && !signal?.aborted &&
+        result.materialization?.verified && Boolean(result.materialization.afterCommands)
       // A pass taken over keeps the time of its own test: a failure between that test and this drive still speaks against it.
       const testedAt = (c) => answer.reused.has(c.module) ? state.handed.get(c.module) ?? state.startedAt : state.startedAt
-      if (bound) for (const c of contents) if (proven.has(c.module) && !marks.has(c.module)) passed.set(claimKey(c), { record: answer.records.get(c.module), testedAt: testedAt(c) })
+      if (bound) for (const c of contents) if (c.closure !== null && proven.has(c.module) && !marks.has(c.module)) passed.set(claimKey(c), { record: answer.records.get(c.module), testedAt: testedAt(c), closure: c.closure })
       const reused = stored.mode === 'results' && valid ? [...answer.reused].sort() : []
-      const fresh = bound ? contents.filter((c) => answer.records.has(c.module) && (!answer.reused.has(c.module) || state.handed.has(c.module))) : []
+      const fresh = bound ? contents.filter((c) => c.closure !== null && !marks.has(c.module) && answer.records.has(c.module) && (!answer.reused.has(c.module) || state.handed.has(c.module))) : []
       const recordsFile = path.join(dir, 'module-results.json')
-      if (fresh.length) await fs.writeFile(recordsFile, JSON.stringify(fresh.map((c) => ({ module: c.module, dir: c.dir, checksum: c.checksum, testedAt: testedAt(c), record: answer.records.get(c.module) }))), 'utf8')
+      if (fresh.length) {
+        const inputsFor = publicationInputs(stored, checksums)
+        const records = fresh.map(c => ({ ...c, ...inputsFor(c.module), testedAt: testedAt(c), record: answer.records.get(c.module) }))
+        await fs.writeFile(recordsFile, JSON.stringify(records), 'utf8')
+      }
       const figures = (modules) => modules.map((m) => figuresOf(valid && answer.records.has(m) ? answer.records.get(m) : state.known.get(m)))
       const tested = contents.map((c) => c.module).filter((m) => !reused.includes(m))
-      result.stored = { ...base, tested: true, answer: { state: answer.state, ...(answer.reason ? { reason: answer.reason } : {}) },
+      result.stored = { ...base, tested: true, answer: { state: answer.state, ...(answer.unaccounted ? { unaccounted: true } : {}), ...(answer.reason ? { reason: answer.reason } : {}) },
         supplied: state.supplied.length, withheld: state.withheld, reused, fresh: fresh.filter((c) => !reused.includes(c.module)).map((c) => c.module), failed: answer.failed.map(({ module, test }) => ({ module, ...(test ? { test } : {}) })),
         // A module nothing speaks of: no record, no failure, no reuse and no test stated to be its own.
         incomplete: valid || named.size ? tested.filter((m) => !proven.has(m) && !marks.has(m) && !named.has(m)) : [],

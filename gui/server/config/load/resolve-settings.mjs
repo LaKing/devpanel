@@ -124,7 +124,7 @@ export function resolveCompletion ({ errors, runOptions, playbook, strategy }) {
     const order = ['none', 'worktree-diff', 'commit', 'merge']
     const sourceSelection = [playbook.delivery.action, completion.delivery.action].includes('apply-to-source')
     if ((sourceSelection || runOptions.delivery !== undefined) && !sourceDeliveryChoice) {
-      err(errors, 'source delivery choices belong to Implementation, Plan and implement, Refactoring and Prompt', playbook.file, '/delivery/action')
+      err(errors, 'source delivery choices belong to Implementation, Plan and implement and Prompt', playbook.file, '/delivery/action')
     } else if (!sourceSelection && order.indexOf(playbook.delivery.action) < order.indexOf(completion.delivery.action)) {
       err(errors, `playbook weakens delivery from "${completion.delivery.action}" to "${playbook.delivery.action}"; a playbook may only strengthen it`, playbook.file, '/delivery/action')
     } else completion.delivery = { ...completion.delivery, action: playbook.delivery.action, source: 'playbook' }

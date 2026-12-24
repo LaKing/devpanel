@@ -15,7 +15,7 @@ const drives = computed(() => [['Main drive', props.check.stored], ...subscriber
 const EXTRA = { passed: 'passed', caused: 'broken by this revision', 'failed-before': 'failed before this revision too', incomplete: 'incomplete coverage, not a pass' }
 const VERDICTS = { caused: 'caused by this revision', 'failed-before': 'failed before too', 'not-proved': 'not shown to be caused by this revision' }
 const FILES = { removed: 'stored result removed', kept: 'stored result kept, not used again', 'other-content': 'stored result is of other content, kept', none: 'no stored result', unusable: 'stored result unreadable, not used', source: 'kept: git does not say it is an untracked file', unproven: 'stored result kept, not used by devpanel; a person\'s own command still could' }
-const ANSWERS = { missing: 'no results were returned', unreadable: 'the results could not be read', null: 'the framework returned no results' }
+const ANSWERS = { mismatch: 'the results refer to different test inputs', missing: 'no results were returned', unreadable: 'the results could not be read', null: 'the framework returned no results' }
 const GATES = { passed: 'passed', failed: 'failed' }
 const READ = { read: 'read', unavailable: 'could not be read', 'not-read': 'not read' }
 const count = (n) => n ?? 'not stated'
@@ -32,6 +32,16 @@ const changes = computed(() => {
 
 <template>
   <div v-if="scope" class="modules" data-test="modules-check">
+    <p v-if="modules.proof" class="kv" data-test="module-proof">
+      <span>Failure comparison with {{ modules.proof.baseCommit?.slice(0, 12) }}</span>
+      <template v-if="modules.proof.state === 'inherited'">Same failures reproduced on both revisions</template>
+      <template v-else-if="modules.proof.reason || modules.proof.base?.result === 'unavailable' || modules.proof.candidate?.result === 'unavailable'">
+        Comparison interrupted ({{ (modules.proof.reason ?? 'unavailable').replaceAll('-', ' ') }}). Delivery blocked pending fresh checks.
+      </template>
+      <template v-else>Inheritance unproven</template>
+    </p>
+    <p v-for="f in modules.inheritedFailures" :key="f.test" class="kv kv--indent"><code>{{ f.test }}</code> inherited · {{ f.module }}</p>
+    <p v-if="modules.saved?.written?.length" class="kv">Saved after this drive · {{ modules.saved.written.join(', ') }}</p>
     <p v-for="m in scope.modules" :key="m.module" class="kv"><code>{{ m.module }}</code> {{ m.reasons.join('; ') }}</p>
     <p v-for="d in scope.core" :key="`core:${d}`" class="kv"><code>{{ d }}</code> core directory changed by the revision</p>
     <p class="kv" data-test="subscribers-elsewhere"><span>Subscribers in other projects</span>

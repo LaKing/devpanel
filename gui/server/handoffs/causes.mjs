@@ -15,6 +15,7 @@ const CAUSES = {
   'checkout-held': [3, 'capacity'],
   'model-held': [4, 'model-held'],
   dependency: [5, 'prerequisites'],
+  'head-tree': [5, 'prerequisites'],
   'owner-input': [6, 'decisions'],
   'report-trust': [6, 'decisions'],
   'unreadable-run': [6, 'decisions'],

@@ -8,6 +8,7 @@ import { acquireSourceLocks, releaseSourceLocks } from './source-lock.mjs'
 import { writeJson } from './persistence.mjs'
 import { systemClock } from './clock.mjs'
 import { compositionPaths, nestedFiles, streamGit } from './working-tree.mjs'
+import { headTreeConflict, underTree, verifyHeadTrees } from './head-trees.mjs'
 import { applyToOwners } from './owner-delivery.mjs'
 import { selectionState } from './selection.mjs'
 import { orderedReads } from './ordered-reads.mjs'
@@ -44,7 +45,8 @@ export async function sourceTarget (projectPath) {
 
 export async function destinationFingerprint (workspace, baseline, clock = systemClock, candidatePaths = [], { excludes: walkExcludes = undefined } = {}) {
   const materialize = workspace.symlinks?.materialized ?? []
-  const excludes = workspace.base?.excludes ?? []
+  const fixed = await verifyHeadTrees(workspace, args => git(workspace.source.path, args))
+  const excludes = [...(workspace.base?.excludes ?? []), ...fixed]
   const baselinePaths = [...baseline.keys()]
   // Selection v1: the live checkout's materialized links are read through the
   // same owner selection launch copied, so an owner-ignored build file under a
@@ -75,10 +77,12 @@ export async function destinationFingerprint (workspace, baseline, clock = syste
     baseline, baseCommit: workspace.baseCommit, clock, strict: true, ...(walkExcludes ? { excludes: walkExcludes } : {}),
     projection: {
       materialize,
+      baseOnly: fixed.length ? rel => fixed.some(root => underTree(rel, root)) : undefined,
       // A stub left in the checkout (a killed session there) is neither drift nor
       // source; a real file at that path has bytes and still is.
       stubs: workspace.fenceStubs,
       exclude: rel => {
+        if (fixed.includes(rel)) return true
         if (selected.has(rel) || ancestors.has(rel)) return false
         // Before v1, materialization force-added the whole external tree at
         // launch; under v1 only the owner selection (already in `selected`).
@@ -98,6 +102,9 @@ export async function applyToSource ({ workspace, baseline, revision, fingerprin
   if (!workspace?.source) return refuse('unavailable', 'This run has no bound source destination; use its patch manually or rerun.')
 
   const changed = candidate.entries.filter(e => e.status !== 'unchanged').map(e => e.path)
+  const conflict = headTreeConflict(workspace.base?.headTrees, changed)
+  if (conflict) return refuse('head-tree-conflict', 'Delivery would change a read-only HEAD tree at ' + conflict)
+  if (workspace.base?.headTrees?.length) application.headTrees = workspace.base.headTrees
   // The last guard, for every way here (closure, finalize, reconcile, a retained patch): a seat's stored result is never delivered.
   const results = resultPathsOf(changed, workspace.resultCollections, baseline)
   if (results.length) return refuse('stored-result', storedResultRefusal(results))

@@ -8,7 +8,7 @@ export default async function (t) {
   const slow = { id: 'build', passed: false, timedOut: true, durationMs: 30, log: 'private.log', run: 'private argument' }
   const first = attemptTiming(attemptRecord({ commands: [slow] }))
   const second = attemptTiming({ commands: [{ ...slow, fromSmoke: 'checks/001' }, { id: 'build', passed: true, durationMs: 5 }] })
-  t.eq('no command text or log in history', Object.keys(first.commands[0]), ['id', 'durationMs', 'passed', 'timedOut'])
+  t.eq('no command text or log in history', Object.keys(first.commands[0]), ['id', 'durationMs', 'passed', 'timedOut', 'interrupted'])
   const a = commandTotals()
   a.history([{ tier: 'modules', runs: [{}, first, second] }, { tier: 'targeted', runs: [attemptTiming({ commands: [{ id: 'build', passed: true }] })] }])
   const b = commandTotals()

@@ -135,6 +135,9 @@
             "enum": [
               "ok",
               "denied",
+              "quota",
+              "rate-limit",
+              "unavailable",
               "not-found",
               "unknown",
               "error"

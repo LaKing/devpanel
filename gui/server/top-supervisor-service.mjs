@@ -1,4 +1,5 @@
-import { readCheckLog, readVerificationFile } from './runtime/check-log.mjs'
+import { readVerificationFile } from './runtime/check-log.mjs'
+import { supervisorIssueReads } from './top-supervisor/issue-reads.mjs'
 import * as store from './runtime/store.mjs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -7,10 +8,11 @@ import { acquire } from './runtime/lock.mjs'
 import { createTopSupervisor, startPreviews, supervisorCatalog } from './top-supervisor.mjs'
 import { CONFIG_ROOT, loadConfig, resolvePlaybook } from './config/load.mjs'
 import { hostSettings } from './config/host-settings.mjs'
-import { getRun, listRuns, preview, readStepResponse } from './runs-api.mjs'
+import { getRun, preview } from './runs-api.mjs'
 import { selectStagedRelease } from './release-selection.mjs'
-import { summariseIssue, summarisePackedRun, summarisePreview, summariseRun, summariseStep } from './supervisor-summary.mjs'
+import { summarisePackedRun, summarisePreview, summariseRun } from './supervisor-summary.mjs'
 import { inspectEnvironment } from './infrastructure.mjs'
+import { inspectHeadTrees, usesHeadTrees } from './runtime/head-trees.mjs'
 import { inspectLaunchState } from './supervisor-launch-state.mjs'
 import { buildOverview } from './supervisor-overview.mjs'
 import { setIssueDependencies, openDependencies } from './issue-dependencies.mjs'
@@ -104,7 +106,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
    startAdmission:async a=>startAdmission({issue:await issues.getIssue(a.project,a.issueId),playbook:a.playbook}),
    // What the ready queue cannot read off the listings: which live run holds each project's checkout, by the test a start is refused on, and how far a report's trust reaches.
    readyQueueFacts:async(issuesByProject,{refused={}}={})=>{
-    const holders={},reportLevels={},moduleConflicts={},moduleWaits={},recommended={},requested={}
+    const holders={},reportLevels={},codingTrees={},modulePools={},moduleConflicts={},moduleWaits={},recommended={},requested={}
     let reporters=null
     // One configuration read per queue reading, shared by every project's pool reading.
     const config=await loadConfig({root:configRoot}).catch(()=>null)
@@ -112,12 +114,19 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
     const pools=new Map()
     for(const [project,rows] of Object.entries(issuesByProject)){
      holders[project]=await supervisor.checkoutHolder(project,rows)
+     const workspace=config?.projects.get(project)?.workspace
+     if(workspace?.codingHeadTrees?.length){
+      // A specific playbook can override the default base and isolation.
+      const trees=await inspectHeadTrees(projectPath(project),{...workspace,base:'working-tree',isolation:'git-worktree'})
+      codingTrees[project]={...trees,byDefault:usesHeadTrees(workspace)}
+     }
      for(const issue of rows)if(issue.report){reporters??=await readReporters();reportLevels[`${project}/${issue.id}`]=await reportStartLevel(issue,{reporters})}
      // Module locks of the project's pool (module-locks.mjs): what each issue's triage named that another live run holds, and live runs waiting for a module.
      const locks=config&&supervisor.moduleLockReading?await supervisor.moduleLockReading({project,config,pools}).catch((error)=>({error})):null
      const starts=config?await recommendedStarts(project,rows,{config,refused,locksUnread:locks?.error?.message}):{recommended:{},requested:{}}
      Object.assign(recommended,starts.recommended);Object.assign(requested,starts.requested)
      if(!locks||locks.error)continue
+     modulePools[project]=locks.pool
      for(const issue of rows){
       // A run whose recorded decision waits for a module reserves it: named first, behind its holders (module-locks.mjs); the issue's own waiter is its own row.
       const conflicts=[...reservedAgainst((locks.reservations??[]).filter((r)=>r.project!==project||r.issueId!==issue.id),locks.held,issue.sizing?.affectedModules??[]),...conflictsWith(locks.held,issue.sizing?.affectedModules??[],{project,issueId:issue.id})]
@@ -127,7 +136,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
      // A waiter's reservation: since when it waits and for which decision, or, interrupted by a shutdown, until the next start carries it on.
      for(const r of locks.reservations??[])if(r.project===project&&r.issueId){const k=`${project}/${r.issueId}`;moduleWaits[k]={...(moduleWaits[k]??{runId:r.runId,wants:r.modules,holders:r.behind.flatMap((b)=>b.runIds.map((runId)=>({module:b.module,runId})))}),since:r.since,reserved:r.modules,decision:r.decision,state:r.state}}
     }
-    return {holders,reportLevels,moduleConflicts,moduleWaits,recommended,requested}
+    return {holders,reportLevels,codingTrees,modulePools,moduleConflicts,moduleWaits,recommended,requested}
    },
    // The full verification cycle in effect: its end moves nothing else a poll holds.
    freezeId:()=>supervisor.frozen?.()?.cycleId??null,
@@ -135,7 +144,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
    readiness:async a=>{
     const issue=a.issueId?await issues.getIssue(a.project,a.issueId).catch(()=>null):null
     return launchReadiness({...a,projectPath:projectPath(a.project),
-     resolve:(id,opts)=>resolvePlaybook(id,{...opts,root:configRoot}),inspectLaunch:inspectLaunchState,
+     resolve:(id,opts)=>resolvePlaybook(id,{...opts,root:configRoot}),inspectLaunch:opts=>inspectLaunchState({...opts,affectedModules:issue?.sizing?.affectedModules??[]}),
      pathOverlap:args=>supervisor.pathOverlap({project:a.project,projectPath:projectPath(a.project),issuePath:issue?.path??null,...args}),
      moduleLocks:()=>supervisor.moduleLockReading({project:a.project,issueId:a.issueId??null}),
      modulesCoverage:target=>supervisor.modulesCoverage({project:a.project,projectPath:projectPath(a.project),issueId:a.issueId??null,issuePath:issue?.path??null,target}),
@@ -154,35 +163,14 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
     return result
    },
    listIssues:project=>issues.listIssues(project),
-   getIssue:async(project,issueId)=>{
-    const issue=await issues.getIssue(project,issueId)
-    const reports=[]
-    for(const step of issue.steps)for(const f of step.files??[])if(/\.(md|txt)$/i.test(f.name)){
-      const data=await issues.readStepFile(project,issueId,step.number,f.name)
-      reports.push({step:step.number,name:f.name,text:data.bytes?.toString('utf8')??null})
-    }
-    return summariseIssue({issue,reports,runs:await listRuns(issue.path)})
-   },getRun:detail,
+   ...supervisorIssueReads(issues,full),
+   getRun:detail,
    wasDeleted:async a=>{
     const file=path.join(issues.ISSUES_DIR,a.project,'.deleted-issues',a.issueId+'.json')
     try { const record=JSON.parse(await fs.readFile(file,'utf8'));return record.project===a.project&&record.id===a.issueId&&record.runIds?.includes(a.runId) } catch(e){if(e.code==='ENOENT')return false;throw e}
    },
-   getCheckLog:async a=>readCheckLog({...a,issuePath:(await issues.getIssue(a.project,a.issueId)).path}),
    // The full verification's records and the evidence its instances left (full-verification.mjs), read-only and confined.
    readVerificationFile:a=>readVerificationFile({verificationDir:path.join(issues.ISSUES_DIR,'.verification'),path:a.path,offset:a.offset??0}),
-   getStep:async a=>{
-    const d=await full(a.project,a.issueId,a.runId)
-    const response=await readStepResponse(issues,a.project,a.issueId,a.step).catch(()=>null)
-    const step=summariseStep(d,a.step,response)
-    if(!step)throw Object.assign(new Error(`no step ${a.step} in run ${a.runId}`),{status:404})
-    return step
-   },
-   getFile:async a=>{
-    const data=await issues.readStepFile(a.project,a.issueId,a.step,a.name)
-    const text=data.bytes?.toString('utf8')??null
-    if(text&&text.length>200000)throw Object.assign(new Error('file exceeds 200000 characters; read it on the panel'),{status:413})
-    return {step:a.step,name:a.name,text}
-   },
    autoStartPreview,
    preview:async a=>{
     const issue=await issues.getIssue(a.project,a.issueId)
@@ -197,7 +185,8 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
     if(!resolved.ok)return {blockedReason:resolved.errors.map(e=>e.message).join('; ')}
     if(resolved.resolved.configHash!==p.configHash)return {blockedReason:'Configuration changed since preview; preview again before starting'}
     if(resolved.resolved.kind==='engine-only')return {blockedReason:'engine-only playbooks cannot be started',code:'ENGINE_ONLY_NOT_RUNNABLE'}
-    return inspectLaunchState({projectPath:projectPath(p.project),workspace:resolved.resolved.workspace,configHash:p.configHash})
+    const issue=resolved.resolved.workspace?.codingHeadTrees?.length&&p.issueId?await issues.getIssue(p.project,p.issueId):null
+    return inspectLaunchState({projectPath:projectPath(p.project),workspace:resolved.resolved.workspace,configHash:p.configHash,affectedModules:issue?.sizing?.affectedModules??[]})
    },
    start:async p=>{
     try {return await supervisor.start({project:p.project,issueId:p.issueId,playbookId:p.playbook,expectConfigHash:p.configHash,shownModules:p.modulesScope??null,runOptions:p.runOptions,configRoot,supervisorLaunchId:p.launchId})}

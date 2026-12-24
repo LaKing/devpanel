@@ -39,8 +39,8 @@ const realpath = (p) => fs.realpath(p).catch(() => null)
 const inside = (child, parent) => child === parent || child.startsWith(parent + path.sep)
 
 /**
- * The pool of `projectId`, read now: `{ id, framework, members: [{project, path, collections, frameworkCollections}],
- * hookReader, modules: Map(name -> {owner, collection}), ambiguous }`, or null when the project has none.
+ * The pool of `projectId`, read now: `{ id, framework, members: [{project, path, collections}],
+ * frameworkCollections, frameworkShared, hookReader, modules: Map(name -> {owner, collection}), ambiguous }`, or null when the project has none.
  * `resolvePath(project)` gives a member's checkout; a checkout that cannot be read contributes no modules
  * and is listed in `unreadable`.
  */
@@ -56,6 +56,7 @@ export async function poolOf (projectId, { projects, resolvePath }) {
     members.push({ project: member, path: dir, real: dir ? await realpath(dir) : null, collections })
   }
   const modules = new Map()
+  const frameworkShared = new Set()
   const ambiguous = []
   const unreadable = []
   for (const member of members) {
@@ -63,6 +64,14 @@ export async function poolOf (projectId, { projects, resolvePath }) {
     const isCollection = collectionMatcher(member.collections)
     const top = await fs.readdir(member.path, { withFileTypes: true }).catch(() => null)
     if (!top) { unreadable.push(member.project); continue }
+    // What an instance takes from the framework's checkout beside the module collections: its core and tools.
+    const core = members[0]
+    if (member !== core && core.real) {
+      for (const entry of top.filter((e) => e.isSymbolicLink() && !isCollection(e.name))) {
+        const real = await realpath(path.join(member.path, entry.name))
+        if (real === path.join(core.real, entry.name)) frameworkShared.add(entry.name)
+      }
+    }
     for (const entry of top.filter((e) => isCollection(e.name))) {
       const collectionDir = path.join(member.path, entry.name)
       const inner = await fs.readdir(collectionDir, { withFileTypes: true }).catch(() => [])
@@ -88,6 +97,9 @@ export async function poolOf (projectId, { projects, resolvePath }) {
     members: members.map(({ project, path: p, collections }) => ({ project, path: p, collections })),
     // The framework's collections: what a subscriber drive replaces with the candidate's (module-hooks.mjs).
     frameworkCollections: collectionsOf(framework) ?? [],
+    // The other top-level entries an instance links from the framework: replaced with them, or the candidate's modules
+    // would be read and tested with the core and tools of the instance's last commit.
+    frameworkShared: [...frameworkShared].sort(),
     hookReader: ids.map((m) => projects.get(m)?.modulePool?.hookReader).find(Boolean) ?? null,
     modules,
     ambiguous: ambiguous.sort(),

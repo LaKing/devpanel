@@ -14,10 +14,10 @@ import { streamGit } from './runtime/working-tree.mjs'
  * money. Returns null when nothing refuses, or { code, message } in the same
  * words provisioning would use.
  */
-export async function launchPreconditions ({ projectPath, workspace = {}, configHash = null, listLimit, selection = 0 }) {
+export async function launchPreconditions ({ projectPath, workspace = {}, configHash = null, listLimit, selection = 0, affectedModules = [] }) {
   if (workspace.isolation === 'in-place') return null   // the checkout is the workspace; no base is cut
-  const state = await inspectBaseConditions({ projectPath, workspace, configHash, listLimit })
-  if (state.code === 'DIRTY_BASE' || state.code === 'UNREADABLE_WORKTREE' || state.code === 'MOVING_WORKTREE' || state.code === 'GIT_OUTPUT_LIMIT') {
+  const state = await inspectBaseConditions({ projectPath, workspace, configHash, listLimit, affectedModules })
+  if (['HEAD_TREE_UNAVAILABLE', 'HEAD_TREE_CONFLICT', 'UNTRACKED_BASE', 'DIRTY_BASE', 'UNREADABLE_WORKTREE', 'MOVING_WORKTREE', 'GIT_OUTPUT_LIMIT'].includes(state.code)) {
     return {
       code: state.code,
       message: state.code === 'DIRTY_BASE'

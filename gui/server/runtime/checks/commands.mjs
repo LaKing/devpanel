@@ -17,6 +17,7 @@ import { childEnvironment } from '../../../../harness/shared.mjs'
 import { skipReason } from './run-checks.mjs'
 import { NL, sha256 } from './basics.mjs'
 import { runBusy } from './stage-instance.mjs'
+import { commandResources } from '../drive-resources.mjs'
 
 export async function runCommandSet ({ commands, result, signal, run, afterStep = null }) {
   let failed = false
@@ -182,6 +183,9 @@ export async function runOne ({ command, cwd, dir, clock, signal, spawn }) {
     record.signal = out.signal
     record.timedOut = (out.cancelled && timeout.aborted && !(signal?.aborted)) || (remoteTimeout === true && out.code === 124)
     record.passed = out.code === 0 && !out.cancelled
+    const measured = commandResources(record, out)
+    if (measured.gcProfileMaxMs != null) record.gcProfileMaxMs = measured.gcProfileMaxMs
+    if (measured.instance) record.instanceMemory = measured.instance
     if (command.reportsUnavailable === true && command.required !== false && !record.passed && !record.timedOut && !out.cancelled && out.code !== null) {
       const reason = reportedReason(out)
       if (reason) record.unavailable = reason

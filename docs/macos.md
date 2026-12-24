@@ -56,7 +56,7 @@ checks:
     - { id: test, run: cargo test }
 ```
 
-Implementation, plan-and-implement and refactoring runs rebuild each revision's
+Implementation and plan-and-implement runs rebuild each revision's
 candidate in a temporary directory and run these commands in it, on every revision,
 with each command's log under `issues/<project>/<issue>/runs/<run>/checks/<n>/`. A
 failed required command sends the author another round. On a Mac the check is

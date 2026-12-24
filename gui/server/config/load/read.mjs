@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { infrastructureErrors, localChecksErrors, modulesErrors, tierErrors } from '../../infrastructure.mjs'
+import { treeProblems } from '../../runtime/head-trees.mjs'
 import { targetErrors } from '../../runtime/tooling-mounts.mjs'
 import { orderedReads } from '../../runtime/ordered-reads.mjs'
 import { hostConfigDir, discover } from '../host-config.mjs'
@@ -14,7 +15,8 @@ function projectOnlyTooling (data, file, errors) {
   const found = ['mounts', 'commands'].filter((key) => data.workspace?.tooling?.[key] !== undefined)
   for (const key of found) err(errors, `workspace.tooling.${key} is a project setting (projects/<id>.yaml), not a strategy or playbook one`, file, `/workspace/tooling/${key}`)
   if (data.workspace?.reconcile !== undefined) err(errors, 'workspace.reconcile is a project setting (projects/<id>.yaml), not a strategy or playbook one', file, '/workspace/reconcile')
-  return found.length > 0 || data.workspace?.reconcile !== undefined
+  if (data.workspace?.codingHeadTrees !== undefined) err(errors, 'workspace.codingHeadTrees is a project setting', file, '/workspace/codingHeadTrees')
+  return found.length > 0 || data.workspace?.reconcile !== undefined || data.workspace?.codingHeadTrees !== undefined
 }
 
 // --- discovery -------------------------------------------------------------
@@ -135,6 +137,9 @@ export async function loadConfig ({ root = CONFIG_ROOT, hostDir = hostConfigDir(
     if (!validate(await validator(),'project', data, file, errors)) continue
     const problems = infrastructureErrors(data.infrastructure)
     if (new Set((data.evidence ?? []).map(e => e.name)).size !== (data.evidence ?? []).length) problems.push('evidence names must be unique')
+    const trees = treeProblems(data.workspace?.codingHeadTrees, data.workspace?.tooling?.mounts)
+    for (const message of trees) err(errors, message, file, '/workspace/codingHeadTrees')
+    if (trees.length) continue
     const mountProblems = targetErrors(data.workspace?.tooling?.mounts ?? [])
     for (const message of mountProblems) err(errors, message, file, '/workspace/tooling/mounts')
     if (mountProblems.length) continue

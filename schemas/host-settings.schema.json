@@ -124,6 +124,12 @@
           "minimum": 1,
           "description": "How many remote test drives one staging host (the SSH host as `ssh -G` resolves it) runs at a time, counted across projects. A drive over it waits. Default 2."
         },
+        "pauseNewInstancesAt": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "description": "On co-located staging and panel hosts, defer a new stage instance for up to 90 seconds when the panel kernel's memory PSI some avg10 reaches this percentage. Disabled by default and when PSI is unavailable."
+        },
         "maxInstances": {
           "type": "integer",
           "minimum": 1,

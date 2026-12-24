@@ -8,6 +8,7 @@
  *   npm run --silent runs -- --project devpanel-project --from 2026-11-01 --to 2026-11-24
  *
  * --from and --to are UTC: a day (YYYY-MM-DD, inclusive) or an ISO time ending in Z.
+ * Windowed reports use the archive run index. --verify-bundles also checks bundle membership.
  * Open and packed (archived) issues are both read. An input that cannot be read is
  * one {"unreadable": <path>, "error": ...} line; the last line is {"totals": ...}.
  *
@@ -18,13 +19,14 @@
 import { ISSUES_DIR } from '../server/issues.js'
 import { exportRuns, isProjectId, MAX_EXPORT_JOBS, validTimestamp } from '../server/run-export.mjs'
 
-const USAGE = `usage: npm run --silent runs -- --project <id> [--from <utc>] [--to <utc>] [--jobs <1..${MAX_EXPORT_JOBS}>]`
+const USAGE = `usage: npm run --silent runs -- --project <id> [--from <utc>] [--to <utc>] [--verify-bundles] [--jobs <1..${MAX_EXPORT_JOBS}>]`
 const DAY = 86_400_000
 const refuse = (message) => { console.error(message); console.error(USAGE); process.exit(2) }
 
 const args = process.argv.slice(2)
 const given = {}
 for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--verify-bundles') { given.verifyBundles = true; continue }
   if (args[i] === '--help') { console.error(USAGE); process.exit(0) }
   if (!['--project', '--from', '--to', '--jobs'].includes(args[i])) refuse(`unknown argument: ${args[i]}`)
   const name = args[i].slice(2)
@@ -58,7 +60,7 @@ if (from != null && to != null && from > to) refuse('--from is after --to')
 
 let result
 try {
-  result = await exportRuns({ issuesDir: ISSUES_DIR, project: given.project, from, to, jobs })
+  result = await exportRuns({ issuesDir: ISSUES_DIR, project: given.project, from, to, jobs, verifyBundles: given.verifyBundles || (from == null && to == null) })
 } catch (error) {
   // Never an abort: what went wrong is a line like any other input that did not read.
   console.log(JSON.stringify({ unreadable: ISSUES_DIR, error: String(error?.message ?? error) }))

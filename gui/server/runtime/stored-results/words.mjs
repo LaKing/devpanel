@@ -1,5 +1,7 @@
 // Stored selftest results: a modules check in sentences, for the run's result text (run-result-step.mjs).
 
+import { interruptedModuleProof } from '../module-proof.mjs'
+
 const seconds = ({ ms, unknown }) => `${Math.round(ms / 1000)} s${unknown ? ` (not stated for ${unknown} module${unknown === 1 ? '' : 's'})` : ''}`
 const count = (n) => n === null || n === undefined ? 'not stated' : String(n)
 const few = (list, n = 12) => `${list.slice(0, n).join(', ')}${list.length > n ? ` and ${list.length - n} more` : ''}`
@@ -23,6 +25,7 @@ function driveWords (s) {
     // Another unit than tests: one test runs on every thread that declares it.
     `Thread runs: ${count(s.threadRuns.ran)} ran, ${count(s.threadRuns.reused)} reused.`,
     `Expected test time ${seconds(s.expected)}; time saved ${seconds(s.saved)}.`]
+  if (s.answer?.state === 'mismatch') lines.push('The returned results refer to different test inputs and cannot be used.')
   if (s.fallback) lines.push(`The drive ran a second time without stored results: ${s.fallback.reason} (${s.fallback.state}, ${s.fallback.dir}).`)
   if (s.incomplete.length) lines.push(`Incomplete coverage, nothing says these were tested: ${few(s.incomplete)}.`)
   if (s.waited?.ms) lines.push(`It waited ${Math.round(s.waited.ms / 1000)} s while ${s.waited.for.map((h) => `run ${h.runId} (${h.kind} drive)`).join(', ')} tested the same module content.`)
@@ -47,6 +50,11 @@ export function modulesWords (check, delivery = null) {
       ...['revision', 'deployment', 'options'].filter((k) => since[k]).map((k) => `another ${k === 'options' ? 'set of options' : k}`)].filter(Boolean)
     lines.push(`Changed since the list ${since.of === 'shown' ? 'the start was shown' : 'read at the start'}: ${parts.join('; ')}.`)
   }
+  const interruption = interruptedModuleProof(check)
+  if (interruption) lines.push('The comparison was inconclusive because ' + interruption + '. Delivery remains blocked.')
+  else if (check.modules.inheritedFailures?.length) lines.push(`The same failures reproduced on the candidate and its base (${check.modules.proof.baseCommit}): ${few(check.modules.inheritedFailures.map(f => f.test))}.`)
+  else if (check.modules.proof) lines.push('The comparison with the saved base did not prove that the failures were inherited.')
+  if (check.modules.saved?.written?.length) lines.push(`Saved after the drive: ${few(check.modules.saved.written)}.`)
   lines.push(...driveWords(check.stored))
   if (!check.stored && scope.options.storedResults === 'not supported') lines.push(`Stored results are not used: ${scope.options.reason}.`)
   for (const s of check.subscribers ?? []) {

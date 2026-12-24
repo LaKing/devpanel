@@ -1,3 +1,4 @@
+import { alternateAuditor } from '../runtime/model-fallback.mjs'
 // Run supervisor part: starting a run (start) and an engine-only program.
 import { SERVICE_SHUTDOWN } from '../runtime/run-control.mjs'
 import { launchPreconditions } from '../launch-preconditions.mjs'
@@ -8,7 +9,7 @@ import { abandonReservation, reserveRun } from '../runtime/launch.mjs'
 import { conflictMessage, exclusivityOf, writesCheckout } from '../run-exclusivity.mjs'
 import * as store from '../runtime/store.mjs'
 import { inspectSourceRepository, repositoryFaultError, usesSourceRepository } from '../runtime/source-repository.mjs'
-import { engineOnlyRefusal, ENGINE_ONLY } from '../config/load.mjs'
+import { engineOnlyRefusal, ENGINE_ONLY, loadConfig } from '../config/load.mjs'
 import { resolveWithRelease, selectStagedRelease } from '../release-selection.mjs'
 import { OVERRIDE_REASON_MAX, PregateHold } from '../decisions/pregate.mjs'
 import { conflictsWith, lockedMessage, locksModules, readPoolLocks, releaseModules, reservedAgainst, takeModules } from '../runtime/module-locks.mjs'
@@ -131,9 +132,14 @@ export function startPart (sup) {
             moduleExpected = expected
           }
         }
+        const alternatives = []
         for (const [role, participant] of Object.entries(resolution.resolved.participants)) {
           const cooling = await sup.availability.check(participant.model.id)
-          if (cooling) throw occupied(`model ${participant.model.id} (${role}) is exhausted until ${cooling.exhaustedUntil}${cooling.assumed ? ' (assumed hold)' : ''}: ${cooling.reason}${cooling.runId ? ` (observed in run ${cooling.runId})` : ''}. Wait, choose another model, or clear the record.`, { availability: cooling })
+          if (!cooling) continue
+          const next = await alternateAuditor({ snapshot: resolution.resolved, role, occupied: alternatives,
+            loadModels: async () => [...(await loadConfig({ root })).roster.values()], availability: sup.availability, harnesses })
+          if (next) { alternatives.push(next); continue }
+          throw occupied(`model ${participant.model.id} (${role}) is exhausted until ${cooling.exhaustedUntil}${cooling.assumed ? ' (assumed hold)' : ''}: ${cooling.reason}${cooling.runId ? ` (observed in run ${cooling.runId})` : ''}. Wait, choose another model, or clear the record.`, { availability: cooling })
         }
       }
       // The source checkout is proven readable before anything is reserved or
@@ -149,9 +155,10 @@ export function startPart (sup) {
         // stays the authority. Read here too because provisioning happens after
         // the paid preflight: 13 runs died with 0 steps on a dirty checkout or an
         // escaping link, each after paying to probe its models first.
-        const blocked = await launchPreconditions({ projectPath, workspace: resolution.resolved.workspace ?? {}, configHash: resolution.resolved.configHash, selection: resolution.resolved.fence?.selection ?? 0 })
+        const blocked = await launchPreconditions({ projectPath, workspace: resolution.resolved.workspace ?? {}, configHash: resolution.resolved.configHash,
+          affectedModules: issue.sizing?.affectedModules ?? [], selection: resolution.resolved.fence?.selection ?? 0 })
         if (blocked) throw Object.assign(err(422, blocked.message, { code: blocked.code }), {
-          started: false, retryable: blocked.code === 'MOVING_WORKTREE', class: 'environment'
+          started: false, retryable: ['MOVING_WORKTREE', 'HEAD_TREE_CONFLICT', 'HEAD_TREE_UNAVAILABLE'].includes(blocked.code), class: 'environment'
         })
       }
       // The Triage pre-gate: asked before anything is reserved, so a hold leaves

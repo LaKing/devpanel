@@ -18,6 +18,7 @@ import { compareCandidate } from './compare.mjs'
 import { openStored } from '../stored-results.mjs'
 import { NL } from './basics.mjs'
 import { moduleChecksums, revisionFiles } from '../modules-tier.mjs'
+import { watchDrive } from '../drive-resources.mjs'
 
 export async function runChecks ({
   target,
@@ -159,7 +160,12 @@ export async function runChecks ({
     if (prepared) Object.assign(result, { prepared: prepared.identity })
     // The base is the commit itself, checked out unchanged; its fingerprint is
     // recorded rather than compared with a revision it does not have.
-    if (base) Object.assign(result, { baseCommit, baseFingerprint: check.fingerprint })
+    if (base) {
+      // Inheritance additionally requires the checkout to agree with the
+      // launch snapshot, including file modes, without any additions.
+      const baseMatchesSnapshot = Boolean(baseline?.size) && check.entries.every(e => e.status === 'unchanged')
+      Object.assign(result, { baseCommit, baseFingerprint: check.fingerprint, baseMatchesSnapshot })
+    }
     materialized.verified = base || Boolean(prepared) || check.fingerprint === revision
     if (prepared) materialized.detail = 'a composed tree (prepared), not a rebuild of the revision'
     if (!materialized.verified) {
@@ -183,12 +189,22 @@ export async function runChecks ({
     // 2. Commands, in the isolated candidate, or on the target host.
     // A tier on a stage instance (instance-drive.mjs) runs between taking the instance and settling what the drive left of it.
     const instanced = { target, result, runId, runDir, clock, signal, onWait: onDriveWait, driveTiming, entries: changedEntries, onInstanceHeld, onInstanceReady, gate: driveGate, beforeCycleWait: releaseHeld }
+    // Measure execution separately from time in the instance and cycle queues.
+    const measured = run => async (...args) => {
+      let finish
+      try { finish = watchDrive({ platform }) } catch {}
+      try { return await run(...args) } finally {
+        if (finish) {
+          try { result.resources = await finish(result.commands) } catch {}
+        }
+      }
+    }
     if (target.kind === 'local') {
-      await withStageInstance({ ...instanced, host: LOCAL_HOST }, (driven, afterStep) => runCommandsLocally({ stored, target: driven, afterStep, cwd: rebuilt, dir, result, clock, signal, platform, runId, onDriveWait }))
+      await withStageInstance({ ...instanced, host: LOCAL_HOST }, measured((driven, afterStep) => runCommandsLocally({ stored, target: driven, afterStep, cwd: rebuilt, dir, result, clock, signal, platform, runId, onDriveWait })))
     } else {
       const drive = await holdDriveSlot({ target, result, clock, runId, signal, onWait: onDriveWait, ...driveTiming, gate: target.stageInstance ? null : driveGate, beforeCycleWait: releaseHeld, resolved })
       try {
-        await withStageInstance({ ...instanced, host: drive.host, connection: drive.connection }, (driven, afterStep) => runCommandsOverSsh({ stored, afterStep, connection: drive.connection, host: drive.host, target: driven, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries: check.entries, keep, continueFrom, runId, onDriveWait }))
+        await withStageInstance({ ...instanced, host: drive.host, connection: drive.connection }, measured((driven, afterStep) => runCommandsOverSsh({ stored, afterStep, connection: drive.connection, host: drive.host, target: driven, rebuilt, dir, runDir, result, materialized, clock, signal, candidateEntries: check.entries, keep, continueFrom, runId, onDriveWait })))
       } finally {
         await drive.release()
       }
@@ -223,6 +239,7 @@ export async function runChecks ({
     result.error = error.name === 'AbortError' ? 'cancelled' : error.message
     result.result = 'unavailable'
     if (error.code === 'INSTANCE_POOL_FULL') result.instancePoolFull = true
+    if (error.code === 'MEMORY_PRESSURE') result.retrySkipped = { reason: 'memory-pressure' }
     if (error.code === 'HELD_INSTANCE_NOT_REMOVED') {
       result.cycleWait = { removal: result.cycleWaitRemoval ?? { passed: false } }
       result.retrySkipped = { reason: 'held-instance-not-removed' }

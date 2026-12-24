@@ -1,5 +1,6 @@
 // Engine part: a turn that failed in the runtime: classification, retry, quarantine and abort.
 import { SERVICE_SHUTDOWN } from '../run-control.mjs'
+import { sameModel } from '../model-fallback.mjs'
 import { classifyFailure, backoffMs } from '../failure.mjs'
 import { cursorKeyOf } from './steps.mjs'
 import { PARTIAL_CHANGES } from './basics.mjs'
@@ -138,13 +139,16 @@ export class EngineFailures {
       p.pendingInvocation = null
       p.state = p.session ? 'ready' : 'uninitialised'
     }
-    if (classified.class === 'quota' && this.quotaFallback && !cleanupBlocked && !this.controller.signal.aborted) {
+    if (classified.class === 'quota' && this.quotaFallback && !record.integrity && !cleanupBlocked && !this.controller.signal.aborted) {
       this.run.failures.push(record)
       await this.persist({ type: 'invocation-failed', ...record })
       let replacement = null
       try { replacement = await this.quotaFallback({ engine: this, role, spec, failure: record }) }
       catch (fallbackError) { record.fallbackError = fallbackError.message }
-      if (replacement && !this.controller.signal.aborted) {
+      // Another auditor may have taken this candidate while its probe ran.
+      const occupied = replacement && Object.entries(this.run.participants).some(([other, seat]) =>
+        other !== role && (seat.model === replacement.model.id || sameModel(this.participantSpec(other)?.model, replacement.model)))
+      if (replacement && !occupied && !this.controller.signal.aborted && !this.cleanupHold()) {
         this.run.modelOverrides ??= {}
         this.run.modelOverrides[role] = replacement
         this.run.modelSubstitutions ??= []
@@ -162,7 +166,9 @@ export class EngineFailures {
         await this.persist({ type: 'model-substituted', ...this.run.modelSubstitutions.at(-1) })
         return { retried: true }
       }
-      this.run.failures.pop() // The terminal branch below records the same attempt once.
+      // Other seats can append failures while the probe is in flight.
+      const index = this.run.failures.indexOf(record)
+      if (index >= 0) this.run.failures.splice(index, 1)
     }
     if (!willRetry) {
       this.run.failure = { class: classified.class, message: classified.message, role, stepId: step.id, invocationId: pending.invocationId, retries: priorRetries, availability: record.availability, ...(record.credentials ? { credentials: record.credentials } : {}), ...(record.integrity ? { integrity: record.integrity } : {}) }

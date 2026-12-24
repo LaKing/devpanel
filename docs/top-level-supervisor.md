@@ -34,7 +34,7 @@ every project on the panel; a named project is checked for *existence* only, and
 an unknown one is a 404, not a refusal. Safety is carried by the capabilities
 themselves: budgets, concurrency, per-issue retry caps, archive policy, and an
 action vocabulary with no direct checkout command. There is a deliberate indirect
-write capability: starting Implementation, Plan and implement, Refactoring or Prompt
+write capability: starting Implementation, Plan and implement or Prompt
 with `apply-to-source` authorizes the engine to apply the approved patch to the
 destination shown in readiness/preview and verify it before resolution. Select
 `worktree-diff` for patch-only delivery. Changed files under materialized symlinks are dispatched to their bound Git-owner
@@ -206,6 +206,12 @@ although the run's status stays the same, and the wake filter never holds it. A
 reconcile still `merging` is not a change: one decision, one wake. A run with no
 stored reading takes its present one as the baseline without waking, and a packed
 run's reading carries the delivery fields; it has no phase or verdict to compare.
+
+For a packed issue, `get_issue` keeps the archived list of runs and
+`get_run` returns the recorded summary. Reading an individual step, its
+files or a check log requires a restored issue folder. A request for those
+details returns `ISSUE_PACKED` with restoration guidance. Archived issues
+whose folders still exist retain their usual read access.
 
 The event carries the run as a compact delta (`runDelta`), not the whole run:
 status, outcome, result, phase, checks (`{revision, result, gating, tier, at}`),
@@ -877,9 +883,20 @@ not. A record written before `retryable` existed is recognised by its exact text
 (`auto-start-legacy.mjs`); one that is not recognised stays a `decide` row, and the `handoffs` command
 names it.
 
-**Oldest first.** `next` is the first row on offer by focus, priority, prerequisites and age, and stays
-next until it is started, blocked or settled. An issue's age is when it was opened (`openedAt`, else the date in its id),
-not how long it could have started; `eligibleSince` says that beside it.
+**Order and capacity.** `next` is the first eligible offer. The queue keeps
+focus, priority, prerequisites and age in order and puts offers with recurring
+check failures behind alternatives. An issue's age starts at `openedAt` or
+the date in its id. `eligibleSince` records when it could first start.
+The bounded `nextBatch` list suggests previews up to the open slots and
+remaining starts. Both `next` and `nextBatch` skip coding starts whose
+declared modules overlap an active read-only HEAD tree. The queue checks
+the configured Git trees once per project and reports `expiredHeadTrees`
+by project and path. Local work there can enter the next run. Check it
+before starting. The batch also skips known overlaps between modules in the
+same pool and identifies unsized work as `unknown`. `recurring` reports tests blocking
+multiple distinct runs in the last week from the six most recent runs of
+each open issue. Every start still requires its own normal authorization,
+budget, prerequisites, freshness checks and locks.
 The instructions ask for `next` among equals, or a stated reason.
 
 **What blocks it** is `blockedBy[]`, each `{kind, ..., until: {event, at}}`. `at` is a
@@ -889,6 +906,7 @@ time only when one is known, and null otherwise; nothing is estimated.
 | --- | --- | --- | --- |
 | `dependency` | the open prerequisites | each gets a disposition or is archived | null |
 | `checkout-held` | the issue and run of the live in-place run holding the checkout | that run settles (a wall-clock budget is a limit, and pauses suspend it) | null |
+| `head-tree` | the affected module in a read-only HEAD tree | the committed tree, protection or issue scope changes | null |
 | `module-lock` | `modules` the issue's triage named that another live run of the same module pool holds, or that a waiting run's recorded decision reserves, and `holders` (module, run, project, issue; a waiter with `reserved: true`, `since`, `behind` (who holds the module now) and `state`) | `module-lock`: the holding run ends and its locks are released, or the waiter takes its modules | null |
 | `own-run` | the run, its status | it settles, or its question is answered | null |
 | `owner-input` | the run | the owner answers on the issue page | null |
@@ -944,7 +962,7 @@ was started, and this process's own), so it sees runs the supervisor does not ow
 issue's ordinary run holds nothing. It reads the module pools' locks the same way
 (`supervisor.moduleLockReading`). If an issue that waited at the last reading for a
 checkout, a module lock, a concurrency slot, a spending window, a full verification, a held model or a prerequisite could start now, a
-`capacity-freed` event wakes the supervisor, with `freed` (`checkout-released`, `module-lock-released`, `concurrency-freed`, `spending-window-rolled`,
+`capacity-freed` event wakes the supervisor, with `freed` (`checkout-released`, `module-lock-released`, `head-tree-released`, `concurrency-freed`, `spending-window-rolled`,
 `dependency-settled`, `verification-ended`, `model-available`, `start-verified`, the others in the table below, and `refusal-cleared` for a refused automatic start whose reason was gone before any reading saw it) and `next`. A run's module locks are released when it ends (a paused
 run keeps them), so the release of a module is told like the release of a checkout. It never goes through the wake filter, which can hold a
 resolved ending for 15 minutes; what the filter holds rides along. An event already queued
@@ -955,6 +973,7 @@ Every kind of block, and how its end is told:
 
 | Block | Told as |
 | --- | --- |
+| `head-tree` | `head-tree-released` |
 | `checkout-held`, `module-lock`, `verification-gate`, `model-held`, `dependency`, `start-unverified` | `checkout-released`, `module-lock-released`, `verification-ended`, `model-available`, `dependency-settled`, `start-verified` |
 | `spending-window`, `concurrency` | `spending-window-rolled`, `concurrency-freed` |
 | `report-trust` | `trust-raised`: a person let the reporter start more |
@@ -1459,8 +1478,8 @@ session runaway and concurrency guards remain operational controls.
 Only an explicit `enforceAllowances: true` opts into the legacy calendar admission
 rules below. The live installation uses false. A real provider quota error instead
 records availability and stops what met it: a run fails with its work kept, the
-supervisor's own activation stops and leaves its runs running, and nothing is
-substituted for either (below, "When the supervisor itself fails"). Integrity
+supervisor's own activation stops and leaves its runs running, and only numbered auditor seats with an explicit
+playbook fallback list can switch models (below, "When the supervisor itself fails"). Integrity
 quarantine still requires recovery.
 
 With explicit allowance enforcement enabled, admission checks the ledger:

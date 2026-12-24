@@ -4,12 +4,16 @@ import { reconcilePending } from '../runtime/run-control.mjs'
 import { writeRunResultStep } from '../run-result-step.mjs'
 import { writeRunCoverageNotes } from '../staging-coverage.mjs'
 import { resolveProjectPath } from '../project-path.mjs'
-import { preflight } from '../config/preflight.mjs'
+import { loadConfig } from '../config/load.mjs'
+import { auditorPreflight, allowsAuditorFallback, createQuotaFallback } from '../runtime/model-fallback.mjs'
+
 import { abandonReservation, pauseReservation, gitWorktreeProvider, provisionRun, recordPreflight, worktreeDiffDelivery } from '../runtime/launch.mjs'
 import * as store from '../runtime/store.mjs'
 import { routeAutoStart } from '../auto-start.mjs'
 import { HOME_PATTERN } from './basics.mjs'
 import { refusalOf } from './actions.mjs'
+
+const rosterAt = root => async () => [...(await loadConfig({ root })).roster.values()]
 
 export function drivePart (sup) {
   /** Preflight, provision, run, settle. Everything after the response is sent. */
@@ -23,9 +27,8 @@ export function drivePart (sup) {
       let result = null
       let failure = null
       try {
-        result = await preflight(reservation.resolution.resolved, {
-          probe, depth: 'model', root, signal: record.controller.signal, projectPath
-        })
+        result = await auditorPreflight({ reservation, harnesses, availability: sup.availability, loadModels: rosterAt(root),
+          options: { probe, depth: 'model', root, signal: record.controller.signal, projectPath } })
       } catch (error) {
         failure = error
       }
@@ -128,8 +131,11 @@ export function drivePart (sup) {
     await engine.dropStaleFreeze()
     if (sup.consult) engine.consult = sup.consult
     sup.armAutoReconcile(engine, record.project)
-    // No quota fallback is installed (engine.quotaFallback stays unset): a seat whose model is exhausted stops its run,
-    // which keeps its work and is resumed once the model answers. A weaker model is never put in a seat automatically.
+    if (engine.snapshot.fallbackModels?.length) {
+      const root = engine.configRoot ?? sup.configRoot
+      const fallback = createQuotaFallback({ loadModels: rosterAt(root), availability: sup.availability, probeFor: sup.probeFor, root })
+      engine.quotaFallback = args => allowsAuditorFallback(engine.snapshot, args.role) ? fallback(args) : null
+    }
     record.engine = engine
     record.phase = 'run'
     // A stop that arrived during preflight still applies: the engine inherits it.

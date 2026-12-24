@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 
 import ActiveAgents from '@/components/ActiveAgents.vue'
+import DeliveryHealth from '@/components/DeliveryHealth.vue'
 import FullVerificationCard from '@/components/FullVerificationCard.vue'
 import NeedsAttention from '@/components/NeedsAttention.vue'
 import SupervisorOverview from '@/components/SupervisorOverview.vue'
@@ -18,12 +19,13 @@ onUnmounted(() => clearInterval(clock))
 const supervisor = ref(null)
 const attention = ref(null)
 const verification = ref(null)
+const delivery = ref(null)
 const refreshing = ref(false)
 async function refreshOverview () {
   if (refreshing.value) return
   refreshing.value = true
   try {
-    await Promise.all([refreshPanel(), supervisor.value?.load(), verification.value?.load()])
+    await Promise.all([refreshPanel(), supervisor.value?.load(), verification.value?.load(), delivery.value?.load()])
   } finally { refreshing.value = false }
 }
 
@@ -152,6 +154,10 @@ const facts = computed(() => {
         <ActiveAgents />
       </v-card>
     </div>
+
+    <v-card elevation="0" border class="panel">
+      <DeliveryHealth ref="delivery" />
+    </v-card>
 
     <v-card elevation="0" border class="panel">
       <h2 class="panel__section"><v-icon icon="$verification" size="19" color="primary" /> Full verification</h2>

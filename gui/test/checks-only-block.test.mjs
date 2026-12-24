@@ -16,7 +16,7 @@ const revision = (p) => (p.match(/Current revision: (sha256:[a-f0-9]{64})/) ?? [
  * unchanged answer instead of replaying the recorded failure until its cap,
  * and refresh-checks reruns the check on that candidate.
  */
-async function scenario () {
+async function scenario (repeated = false) {
   const prompts = []
   let engine = null
   const script = async (turn) => {
@@ -24,7 +24,8 @@ async function scenario () {
     prompts.push({ stepId, role, round })
     if (stepId.startsWith('brief')) return fence({ targetRole: 'worker', prompt: 'Do the work.', windowDecision: 'keep' })
     if (stepId === 'implement') {
-      if (round === 0) await fs.writeFile(path.join(engine.run.workspace.path, 'work.txt'), 'work\n')
+      if (repeated) await fs.writeFile(path.join(engine.run.workspace.path, 'work.txt'), String(round))
+      else if (round === 0) await fs.writeFile(path.join(engine.run.workspace.path, 'work.txt'), 'work\n')
       return fence({ summary: round ? 'The failing check is not caused by this change' : 'Implemented', basedOnRevision: revision(prompt) })
     }
     if (stepId.startsWith('audit-')) return fence({ verdict: 'approved', artifactRevision: revision(prompt), findings: [], priorFindings: [] })
@@ -34,7 +35,7 @@ async function scenario () {
   const f = await engineFixture({ playbook: 'implementation', script })
   await fs.appendFile(path.join(f.configRoot, 'playbooks/implementation.yaml'),
     // Fails on the candidate only (the base has no work.txt): not baseline-known.
-    '\nchecks:\n  requirement: required\n  target:\n    kind: local\n    retryFailed: 0\n    commands:\n      - id: flaky\n        run: test ! -f work.txt\n')
+    '\nchecks:\n  requirement: required\n  target:\n    kind: local\n    retryFailed: 0\n    commands:\n      - id: flaky\n        run: ' + (repeated ? '"test ! -f work.txt || test $(cat work.txt) -ge 3 || { echo FAIL check-save - wrong-value; exit 1; }"' : 'test ! -f work.txt') + '\n')
   const runOptions = { participants: { 'auditor-1': { model: 'gpt-6-astra' } } }
   const resolved = await resolvePlaybook('implementation', { root: f.configRoot, runOptions, projectId: 'devpanel-project' })
   if (!resolved.ok) throw new Error(resolved.errors.map((e) => e.message).join('; '))
@@ -48,6 +49,21 @@ async function scenario () {
 }
 
 export default async function (t) {
+  t.section('the same assertion across distinct approved revisions retains the candidate and can be reopened')
+  {
+    const { engine, prompts } = await scenario(true)
+    t.eq('stop on the second failed repair', engine.run.blockedReason, 'checks-repeated', JSON.stringify(engine.run.checkHistory?.map(h => h.failurePattern)))
+    t.eq('three author turns only', prompts.filter(p => p.stepId === 'implement').length, 3)
+    t.eq('three different revisions retained', new Set(engine.run.repeatedChecks?.revisions).size, 3)
+    t.ok('named in explanation', explainRun(engine.run).detail.includes('check-save'))
+    t.ok('only explicit recovery, no delivery', checksOnlyBlock(engine.run) && !engine.run.delivery?.completedAt &&
+      ['continue', 'refresh-checks'].every(a => supportedActions(engine.run).includes(a)))
+    await engine.continueRun({ text: 'Correct the assertion now', actor: 'test' })
+    await engine.drive()
+    t.eq('Continue grants a clean recovery round', engine.run.status, 'completed', engine.run.blockedReason)
+    t.eq('no stale block', engine.run.repeatedChecks, undefined)
+    await releaseWorkspace(engine)
+  }
   t.section('an approved revision answered unchanged after a failed check stops the loop; refresh-checks reruns it')
   {
     const { engine, prompts } = await scenario()

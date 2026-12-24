@@ -1,0 +1,17 @@
+id: opus-5-6
+title: Claude Opus 5.6
+harness: claude
+model: claude-opus-5-6
+efforts: [low, medium, high, xhigh, max]
+defaultEffort: high
+contextWindow: ~
+verification:
+  status: verified
+  verifiedAt: ~
+  method: "Live fresh and resumed turns through the Claude adapter, no effort
+    override; model access ok, pre-assigned session resumed by the same id and
+    recalled the first turn."
+notes: >
+  Access and session continuity are verified at the runtime default effort.
+  The effort levels are taken from the Claude CLI and were not exercised live.
+  Context window and supervisor suitability remain unverified.

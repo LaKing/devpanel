@@ -37,6 +37,7 @@ export class EngineTurnPrompt {
       const fullEvidence = path.join(store.runDir(this.issuePath, this.runId), 'evidence', 'checks', 'latest.json')
       await writeJson(fullEvidence, latestCheck)
       ctx.checks.latest = checkSummary(latestCheck, fullEvidence)
+      if (latestCheck.awaitsModules) ctx.checks.latest.awaitsModules = 'This targeted drive failed only on tests that scan the whole tree and that failed the same way in the last modules drive of this run. Whether the base has the same failure is not known yet: only the modules drive compares with it. The engine runs that drive on this revision once every reviewer approves it, or marks each blocking finding that needs its evidence `awaitsCheck`. Until then the failure is neither proved inherited nor proved to be the author\'s.'
       // A passed drive is the latest on a revision whose smoke failed (the last allowed round): the failure stays in sight.
       const failedSmoke = isFull(latestCheck) ? this.run.checkResults.filter((c) => c.revision === latestCheck.revision && c.tier === 'smoke').at(-1) : null
       if (failedSmoke && gatingResult(failedSmoke, this.run) === 'failed') ctx.checks.latest.failedSmoke = checkSummary(failedSmoke)
@@ -115,6 +116,8 @@ export class EngineTurnPrompt {
       alreadyRendered = referencedIn(body)
     }
     Object.assign(turn, { appended, append, authored, authoredBy })
+    const trees = this.run.workspace?.base?.headTrees
+    if (trees?.length) append('coding-head-trees', 'This coding snapshot uses committed, read-only directories while the owner works on them: ' + trees.map(t => t.path).join(', ') + '. If this task requires editing one, report the dependency to the owner.')
 
     // Everything the step declares as context is delivered as its recorded value.
     // For an authored prompt that is the whole list — the brief may summarise or

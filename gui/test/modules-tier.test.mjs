@@ -226,7 +226,7 @@ export default async function (t) {
       const write = (value) => fs.mkdir(path.join(f.configRoot, 'projects'), { recursive: true }).then(() => fs.writeFile(path.join(f.configRoot, 'projects/devpanel-project.yaml'), YAML.stringify({ id: 'devpanel-project', infrastructure: value })))
       for (const [label, modules] of [['undeclared', null], ['declared', declared()]]) {
         await write(infra(modules))
-        for (const playbook of ['implementation', 'plan-and-implement', 'prompt', 'refactoring']) {
+        for (const playbook of ['implementation', 'plan-and-implement', 'prompt']) {
           const r = await resolvePlaybook(playbook, { root: f.configRoot, projectId: 'devpanel-project' })
           const target = r.resolved?.checks?.target
           t.ok(`${label}: ${playbook} resolves`, r.ok, JSON.stringify(r.errors))

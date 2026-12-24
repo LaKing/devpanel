@@ -7,6 +7,7 @@ import crypto from 'node:crypto'
 import { systemClock } from '../clock.mjs'
 import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import { worktreeGitArgs, repositoryGitArgs, engineGitEnv } from '../engine-git.mjs'
+import { headTreeConflict } from '../head-trees.mjs'
 import { applyToSource } from '../source-delivery.mjs'
 import { sourceTimer } from '../source-timing.mjs'
 import { publishCandidate } from '../publication.mjs'
@@ -38,6 +39,11 @@ export const worktreeDiffDelivery = {
   // `hooks.cycleGate(repositories)`: the full verification's write gate (cycle-gates.mjs), awaited before a write into
   // a repository; it resolves a ticket, released once the write is done.
   async deliver ({ action, revision, fingerprint: fp = null, baseCommit, baseline = new Map(), workspacePath, workspace, runDir, clock = systemClock, label = null, gitDir = workspace?.gitDir ?? null, hooks = {} }) {
+    if (workspace?.base?.headTrees?.length) {
+      fp ??= await fingerprint(workspacePath, { baseCommit, baseline, clock, projection: candidateProjection(workspace) })
+      const conflict = headTreeConflict(workspace.base.headTrees, fp.entries.filter(e => e.status !== 'unchanged').map(e => e.path))
+      if (conflict) throw Object.assign(new Error('Delivery would change a read-only HEAD tree at ' + conflict), { code: 'HEAD_TREE_CONFLICT' })
+    }
     if (action === 'apply-to-source') {
       const timer = sourceTimer(clock)
       const cycleGate = hooks.cycleGate && (repos => timer.measure('gateMs', () => hooks.cycleGate(repos)))

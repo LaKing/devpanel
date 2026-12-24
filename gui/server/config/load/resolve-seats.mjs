@@ -61,6 +61,7 @@ export function resolveParticipants ({ cfg, errors, playbook, strategy, platform
         credentialRef: model.credentialRef ?? null, endpointRef: model.endpointRef ?? null,
         account: model.account ?? null,
         verification: model.verification, file: model.file, hash: model.hash,
+        ...(playbook.fallbackModels?.length ? { contextWindow: model.contextWindow ?? null } : {}),
         // Its roster price (unhashed, beside the entry): frozen with the run, so a
         // step without a reported cost is estimated at the rate it ran under.
         pricing: model.pricing ?? null

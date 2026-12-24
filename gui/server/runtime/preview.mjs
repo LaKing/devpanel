@@ -1,6 +1,7 @@
 import { resolveWithRelease } from '../release-selection.mjs'
 import { sizingSummary } from './triage-sizing.mjs'
 import { evaluate } from './engine.mjs'
+import { conflictMessage, headTreeConflict, inspectHeadTrees, usesHeadTrees } from './head-trees.mjs'
 import { locksModules } from './module-locks.mjs'
 import { modulesTiming } from './modules-tier.mjs'
 import { latestRefusal, refusedSeatPrerequisite } from './refused-seat.mjs'
@@ -242,6 +243,17 @@ export async function previewRun ({ playbookId, configRoot, issue = null, projec
   if (['nothing', 'unknown', 'unavailable'].includes(coverage?.state)) {
     prerequisites.push({ kind: 'modules-coverage', category: 'information', status: coverage.state === 'nothing' ? 'warning' : 'unknown', detail: coverage.detail })
   }
+  const codingTrees = project?.path && usesHeadTrees(r.workspace) ? await inspectHeadTrees(project.path, r.workspace) : null
+  if (codingTrees) {
+    const module = headTreeConflict(codingTrees.active, issue?.sizing?.affectedModules ?? [])
+    if (codingTrees.unavailable || module) prerequisites.push({
+      kind: 'head-tree', category: 'information', status: 'occupied', detail: codingTrees.unavailable ?? conflictMessage(module)
+    })
+    if (codingTrees.expired?.length) prerequisites.push({
+      kind: 'head-tree-expired', category: 'information', status: 'warning',
+      detail: 'HEAD protection expired for ' + codingTrees.expired.join(', ') + '. Review local edits there before starting. The working tree includes those paths again.'
+    })
+  }
   // The module pool (module-locks.mjs): a module the issue's triage named that another live run
   // holds refuses a coding playbook's start until that run ends; the preview names the holder.
   const locks = moduleLocks && locksModules(r) ? await Promise.resolve().then(moduleLocks).catch((error) => ({ unavailable: error.message })) : null
@@ -294,6 +306,7 @@ export async function previewRun ({ playbookId, configRoot, issue = null, projec
     prerequisites,
     ...(overlap ? { pathOverlap: overlap } : {}),
     ...(locks ? { moduleLocks: locks } : {}),
+    ...(codingTrees ? { codingTrees } : {}),
     ...(coverage ? { modulesCoverage: coverage } : {}),
     ...(retained ? { retainedWork: retained } : {}),
     configurationReady: !prerequisites.some((p) => p.category === 'blocking'),

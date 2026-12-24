@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { resolvePlaybook } from '../server/config/load.mjs'
 import { startRun, releaseWorkspace } from '../server/runtime/launch.mjs'
 import { engineFixture, scriptFor, blocking, cleanupFixtures } from './fakes/fixture.mjs'
 
@@ -37,13 +38,14 @@ export default async function (t) {
     t.eq('not live', issue.latestRun.live, false)
     t.eq('delivered', issue.latestRun.delivered, true)
 
-    // Refactoring is the catalogue playbook that carries a default intent.
-    const r = await engineFixture({ playbook: 'refactoring' })
-    const refactor = await start(r)
+    const r = await engineFixture({ playbook: 'plan-and-implement' })
+    const runOptions = { intent: 'refactoring' }
+    const expectConfigHash = (await resolvePlaybook(r.playbookId, { root: r.configRoot, projectId: 'devpanel-project', runOptions })).resolved.configHash
+    const refactor = await start(r, { runOptions, expectConfigHash })
     await refactor.drive()
     await releaseWorkspace(refactor)
     const [tagged] = await r.issues.listIssues('devpanel-project')
-    t.eq('refactoring resolves', `${tagged.latestRun.status}/${tagged.latestRun.outcome}`, 'completed/resolved')
+    t.eq('a run with the refactoring intent resolves', `${tagged.latestRun.status}/${tagged.latestRun.outcome}`, 'completed/resolved')
     t.eq('intent from the run record', tagged.latestRun.intent, 'refactoring')
   }
 

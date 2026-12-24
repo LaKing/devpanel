@@ -3,12 +3,13 @@ import { reproducedSelftests } from '../selftest-retry.mjs'
 import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import * as store from '../store.mjs'
 import { tierTarget } from '../baseline-cache.mjs'
-import { selectTargeted, targetedConfig, hasNamedChecks, browserVerdicts, namedCheckEvidence, namedFailuresOf } from '../targeted-tier.mjs'
+import { selectTargeted, targetedConfig, hasNamedChecks, browserVerdicts, namedCheckEvidence, namedFailuresOf, awaitsModulesDrive, unprovenOwed } from '../targeted-tier.mjs'
 import { driveFilters, failedFilters, isModulesTarget, lintFiles, moduleChecksums, modulesDrive, moduleScope, revisionFiles, scopeDifference, widenAffected } from '../modules-tier.mjs'
 import { failureIdentities, gatingResult, inconclusiveBase } from '../baseline-failures.mjs'
 import { instanceName } from '../instance-drive.mjs'
 import { levelOf, modulesApproved, checksConcurrent, deferredIn, tiered } from './check-schedule.mjs'
 import { targetKeyOf } from './basics.mjs'
+import { failurePattern } from '../repeated-checks.mjs'
 import { attemptTiming } from '../check-timings.mjs'
 
 export class EngineCheckTiming {
@@ -41,6 +42,14 @@ export class EngineCheckTiming {
     if (fp.fingerprint !== current) return   // the workspace moved on; nothing to check yet
     // The modules tier is expanded for this revision: lint files and affected modules come from its own entries.
     const recorded = this.run.revisions.findLast((r) => r.fingerprint === fp.fingerprint)
+    // Refresh checks reads the hooks again: what the reader missed (a tool, a checkout) may be there now. The failed
+    // reading keeps its directory.
+    if (force && level === 'modules' && recorded?.hooks?.state === 'unavailable') {
+      recorded.rereads = (recorded.rereads ?? 0) + 1
+      recorded.readAs = `${recorded.byStep}-again-${recorded.rereads}`
+      await this.readRevision(recorded, fp)
+      if (!await this.holdRevisionModules()) return
+    }
     const stored = isModulesTarget(configured) ? await this.storedFor(configured, { reading: recorded?.hooks?.file }) : null
     const drive = stored ? this.modulesDriveFor(configured, fp, level === 'targeted' ? selection : null, null, level === 'targeted' && stored.supported ? this.namedDrive(stored, 'targeted', selection.tests) : stored) : null
     const target = drive ? drive.target : tierTarget(configured, level, selection?.tests)
@@ -74,6 +83,14 @@ export class EngineCheckTiming {
         }
       }
     } else if ((level === 'smoke' || level === 'modules') && selection?.declined) result.targetedDeclined = selection.declined
+    if (level === 'modules' && gatingResult(result, this.run) === 'passed') {
+      const unproven = await unprovenOwed({ runDir: store.runDir(this.issuePath, this.runId), target, check: result, history: this.run.checkHistory, revision: current })
+      if (unproven.length) {
+        result.result = 'unavailable'
+        result.unproven = true
+        result.error = `the targeted drive of this revision failed on tests left to this drive, and its report does not show them as run: ${unproven.join(', ')}`
+      }
+    }
     if (drive) this.describeModules(result, { configured, drive, record: recorded, stored, scoped: level === 'modules' })
     // Why this full drive ran from scratch; the attempts say so when a retry replaced the drive that knew.
     if (level === 'full' && !result.continuedFrom) {
@@ -91,6 +108,11 @@ export class EngineCheckTiming {
     // cleared is instability, not a reproduction: only a standing one counts.
     const retryEvidence = { targetKey: targetKeyOf(target), reproduced: reproducedSelftests(result),
       failures: result.result === 'failed' ? (await failureIdentities({ runDir: store.runDir(this.issuePath, this.runId), check: result })).filter((f) => f.way) : [] }
+    const pattern = gatingResult(result, this.run) === 'failed' ? await failurePattern({
+      runDir: store.runDir(this.issuePath, this.runId), check: result, target, baseCommit: this.run.workspace.baseCommit
+    }) : null
+    if (pattern) result.failurePattern = pattern
+    if (awaitsModulesDrive({ check: result, pattern, history: this.run.checkHistory })) result.awaitsModules = true
     this.run.checkResults.push({ ...result, ...tierOf, step: step?.number ?? null })
     const namedFailures = targetedConfig(configured) ? namedFailuresOf(result) : []
     const failedScenarios = configured.modules?.targeted?.browser
@@ -99,12 +121,16 @@ export class EngineCheckTiming {
     // checkResults holds only the current revision's evidence; the history is
     // what replay needs to know that an earlier round's revision failed.
     this.run.checkHistory ??= []
+    const proof = result.modules?.proof
+    const comparisons = ['candidate', 'base'].flatMap(key => [proof?.retry?.step === key ? proof.retry : null, proof?.[key]]).filter(Boolean)
     this.run.checkHistory.push({ revision: current, ...tierOf, result: result.result, gating: gatingResult(result, this.run), ...(inconclusiveBase(result, this.run) ? { inconclusive: true } : {}), at: this.clock.iso(), step: step?.number ?? null, afterApproval, dir: result.dir,
       // The check artifact's digest survives a delivery return, which clears checkResults (retained-work.mjs).
+      ...(pattern ? { failurePattern: pattern } : {}), ...(result.awaitsModules ? { awaitsModules: true } : {}),
+      ...(result.modules?.proof ? { moduleProof: result.modules.proof, inheritedFailures: result.modules.inheritedFailures ?? [] } : {}),
       ...(result.artifact ? { artifact: result.artifact } : {}),
       // Each check run's own interval (the retried attempts too), so check time
       // stays measurable after a later revision drops this from checkResults.
-      runs: [...(result.attempts ?? []), result].map(attemptTiming), retryEvidence,
+      runs: [...(result.attempts ?? []), result, ...comparisons].map(attemptTiming), retryEvidence,
       // Survives a new revision, so the next audit still reads what the gate passed over.
       ...(result.baselineComparison?.selftest?.unstable?.length ? { unstableIgnored: result.baselineComparison.selftest.unstable.map(({ command, test }) => ({ command, test })) } : {}),
       ...(result.continuedFrom ? { continuedFrom: result.continuedFrom.dir } : {}), ...(result.continuation ? { continuation: result.continuation.reason } : {}),
@@ -169,6 +195,7 @@ export class EngineCheckTiming {
     const scoped = byRecording && acceptance?.check?.dir ? acceptance.check.dir : null
     return [...(this.run.checkHistory ?? []).map((h) => ({ ...h, result: h.gating ?? h.result })),
       ...this.run.checkResults.map((c) => ({ revision: c.revision, ...(c.tier ? { tier: c.tier } : {}), result: gatingResult(c, this.run), ...(inconclusiveBase(c, this.run) ? { inconclusive: true } : {}),
+        ...(c.failurePattern ? { failurePattern: c.failurePattern, dir: c.dir } : {}), ...(c.awaitsModules ? { awaitsModules: true } : {}),
         ...(byRecording ? { step: c.step ?? null, dir: c.dir, at: c.at } : {}),
         ...(c.baselineComparison?.selftest?.unstable?.length ? { dir: c.dir, unstableIgnored: c.baselineComparison.selftest.unstable.map(({ command, test }) => ({ command, test })) } : {}) }))]
       .map((c) => c.revision === accepted && (!scoped || c.dir === scoped) ? { ...c, result: 'passed', inconclusive: false, ...(c.result === 'passed' ? {} : { accepted: true }) } : c)

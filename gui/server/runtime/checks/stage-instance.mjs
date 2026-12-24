@@ -3,13 +3,29 @@
 import { controlDir, discardInstanceCommand } from '../remote-check-process.mjs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { pinConnection, sshConnection } from '../ssh.mjs'
+import { pinConnection, sshConnection, shellQuote } from '../ssh.mjs'
 import { runProcess } from '../process.mjs'
 import { driveCommands, instanceTimings, instanceVerdict } from '../instance-drive.mjs'
 import { manifestsKey, syncOf } from '../dependency-sync.mjs'
-import { instanceCap, destroyInstance, holdInstance, heldInstanceSlot, holdsInstance, liveManifests, liveStageMark, markLive, releaseInstance } from '../stage-instances.mjs'
+import { instanceCap, destroyInstance, holdInstance, heldInstanceSlot, holdsInstance, liveBaseIdentity, liveManifests, liveStageMark, markLive, releaseInstance } from '../stage-instances.mjs'
 import { awaitCycle } from '../../cycle-gates.mjs'
 import { foreignEvents, holdsSync, revertOwnSync, stageEvents, stageMark } from '../sync-records.mjs'
+
+// The panel's journal covers its own dependency operations. A separate
+// operator may also have replaced the base while this instance was in use.
+// Run the configured reader outside the candidate, on the pinned connection.
+async function readBaseIdentity (target, host, connection, signal) {
+  const script = target.stageInstance.baseIdentity
+  const limit = AbortSignal.timeout(10_000)
+  try {
+    const invocation = target.kind === 'ssh'
+      ? { command: connection.command, args: [...connection.args, 'sh -c ' + shellQuote(script)] }
+      : { command: '/bin/sh', args: ['-c', script] }
+    const answer = await runProcess({ ...invocation, signal: signal ? AbortSignal.any([signal, limit]) : limit, maxBuffer: 4096 })
+    if (answer.code !== 0 || answer.cancelled || !answer.stdout.trim()) return null
+    return crypto.createHash('sha256').update(JSON.stringify([host, script, answer.stdout.trim()])).digest('hex')
+  } catch { return null }
+}
 
 /**
  * One drive on the run's stage instance (stage-instances.mjs). The instance is taken
@@ -79,6 +95,10 @@ export async function withStageInstance ({ target, host, connection = null, resu
   let mark = await stageMark(host, slotsDir)
   // A revision whose changed dependency manifests are not the ones the instance was made with is not loaded into it.
   const manifests = manifestsKey(instance, entries)
+  // This drive's own stage-wide dependency installation deliberately
+  // replaces the environment. It never qualifies for inheritance.
+  const observeBase = instance.baseIdentity && ['modules', 'targeted'].includes(target.tier) && !sync?.files?.length
+  let baseIdentity = observeBase ? await readBaseIdentity(target, host, connection, signal) : null
   let replaced = null
   if (!slot.fresh) {
     // Nor an instance whose stage another run's sync or revert stopped since its last drive began.
@@ -86,10 +106,15 @@ export async function withStageInstance ({ target, host, connection = null, resu
     const by = Number.isInteger(since) ? foreignEvents(await stageEvents(host, { from: since, slotsDir }), instance.name) : []
     await driveTiming.afterStageRead?.()
     if (by.length) replaced = { ...await destroyInstance(instance.name, { reason: 'stage-dependencies-replaced', clock }), by }
+    else if (baseIdentity && liveBaseIdentity(instance.name) !== baseIdentity) replaced = await destroyInstance(instance.name, { reason: 'stage-base-changed', clock })
     else if (manifests !== null && liveManifests(instance.name) !== manifests) replaced = await destroyInstance(instance.name, { reason: 'dependencies-changed', clock })
     // A replaced instance is created by this drive, after everything the journal holds now.
     // The replacement is this admitted drive's own: it passes its ticket and never waits on the cycle.
-    if (replaced) { slot = await hold(admitted); mark = await stageMark(host, slotsDir) }
+    if (replaced) {
+      slot = await hold(admitted)
+      mark = await stageMark(host, slotsDir)
+      if (observeBase) baseIdentity = await readBaseIdentity(target, host, connection, signal)
+    }
   }
   const record = result.stageInstance = { name: instance.name, root: instance.root, host, slot: slot.slot, cap: slot.cap, fresh: slot.fresh, ...(slot.waitMs ? { slotWaitMs: slot.waitMs } : {}), ...(replaced ? { replaced: { reason: replaced.reason, at: replaced.at, durationMs: replaced.durationMs, passed: replaced.passed, ...(replaced.error ? { error: replaced.error } : {}), ...(replaced.by ? { by: replaced.by } : {}) } } : {}) }
   try {
@@ -103,15 +128,28 @@ export async function withStageInstance ({ target, host, connection = null, resu
       notified = true
       onInstanceReady({ host, name: instance.name, root: path.dirname(instance.root), cap: slot.cap })
     } : null
+    if (observeBase && !baseIdentity) throw new Error('The identity of the running stage base could not be read before the drive.')
+    if (baseIdentity) record.baseIdentity = baseIdentity
+    if (instance.expectedBaseIdentity && instance.expectedBaseIdentity !== baseIdentity) {
+      record.baseChanged = true
+      throw new Error('The stage base changed between checks. The module failure cannot be inherited.')
+    }
     await run({ ...target, commands: driveCommands(target, slot.fresh), stageInstance: { ...instance, sync, holder } }, afterStep)
   } finally {
     Object.assign(record, instanceTimings(target, slot.fresh, result))
+    if (baseIdentity && !record.baseChanged && !signal?.aborted && baseIdentity !== await readBaseIdentity(target, host, connection, signal)) {
+      record.baseChanged = true
+      result.result = 'unavailable'
+      result.environmental = { cause: 'stage-base-changed' }
+      result.error = 'The stage base changed or became unreadable during the drive. The evidence cannot be used.'
+    }
     const disturbedBy = foreignEvents(await stageEvents(host, { from: mark, slotsDir }), instance.name)
     if (disturbedBy.length) record.disturbedBy = disturbedBy
     const synced = holdsSync(instance.name)
     const verdict = instanceVerdict(target, slot.fresh, result)
-    if (verdict === 'live' && result.diagnostic && !synced) record.destroyed = await destroyInstance(instance.name, { reason: 'diagnostic-finished', clock })
-    else if (verdict === 'live' && !synced) await markLive(instance.name, { revision: result.revision ?? result.ofRevision ?? null, manifests, stageMark: mark, clock })
+    if (verdict === 'live' && record.baseChanged && !synced) record.destroyed = await destroyInstance(instance.name, { reason: 'stage-base-changed', clock })
+    else if (verdict === 'live' && result.diagnostic && !synced) record.destroyed = await destroyInstance(instance.name, { reason: 'diagnostic-finished', clock })
+    else if (verdict === 'live' && !synced) await markLive(instance.name, { revision: result.revision ?? result.ofRevision ?? null, manifests, stageMark: mark, baseIdentity, clock })
     else if (verdict === 'doubt') record.destroyed = await destroyInstance(instance.name, { reason: slot.fresh ? 'did-not-come-up' : 'reload-failed', clock })
     // It runs on the dependencies this drive installed, which are reverted next.
     else if (verdict === 'live') record.destroyed = await destroyInstance(instance.name, { reason: 'dependencies-reverted', clock })

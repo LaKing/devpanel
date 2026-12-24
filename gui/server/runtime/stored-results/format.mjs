@@ -24,6 +24,12 @@ export function recordProblem (record) {
   if (record.schema !== RECORD_SCHEMA) return `its version is ${JSON.stringify(record.schema)}, not ${RECORD_SCHEMA}`
   if (!isString(record.module)) return 'it names no module'
   if (!isString(record.content)) return 'it states no content identity'
+  if (!isObject(record.tests) || !Object.keys(record.tests).length) return 'it lists no passing tests'
+  for (const [test, result] of Object.entries(record.tests)) {
+    if (!test.trim() || !isObject(result) || result.result !== 'pass') return 'a stored test lacks a pass'
+    if (!Array.isArray(result.threads) || !result.threads.length || !result.threads.every(isString)) return 'a stored test lacks its threads'
+    if (result.ms != null && (!Number.isFinite(result.ms) || result.ms < 0)) return 'a stored test has an invalid duration'
+  }
   return null
 }
 
@@ -78,23 +84,76 @@ export function readAnswer (stdout, supplied = []) {
   for (const [module, record] of Object.entries(data.records)) {
     const problem = recordProblem(record) ?? (moduleOfRecord(record) === strip(module) ? null : `it stands under ${module} and is of ${moduleOfRecord(record)}`)
     if (problem) return unreadable(`a returned record cannot be used: ${problem}`)
+    if (records.has(strip(module))) return unreadable('the same module is listed twice in the answer')
     records.set(strip(module), record)
   }
   const bad = new Set(failed.map((f) => f.module))
   const both = [...records.keys()].find((m) => bad.has(m))
   if (both) return unreadable(`${both} is in records and in failed`)
   // What the report says of each module: a reuse is of the record this drive was given, and of nothing else.
-  const tests = selftestEntries(selftestReport(stdout).report ?? null).filter((e) => e.module)
+  const rows = selftestEntries(selftestReport(stdout).report ?? null, { threads: true })
+  if (rows.some(e => e.conflicting || (e.state === 'REUSED' && !e.module))) return unreadable('the report contains an ambiguous skip or reuse')
+  const tests = rows.filter(e => e.module)
+  const byModule = new Map()
+  for (const e of tests) {
+    const m = strip(e.module)
+    if (!byModule.has(m)) byModule.set(m, [])
+    byModule.get(m).push(e)
+  }
   const said = new Set(tests.filter((e) => e.state === 'REUSED').map((e) => strip(e.module)))
   const given = new Map(supplied.map((r) => [moduleOfRecord(r), r]))
   for (const module of said) {
     if (!given.has(module)) return unreadable(`the report says ${module} was reused, and no record of it was supplied`)
     if (records.has(module) || bad.has(module)) return unreadable(`the report says ${module} was reused, and the results say it ran`)
   }
+  // What explains a supplied record that is in neither list: the module has no test any more, or a test of it skipped
+  // itself. A failure beside that skip, or a test of the record that the runner did not run, belongs in `failed`: an answer
+  // without it is not believed. A skipped test the record does not hold is one no module drive plans (a heavy one).
+  const explained = (module) => {
+    const own = byModule.get(module) ?? []
+    return own.some((e) => NO_TESTS.test(e.test)) || (own.some((e) => e.selfSkipped) &&
+      !own.some((e) => e.state === 'FAIL' || (e.state === 'SKIP' && !e.selfSkipped && Object.hasOwn(given.get(module).tests, e.test))))
+  }
   const reused = new Set()
   for (const [module, source] of given) {
     if (said.has(module)) { records.set(module, source); reused.add(module) }
-    else if (!records.has(module) && !bad.has(module) && !tests.some((e) => strip(e.module) === module && NO_TESTS.test(e.test))) return unreadable(`the results do not say what became of the record supplied for ${module}`)
+    else if (!records.has(module) && !bad.has(module) && !explained(module)) return unreadable(`the results do not say what became of the record supplied for ${module}`)
   }
-  return { state: 'valid', records, failed, reused }
+  // A record cannot stand in for its own evidence. A failed sibling may
+  // still leave useful passes, but only of the tests the command reported.
+  for (const [module, record] of records) {
+    const problem = recordProblem(record)
+    if (problem) return unreadable(module + ': ' + problem)
+    const expected = reused.has(module) ? 'REUSED' : 'PASS'
+    const skipped = (byModule.get(module) ?? []).find(e => e.state === 'SKIP' && Object.hasOwn(record.tests, e.test))
+    if (skipped) return unreadable('the report skips ' + skipped.test + ', which the record of ' + module + ' states as passed')
+    // No record holds a tree-wide test, so its skip is looked for here. The tester marks only one that the drive had to run.
+    if (byModule.get(module)?.some(e => e.treeWide && e.state === 'SKIP')) return unreadable('a tree-wide test of ' + module + ' did not run, and the results state a pass of the module')
+    const entries = (byModule.get(module) ?? []).filter(e => !e.suite && e.state !== 'SKIP')
+    if (!entries.length || entries.some(e => e.state !== expected || (expected === 'REUSED' && !Object.hasOwn(record.tests, e.test)))) {
+      return unreadable('the tests of ' + module + ' disagree with its ' + expected + ' evidence')
+    }
+    // A supplied record may cover extra tests (another application). A new
+    // record must prove all its passes. Extra tree-wide tests can run too.
+    if (expected === 'PASS') {
+      const observed = new Map()
+      for (const row of entries) {
+        if (!observed.has(row.test)) observed.set(row.test, [])
+        observed.get(row.test).push(row.thread)
+      }
+      for (const [test, pass] of Object.entries(record.tests)) {
+        const threads = observed.get(test)
+        if (!threads || JSON.stringify(threads.sort()) !== JSON.stringify([...pass.threads].sort())) {
+          return unreadable('the report does not prove every stated thread of ' + module + ' test ' + test)
+        }
+      }
+    }
+  }
+  // Only fully accounted failures can later be inherited. Preserve the
+  // distinction between a list of failed tests and e.g. a missing test.
+  const unaccounted = failed.filter(f => {
+    const names = /^failed: ([^,\s]+(?:, [^,\s]+)*)$/.exec(f.reason)?.[1]?.split(', ')
+    return !names || names.some(name => !byModule.get(f.module)?.some(e => e.test === name && e.state === 'FAIL'))
+  })
+  return { state: 'valid', records, failed, reused, ...(unaccounted.length ? { unaccounted: true } : {}) }
 }

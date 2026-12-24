@@ -5,11 +5,12 @@ import { RELEASE_ENVIRONMENTS } from '../release-plan.mjs'
 import { localTarget, modulesTarget } from '../../infrastructure.mjs'
 import { REQUIREMENT_RANK, FENCE_POLICY, sha256 } from './basics.mjs'
 
-export function configContributions ({ runOptions, project, playbook, strategy, participants, release, intent, prompts, contracts }) {
+export function configContributions ({ cfg, runOptions, project, playbook, strategy, participants, release, intent, prompts, contracts }) {
   const files = {
     [`playbook ${playbook.id}`]: playbook.hash,
     [`strategy ${strategy.id}`]: strategy.hash,
     'output contracts': contracts.hash,
+    ...Object.fromEntries((playbook.fallbackModels ?? []).map(id => ['fallback model ' + id, cfg.roster.get(id).hash])),
     ...(project ? { [`project configuration ${project.id}`]: project.hash } : {}),
     ...(intent ? { [`intent ${intent.id}`]: intent.hash } : {}),
     ...Object.fromEntries(Object.entries(participants).map(([role, p]) => [`model ${p.model.id} of ${role}`, p.model.hash])),
@@ -30,6 +31,7 @@ export function configContributions ({ runOptions, project, playbook, strategy, 
 }
 
 export function buildResolved ({ cfg, runOptions, project, infrastructure, playbook, strategy, participants, blockers, release, fullVerification, playbookReq, repairCap, budgets, intent, phases, steps, prompts, contracts, autoClose, completion, sourceDeliveryChoice, toolingMounts, contributing, configInputs }) {
+  const { codingHeadTrees, ...projectWorkspace } = project?.workspace ?? {}
   const resolved = {
     // Frozen per run: the adapters read it from the snapshot, so a run resolved
     // before a policy step keeps the policy it started with.
@@ -72,7 +74,8 @@ export function buildResolved ({ cfg, runOptions, project, infrastructure, playb
     strategy: { id: strategy.id, version: strategy.version, dir: strategy.dir, file: strategy.file, hash: strategy.hash },
     intent,
     participants,
-    ...(playbook.fallbackModels !== undefined ? { fallbackModels: playbook.fallbackModels } : {}),
+    ...(playbook.fallbackModels !== undefined ? { fallbackModels: playbook.fallbackModels,
+      fallbackHashes: Object.fromEntries(playbook.fallbackModels.map(id => [id, cfg.roster.get(id).hash])) } : {}),
     roles: strategy.roles,
     // The strategy owns isolation and the clean-base rule; the base itself may
     // be chosen by the project, playbook or run, and travels with the run.
@@ -80,10 +83,12 @@ export function buildResolved ({ cfg, runOptions, project, infrastructure, playb
       ...(strategy.tactic ? {retention:{completed:'delete',unsuccessful:'retain'}} : {}),
       isolation: 'git-worktree', requireCleanBase: true, onUnsupported: 'block', base: 'head', symlinks: 'reject',
       ...(strategy.workspace ?? {}),
-      ...(project?.workspace ?? {}),
+      ...projectWorkspace,
+      ...(codingHeadTrees?.length && !release && !fullVerification && steps.some(({ step }) => step.recordsRevision) ? { codingHeadTrees } : {}),
       tooling: { allowLiveCheckout: false, allowedRoots: [], ...(strategy.workspace?.tooling ?? {}), ...(project?.workspace?.tooling ?? {}), ...(playbook.workspace?.tooling ?? {}),
         // Project-only (refused elsewhere at load): mounts as resolved on this host.
         ...(toolingMounts.length ? { mounts: toolingMounts } : {}), ...(project?.workspace?.tooling?.commands?.length ? { commands: project.workspace.tooling.commands } : {}) },
+      ...(playbook.workspace?.allowUntracked !== undefined ? { allowUntracked: playbook.workspace.allowUntracked } : {}),
       ...(playbook.workspace?.base !== undefined ? { base: playbook.workspace.base, baseSource: runOptions.base !== undefined ? 'run' : 'playbook' } : { baseSource: project?.workspace?.base !== undefined ? 'project' : 'strategy' }),
       ...(playbook.workspace?.symlinks !== undefined ? { symlinks: playbook.workspace.symlinks } : {}),
       ...(playbook.workspace?.isolation !== undefined ? { isolation: playbook.workspace.isolation, isolationSource: runOptions.isolation !== undefined ? 'run' : 'playbook' } : {}),

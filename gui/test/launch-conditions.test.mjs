@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { inspectBaseConditions, inspectLaunchState } from '../server/supervisor-launch-state.mjs'
+import { gitWorktreeProvider } from '../server/runtime/launch.mjs'
 import { launchPreconditions } from '../server/launch-preconditions.mjs'
 
 export const name = 'launch conditions and the persistent retry key'
@@ -38,6 +39,12 @@ export default async function (t) {
 
     const moving = path.join(projectPath, 'untracked')
     await fs.writeFile(moving, 'x')
+    const strict = { ...options, workspace: { base: 'working-tree', allowUntracked: false } }
+    t.eq('readiness lists untracked inputs', (await inspectLaunchState(options)).changes, { dirtyPaths: 1, untrackedPaths: 1, untrackedSample: ['untracked'] })
+    t.eq('strict snapshot refused before paid probe', (await launchPreconditions(strict)).code, 'UNTRACKED_BASE')
+    t.eq('excluded input is outside the snapshot', await launchPreconditions({ ...strict, workspace: { ...strict.workspace, excludes: ['untracked'] } }), null)
+    const refusal = await gitWorktreeProvider.create({ projectPath, policy: strict.workspace, root: tmp, runId: 'strict' }).catch(error => error.code)
+    t.eq('the snapshot itself repeats the refusal', refusal, 'UNTRACKED_BASE')
     let changes = 0
     fs.lstat = async (file, ...rest) => {
       if (file === moving && ++changes <= 2) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
@@ -46,7 +53,7 @@ export default async function (t) {
     const blocked = await launchPreconditions(options)
     t.eq('two unstable reads refuse preflight', [blocked?.code, changes], ['MOVING_WORKTREE', 2])
     t.eq('a stable tree may be rechecked', await launchPreconditions(options), null)
-    t.eq('even the retry requested no key', await diffs(), 2)
+    t.eq('even the retry requested no key', await diffs(), 3)
   } finally {
     fs.lstat = stat
     if (prior === undefined) delete process.env.GIT_TRACE2_EVENT

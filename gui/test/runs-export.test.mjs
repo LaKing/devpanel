@@ -388,6 +388,10 @@ export default async function (t) {
     const before = await listing(root)
     const all = await cli('--project', 'alpha-project')
     const brokenCli = await cli('--project', 'broken-project')
+    const indexed = await cli('--project', 'broken-project', '--from', '2000-01-01')
+    const verified = await cli('--project', 'broken-project', '--from', '2000-01-01', '--verify-bundles')
+    const missingMember = output => output.lines.some(line => line.includes('in the bundle but not in its run records'))
+    t.eq('a date window uses archive indexes unless full verification is requested', [missingMember(indexed), missingMember(verified)], [false, true])
     const windowCli = await cli('--project', 'order-project', '--from', '2026-11-20T02:30:00Z', '--to', '2026-11-21', '--jobs', '2')
     const after = await listing(root)
     let parsed = null

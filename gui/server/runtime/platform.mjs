@@ -46,6 +46,17 @@ function linux ({ id = 'linux', readFile = fs.readFile, readdir = fs.readdir, ho
     geminiSystemConfigDir: id === 'win32' ? 'C:\\ProgramData\\gemini-cli' : '/etc/gemini-cli',
     bubblewrap: id === 'linux',
 
+    // Missing counters (including kernels without PSI) stay unknown.
+    async memoryStats ({ pressureOnly = false } = {}) {
+      if (id !== 'linux') return {}
+      const read = async file => {
+        try { return await readFile('/proc/' + file, 'utf8') } catch { return '' }
+      }
+      if (pressureOnly) return { psi: await read('pressure/memory') }
+      const [mem, vm, psi] = await Promise.all([read('meminfo'), read('vmstat'), read('pressure/memory')])
+      return { mem, vm, psi }
+    },
+
     async bootId () {
       if (cachedBootId) return cachedBootId
       try {
@@ -151,6 +162,8 @@ function darwin ({ exec = execDefault, kill = (pid, signal) => process.kill(pid,
     runtimeTempPrefix: null,
     geminiSystemConfigDir: '/Library/Application Support/GeminiCli',
     bubblewrap: false,
+
+    async memoryStats () { return {} },
 
     /** A per-boot uuid; null when it cannot be read, never a stand-in. */
     async bootId () {

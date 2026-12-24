@@ -37,7 +37,10 @@ export class EngineDriveGuards {
   /** A requested refresh of checks, and fresh evidence for a restored candidate: false when the drive returns the run. */
   async checksBeforeLoop () {
     if (this.run.checkRefresh?.pending) {
+      const before = this.run.checkHistory?.length ?? 0
       await this.maybeRunChecks({ force: true, target: this.run.checkRefresh.target })
+      // Stopped before a drive answered, such as in a wait for modules that the new hook reading added: the request stays.
+      if (this.controller.signal.aborted && (this.run.checkHistory?.length ?? 0) === before) { await this.settleAbort(); return false }
       this.run.checkRefresh.pending = false
       this.run.checkRefresh.completedAt = this.clock.iso()
       const latest = this.run.checkResults.at(-1)

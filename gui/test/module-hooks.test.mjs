@@ -153,6 +153,22 @@ export default async function (t) {
       t.eq('the member\'s own modules are its HEAD', await fs.readFile(path.join(composed.tree, 'b-modules/n/x.mjs'), 'utf8'), 'export {}\n')
       t.eq('the identity names the member\'s head and what was replaced', [composed.identity.project, composed.identity.replaced, /^[0-9a-f]{40}$/.test(composed.identity.sourceHead)], ['instance-b-project', ['@c'], true])
       t.eq('a framework collection the candidate deleted is gone from the composed tree, not left linking the live framework', [await fs.lstat(path.join(composed.tree, '@old')).then(() => true, () => false), composed.identity.dropped], [false, ['@old']])
+
+      // The framework's core is no module collection. The member's commit holds an older copy of it, without the reader.
+      await fs.mkdir(path.join(member, 'core'))
+      await fs.writeFile(path.join(member, 'core/old.sh'), 'old\n')
+      await sh('git', ['-C', member, 'add', '-A'])
+      await sh('git', ['-C', member, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'core'])
+      await fs.mkdir(path.join(candidate, 'core'))
+      await fs.writeFile(path.join(candidate, 'core/reader.sh'), 'cat @c/a/hook.sig\n')
+      const compose = (into, more) => composeTree({ project: 'instance-b-project', memberPath: member, frameworkCollections: ['@*'], from: candidate, into: path.join(dir, into), revision: 'sha256:r', ...more })
+      const shared = await compose('composed-core', { frameworkShared: ['core', 'gone'] })
+      t.eq('the reader the candidate carries runs in the composed tree', (await sh('sh', ['core/reader.sh'], { cwd: shared.tree })).stdout, 'new\n')
+      t.eq('the core is the candidate\'s whole, not a mixture', [await fs.readdir(path.join(shared.tree, 'core')), shared.identity.replaced], [['reader.sh'], ['@c', 'core']])
+      await fs.rename(path.join(candidate, 'core'), path.join(dir, 'candidate-core'))
+      const without = await compose('composed-no-core', { frameworkShared: ['core'] })
+      t.eq('a core the candidate deleted is gone, not the member\'s old one', [await fs.readdir(without.tree), without.identity.dropped], [['@c', 'b-modules'], ['@old', 'core']])
+      t.eq('a pool frozen before this list composes as it did', await fs.readdir(path.join((await compose('composed-old')).tree, 'core')), ['old.sh'])
     }
 
     const readerScript = path.join(dir, 'read-hooks')
@@ -205,12 +221,22 @@ export default async function (t) {
     {
       const failing = path.join(dir, 'fail-hooks')
       await fs.writeFile(failing, '#!/bin/sh\necho "cannot read hooks" >&2\nexit 3\n', { mode: 0o755 })
-      const { engine } = await scenario({ dir, reader: failing })
+      const { engine, log } = await scenario({ dir, reader: failing })
       const first = engine.run.revisions[0]
       t.eq('the reading is unavailable, viaHooks unknown', [first.hooks?.state, first.affectedModules?.viaHooks], ['unavailable', null])
       const check = engine.run.checkHistory.find((h) => h.revision === first.fingerprint)
       t.eq('the modules check is unavailable for it', [check?.tier, check?.result], ['modules', 'unavailable'])
+      t.eq('nothing was driven for it: no command ran', [await fs.readFile(log, 'utf8').catch(() => ''), engine.run.checkResults.at(-1)?.commands], ['', []])
+      t.ok('the check says why', /cannot read hooks/.test(engine.run.checkResults.at(-1)?.error ?? ''), engine.run.checkResults.at(-1)?.error)
       t.ok('closure is not met', engine.run.status !== 'completed', engine.run.status)
+
+      // The tool is back: Refresh checks reads the same revision again and drives it, the subscriber included.
+      await fs.copyFile(readerScript, failing)
+      await engine.refreshClosureChecks()
+      await engine.drive()
+      t.eq('the second reading names the subscriber', [first.hooks?.state, first.affectedModules?.viaHooks?.map((v) => v.module)], ['read', ['@c/s']])
+      t.ok('and the drive tests it', (await fs.readFile(log, 'utf8').catch(() => '')).includes('test [@c/s]'), engine.run.checkResults.at(-1)?.error)
+      t.eq('the run completes on the same revision', [engine.run.status, engine.run.revisions.length], ['completed', 1], String(engine.run.blockedReason))
       await releaseModules({ pool: engine.run.moduleLocks.pool, held: engine.run.moduleLocks.held })
       await releaseWorkspace(engine).catch(() => {})
     }

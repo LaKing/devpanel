@@ -187,6 +187,7 @@ async function inspectConfiguration ({ playbook, runOptions, project, projectPat
       // launch-condition key: if it differs at start time, the source moved.
       head: condition?.head ?? null,
       sourceFingerprint: condition?.key ?? null,
+      ...(condition?.changes ? { workingTree: condition.changes } : {}),
       at: observedAt
     },
     observedAt,

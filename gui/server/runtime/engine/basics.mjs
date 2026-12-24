@@ -1,6 +1,7 @@
 // Small values the engine's parts share: the injected crash, the harness load failure lookup, check attempt records
 // and the constants of blocks and deadlines.
 import crypto from 'node:crypto'
+import { attemptStats } from '../check-timings.mjs'
 
 /*
  * Why an adapter is missing from a harness map loaded by the supervisor
@@ -15,7 +16,7 @@ export function harnessUnavailable (harnesses, id) {
 }
 
 /** One check attempt as kept on the check that replaced or outlived it (check-log.mjs reads its logs). */
-export const attemptRecord = (c) => ({ dir: c.dir, result: c.result, at: c.at, durationMs: c.durationMs, error: c.error ?? null,
+export const attemptRecord = (c) => ({ dir: c.dir, result: c.result, at: c.at, durationMs: c.durationMs, error: c.error ?? null, ...attemptStats(c),
   ...(c.driveSlot ? { driveSlot: c.driveSlot } : {}), ...(c.stageInstance ? { stageInstance: c.stageInstance } : {}), ...(c.environmental ? { environmental: c.environmental } : {}),
   failed: (c.commands ?? []).filter((x) => x.passed === false && x.required !== false).map((x) => x.id),
   commands: (c.commands ?? []).map((x) => ({ id: x.id, required: x.required, passed: x.passed, exitCode: x.exitCode, log: x.log,

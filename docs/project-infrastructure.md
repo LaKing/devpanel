@@ -223,8 +223,8 @@ The smoke and full tiers are the **full verification** of a project: the full ve
 the Deployment playbook (tactical-playbooks.md "Full verification cycles": a cycle run
 drives the full tier on its released snapshot and compares it with the previous green
 cycle; `infrastructure.staging.fullVerification: instances` records a project as verified
-through its instances instead). The coding playbooks (Implementation, Plan and implement, Prompt,
-Refactoring) do not run them per revision on a Boilerplate project; they run the modules
+through its instances instead). The coding playbooks (Implementation, Plan and implement,
+Prompt) do not run them per revision on a Boilerplate project; they run the modules
 tier below, and no `timing: approved` full drive runs there.
 
 ### The modules tier: lint, load, the affected modules' selftests
@@ -332,13 +332,48 @@ and so under its rule and excludes. A revision carries
 `modules: { changed, checksums }`; `changed` is the modules whose checksum differs from
 the base's. The issue page shows the latest revision's changed modules.
 
-**Why no baseline.** The tier has no base drive and no baseline comparison: a failing
-affected-module test, or a failed test in a report behind a passing exit, blocks the
-revision (a retry runs as for any check). The stage instance is the project's one shared
-instance: a base drive would have to load the base into it and evict the candidate, and the
-tests that run are only those of modules the revision touched or the triage named, where an
-inherited failure is the author's to see, not to pass over. The baseline machinery
-(`compareBaseline`, `baselineCache`, unstable selftests) stays with the full tier.
+**Comparing failed tests.** A project with `modules.targeted.test` can
+reproduce a main drive's failures on the candidate and its saved base. See
+[the execution contract](execution-contract.md#the-modules-tier) for the
+evidence required to pass the gate. The full-tier cache remains separate.
+A repair selection can include related failures from the last three module
+drives of this run when the required tests leave room.
+
+**Working-tree inputs.** Supervisor readiness includes the tracked change count
+and up to twenty untracked paths under `observed.workingTree`. Set
+`workspace.allowUntracked: false` in a project or playbook to refuse untracked
+inputs before paying for probes and again during snapshot creation. Excluded
+paths and tooling mounts are outside the selection. The default permits
+untracked inputs. Use `workspace.base: head` for the committed base.
+
+For ongoing work in one directory, a project with an isolated working-tree
+base may declare `workspace.codingHeadTrees` as a list of `{path, tree}`
+entries. Obtain `tree` with `git rev-parse HEAD:modules/example` for
+`path: modules/example`. This preserves that exact committed directory
+as read-only input for coding runs while the live directory can change.
+Use nonoverlapping paths containing regular files, clear of tooling mounts.
+Committing any change to the directory expires the entry automatically.
+The launch preview warns about expired paths. Check for remaining local
+edits before the next coding run, especially after a partial commit.
+Remove expired entries from the configuration when retiring the exception.
+
+Set `testDrive.modules.verifyDependencyClosure: true` on projects with a
+pool reader that reports dependencies and content identities to require
+matching evidence for transitive inputs before reusing a test result.
+Older records without this evidence get one fresh drive. A missing reader
+forces fresh tests on every drive while the option is enabled.
+
+On a stage shared with deployment tools outside the panel, set
+`testDrive.modules.instance.baseIdentity` to a read-only shell command on the
+instance host. Have it print a stable identifier for both the running base
+service and the installed release. The reader runs outside the candidate,
+before and after module and targeted drives, with a ten-second timeout. Keep
+its output under 4 KiB and free of timestamps that change on every call.
+Only a digest is recorded. An empty reading or a command failure makes the
+drive unavailable. A live instance tied to an earlier base is replaced.
+With dependency verification enabled a base change also forces fresh tests.
+The panel's own installation of changed dependency manifests follows the
+separate synchronization protocol and cannot prove an inherited failure.
 
 **One candidate per host, in base-instance mode.** Without `modules.instance` the tier's
 commands name one fixed instance: the candidate is loaded into it and it stays running with
@@ -502,8 +537,7 @@ sync, and `settled` once reverted or left for the release) and `stageInstances`:
 instance it ever had, with those times, the number of drives it served and how it was
 destroyed. The check summary and the run explanation say it in a sentence.
 
-**What it does not change.** The tier still has no base drive, no baseline comparison and
-no selftest history, so no history key names an instance. Without `syncDependencies` a
+**What it does not change.** The tier still has no full baseline drive and no selftest history, so no history key names an instance. Without `syncDependencies` a
 dependency change in a *later* revision is loaded without an install, as in base-instance
 mode: only `create` checks it.
 Under structured confinement (`kind` on the commands) `instance` is refused, because
@@ -732,7 +766,8 @@ modulePool:
 ```
 
 The command runs with its working directory at a candidate tree (the run's revision,
-its base, or another member at its HEAD with the candidate's framework collections),
+its base, or another member at its HEAD with the candidate's framework collections
+and the other top-level entries that a member links from the framework),
 inside the panel's local check fence, read-only and offline, and must print one JSON
 object:
 
@@ -741,7 +776,8 @@ object:
   "subscribers":  [{ "module": "app-modules/shop", "hook": "saved", "parameters": "(record, user)" }] }
 ```
 
-Declared, a reading that fails blocks the revision's modules check (`unavailable`); a
+Declared, a reading that fails blocks the revision's modules check (`unavailable`)
+before a drive starts; Refresh checks reads again. A
 subscriber in another member is tested by that member's own modules tier on its staging
 host (a subscriber drive). Without a reader anywhere in the pool, hooks are not read.
 
@@ -965,6 +1001,24 @@ the host settings (default 4, counted across projects, lowered by a project's
 `modules.instance.max`; keep it at or below the stage's own cap). A run over it waits for an
 instance to be destroyed, with the same record and wall-clock rule as a slot wait. Such
 drives do not queue behind a base-instance drive either, so use one mode per staging host.
+
+On a shared physical host, the optional host setting
+`testDrive.pauseNewInstancesAt` takes a percentage in (0, 100]. A reading
+at or above this Linux memory PSI `some avg10` threshold defers a new
+instance, records a `memory-pressure` wait and releases the admission
+ticket. An optional parallel branch falls back to its serial path.
+Existing instances can finish. After 90 seconds of continuous pressure
+the drive reports infrastructure unavailable. Omit the option for unrelated
+hosts. A kernel without PSI uses the ordinary slot policy.
+
+The drive samples the panel host's available memory, swap usage, swap I/O
+in pages and PSI. It measures GC on the panel's own main isolate. An optional
+finalizer named `collect-instance-memory` may report systemd's byte counters
+`MemoryCurrent`, `MemoryPeak`, `MemorySwapCurrent` and `MemorySwapPeak`
+as `key=value` lines. Peaks cover the life of the instance. Command CPU
+profiles can separately report time attributed to the garbage collector.
+These observations appear under `resources`, never affect the verdict and
+cannot establish what caused a timeout.
 
 Returning a slot wakes local waiters for the same host and pool. Each retries
 normal admission, including the verification gate and the disk locks. The
@@ -1259,8 +1313,8 @@ checks:
     readOnly: [/home/me/.cargo, /home/me/.rustup]   # toolchain paths the fence binds; never secrets
 ```
 
-Every playbook whose steps record a revision (implementation, plan-and-implement,
-refactoring) resolves them as a `kind: local` target: the candidate is rebuilt
+Every playbook whose steps record a revision (implementation,
+plan-and-implement) resolves them as a `kind: local` target: the candidate is rebuilt
 from base plus patch on this host, fingerprinted, and the commands run in it, with
 every command's log under `runs/<id>/checks/<n>/`. Timing defaults to every
 revision, beside the reviews, and a failed required check sends the author another

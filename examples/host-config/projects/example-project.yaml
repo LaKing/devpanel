@@ -44,7 +44,7 @@ infrastructure:
         run: npm test
         timeoutSeconds: 900
     # The modules tier: the per-revision check of the Implementation, Plan and
-    # implement, Prompt and Refactoring playbooks (docs/project-infrastructure.md
+    # implement and Prompt playbooks (docs/project-infrastructure.md
     # "The modules tier"). Each drive runs in this order, every command in the
     # drive's archived candidate directory on the staging host:
     #   lint (the revision's changed .mjs/.vue files) -> load -> restart -> ready

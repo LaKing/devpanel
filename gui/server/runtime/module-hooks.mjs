@@ -131,9 +131,10 @@ export function combinedSets (affected) {
 /**
  * Another pool member at its committed HEAD with the framework's collections replaced by the
  * candidate's (`from`, the run's worktree at the revision): the tree a subscriber drive tests
- * and a subscriber reading reads. Returns `{ tree, identity }`.
+ * and a subscriber reading reads. `frameworkShared` names the framework's other top-level entries
+ * (module-pool.mjs), replaced the same way. Returns `{ tree, identity }`.
  */
-export async function composeTree ({ project, memberPath, frameworkCollections, from, into, revision, baseline = new Map(), signal = null }) {
+export async function composeTree ({ project, memberPath, frameworkCollections, frameworkShared = [], from, into, revision, baseline = new Map(), signal = null }) {
   await fs.rm(into, { recursive: true, force: true })
   await fs.mkdir(into, { recursive: true })
   const tar = `${into}.tar`
@@ -149,17 +150,18 @@ export async function composeTree ({ project, memberPath, frameworkCollections, 
     if (untar.code !== 0) throw new Error(`unpacking ${project} failed: ${untar.stderr.trim().slice(0, 300)}`)
   } finally { await fs.rm(tar, { force: true }) }
   const isFramework = collectionMatcher(frameworkCollections)
-  // Every framework collection the member's HEAD carries goes first, links to the live framework
-  // included: a collection the candidate deleted must not survive in the composed tree.
+  const ofFramework = (name) => isFramework(name) || frameworkShared.includes(name)
+  // Every framework entry the member's HEAD carries goes first, links to the live framework
+  // included: one the candidate deleted must not survive in the composed tree.
   const removed = []
   for (const entry of await fs.readdir(into, { withFileTypes: true })) {
-    if (!isFramework(entry.name)) continue
+    if (!ofFramework(entry.name)) continue
     await fs.rm(path.join(into, entry.name), { recursive: true, force: true })
     removed.push(entry.name)
   }
   const replaced = []
   for (const entry of await fs.readdir(from, { withFileTypes: true })) {
-    if (!isFramework(entry.name)) continue
+    if (!ofFramework(entry.name)) continue
     await fs.rm(path.join(into, entry.name), { recursive: true, force: true })
     // A stored result a seat wrote into the candidate is no part of it (fingerprint.mjs candidateProjection).
     await fs.cp(path.join(from, entry.name), path.join(into, entry.name), { recursive: true, dereference: true,

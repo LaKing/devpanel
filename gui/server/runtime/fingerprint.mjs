@@ -206,7 +206,14 @@ export async function fingerprint (dir, {
   // the candidate, and must change the fingerprint.
   const seen = new Set(present.map((p) => p.rel))
   for (const [rel] of baseline) {
-    if (!seen.has(rel)) entries.push({ path: rel, status: 'deleted', contentHash: null })
+    if (seen.has(rel)) continue
+    // Destination only. Its validated committed directories are the exact
+    // baseline bytes. Candidate fingerprints always read the actual files.
+    if (projection.baseOnly?.(rel)) {
+      const mode = baseline.modes?.get(rel)
+      if (!mode) throw new Error('Missing baseline mode for committed directory entry ' + rel)
+      entries.push({ path: rel, status: 'unchanged', contentHash: baseline.get(rel), mode })
+    } else entries.push({ path: rel, status: 'deleted', contentHash: null })
   }
 
   entries.sort((a, b) => a.path.localeCompare(b.path))

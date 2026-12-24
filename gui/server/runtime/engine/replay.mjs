@@ -3,6 +3,7 @@ import { planOf as releasePlanOf } from '../../config/release-plan.mjs'
 import { triageDispositionProblem } from '../triage-sizing.mjs'
 import { diagnosticRequestProblem } from '../diagnostic-drive.mjs'
 import { priorFindings, criterionIds, revisionBefore, triageProblem, classifiesUnmet, confirmationProblem, reviewProblem, priorBefore, summariseReview, isSubstantial, reopenedFindings } from './findings.mjs'
+import { nextStreak, REPEATED_CHECK_LIMIT } from '../repeated-checks.mjs'
 import { decisionsOf, turnOf, attemptsOf, terminal, turnKey, returnKey, pause, renderQuestion, continueKey, drivesIgnoring } from './steps.mjs'
 import { modulesApproved, isFull, checksAfterApproval } from './check-schedule.mjs'
 import { evaluate } from './expressions.mjs'
@@ -184,6 +185,7 @@ export function plan (snapshot, steps, outputs, { skip = null, checkResults = []
     let driveNotRun = null
     // The previous round's revision when only its checks kept it from passing.
     let checksOnlyFailed = null
+    let repeated = null
     // A round's reviews folded into its verdict, the revision they examined,
     // their substantial findings and how many of those only the checks'
     // result can settle (`awaitsCheck`).
@@ -307,16 +309,22 @@ export function plan (snapshot, steps, outputs, { skip = null, checkResults = []
       // substantial finding awaits the check's evidence is checked too, or no
       // revision could ever earn it. Once per revision: the recorded result
       // (checkHistory) answers on replay.
+      // A targeted failure that only the modules drive can judge (`awaitsModules`, targeted-tier.mjs) does not
+      // keep that drive from running, or the round could end only in an author turn with nothing to repair.
       const awaitsCheck = substantial > 0 && awaiting === substantial
-      if ((review?.verdict === 'approved' || awaitsCheck) && reviewed && ofReviewed.filter(isFull).at(-1)?.result == null && verdictOfChecks !== 'failed' && checksAfterApproval(snapshot) && !continued.has(round)) {
+      const leftToModules = verdictOfChecks === 'failed' && ofReviewed.at(-1).awaitsModules === true
+      if ((review?.verdict === 'approved' || awaitsCheck) && reviewed && ofReviewed.filter(isFull).at(-1)?.result == null && (verdictOfChecks !== 'failed' || leftToModules) && checksAfterApproval(snapshot) && !continued.has(round)) {
         return { kind: 'checks', revision: reviewed, phase, round, ...owed }
       }
       // Failed only because the base's selftest run never finished (after its one redrive): nothing the author
-      // could change answers that. Approved, the loop stops for Refresh checks, which drives a fresh base; with
-      // findings of their own the reviewers' round goes ahead, without counting the check against the author.
+      // could change answers that. Approved, or with every substantial finding awaiting that check, the loop stops for
+      // Refresh checks, which drives a fresh base; with findings of their own the reviewers' round goes ahead,
+      // without counting the check against the author.
+      repeated = review?.verdict === 'approved' && round > reopenedAfter && !ofReviewed.at(-1)?.inconclusive
+        ? nextStreak(repeated, ofReviewed.at(-1), reviewed) : null
       const inconclusive = verdictOfChecks === 'failed' && ofReviewed.at(-1)?.inconclusive === true
       if (review && snapshot.checks?.requirement !== 'none' && inconclusive) {
-        if (review.verdict === 'approved' && !continued.has(round)) return terminal('checks-inconclusive')
+        if ((review.verdict === 'approved' || awaitsCheck) && !continued.has(round)) return terminal('checks-inconclusive')
         checksOnlyFailed = null
       } else if (review && snapshot.checks?.requirement !== 'none' && verdictOfChecks === 'failed') {
         // The reviewers approved, the author answered the failed check with the
@@ -326,6 +334,10 @@ export function plan (snapshot, steps, outputs, { skip = null, checkResults = []
         if (review.verdict === 'approved' && reviewed === checksOnlyFailed && !continued.has(round)) {
           decide(round, t, { ...review, checksFailed: true }, false, { stop: 'checks-failed-unchanged' })
           return terminal('checks-failed-unchanged')
+        }
+        if (repeated?.revisions.length >= REPEATED_CHECK_LIMIT) {
+          decide(round, t, { ...review, checksFailed: true }, false, { stop: 'checks-repeated' })
+          return terminal('checks-repeated', 'unresolved', { repeated })
         }
         checksOnlyFailed = review.verdict === 'approved' ? reviewed : null
         review = { ...review, verdict: 'changes-needed', checksFailed: true }

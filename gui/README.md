@@ -726,6 +726,22 @@ cancelled run deliberately keeps its worktree. Removing the issue folder alone
 would leave the project repository reporting a path that no longer exists, so
 `deleteIssue` hands each worktree back first and prunes afterwards.
 
+## Code delivery
+
+The authenticated `GET /api/delivery-health` powers the dashboard's
+seven-day view. It counts finished coding runs by their start time,
+including manual landings and archived runs. Choose a project to see its
+delivery rate, check time spent in runs without delivery and the share
+of measured tests reused. Missing counters remain unknown. Check intervals
+overlapping within a run count once. The repeated-test list links to the
+latest affected run. Technical details show host, instance and GC readings
+where available.
+
+The service shares one read across visitors for a minute and retains
+compact summaries of unchanged files. It reads archive indexes without
+extracting bundles. Missing indexes and unreadable files produce a partial
+result warning. Use the verified runs export for archive reconciliation.
+
 ## Running agents
 
 The dashboard's Overview lists every agent currently invoked, across every
@@ -749,8 +765,9 @@ Two things it deliberately does:
 
 For a read-only export, run
 `npm run --silent runs -- --project <id> --from <utc> --to <utc>`.
-The export lists every archive to detect missing records, even for a short
-time window. It reads up to four issues at once by default, limited by the
+Windowed exports read the existing `.runs.json` indexes. Add `--verify-bundles`
+to also list each compressed archive and detect missing index entries or a
+damaged bundle. Exports without date limits always verify bundles. It reads up to four issues at once by default, limited by the
 available processors. Set `--jobs 1` for serial reads or use up to eight jobs.
 Within each issue it reads the sidecar and folder in the same order during a
 pack or restore. Diagnostics and rows keep their original order.

@@ -18,8 +18,11 @@ import { moduleScope, modulesDrive, scopeDifference, shownScope } from '../serve
 import { checkoutPaths } from '../server/runtime/path-overlap.mjs'
 import { destinationFingerprint } from '../server/runtime/source-delivery.mjs'
 import { readEvents } from '../server/runtime/store.mjs'
+import { writeRecord } from '../server/runtime/stored-results.mjs'
 import { beginTesting, claimContents, claimKey, endTesting, liveChecksum, liveModuleDir, readAnswer, standingClaims, storedSupport, sweepTesting, usableRecord } from '../server/runtime/stored-results.mjs'
 import { contentWaitStanding } from '../server/runtime/run-explanation/standing.mjs'
+import { explainRun } from '../server/runtime/run-explanation.mjs'
+import { destroyRunInstances } from '../server/runtime/stage-instances.mjs'
 import { modulesWords } from '../server/runtime/stored-results/words.mjs'
 import { sourceState } from '../server/staleness.mjs'
 
@@ -71,12 +74,12 @@ export default async function (t) {
   const driver = (live) => {
     const pool = `pool-${process.pid}-${++pools}`
     let runs = 0
-    return async ({ tree = live, kind = 'modules', modules = null, tests = null, mode = 'results', target = storedTier(), ssh = null, signal = null, onDriveWait = null, attribution = null, contents = true, runId = `run-${++runs}` } = {}) => {
+    return async ({ tree = live, kind = 'modules', modules = null, tests = null, mode = 'results', target = storedTier(), ssh = null, signal = null, onDriveWait = null, attribution = null, contents = true, dependencies = null, runId = `run-${++runs}` } = {}) => {
       const support = await storedSupport({ root: tree, target })
       const { moduleChecksums, revisionFiles } = await import('../server/runtime/modules-tier.mjs')
       const checksums = moduleChecksums(revisionFiles((await fingerprint(tree, {})).entries.filter((e) => !e.path.endsWith('/testresults.json'))), ['@c'])
       const said = contents ? Object.fromEntries(await Promise.all(Object.entries(checksums).map(async ([m, checksum]) => [m, { checksum, identity: await identityIn(tree, m) }]))) : null
-      const stored = { ...support, kind, mode: tests ? 'named' : mode, pool, projectPath: live, collections: ['@c'], modules: tests ? null : modules, attribution, contents: said }
+      const stored = { ...support, kind, mode: tests ? 'named' : mode, pool, projectPath: live, collections: ['@c'], modules: tests ? null : modules, attribution, contents: said, dependencies }
       const driven = modulesDrive(target, tests ? { selection: { tests, scenarios: [] }, stored } : { affected: { modules, core: null }, files: [], stored }).target
       if (ssh) Object.assign(driven, { kind: 'ssh', ssh })
       const runDir = await temp('stored-run-')
@@ -131,6 +134,139 @@ export default async function (t) {
   const DEPENDS = { dependencies: [{ module: '@c/b', dependsOn: '@c/a' }] }
 
   try {
+    t.section('reuse across drives requires the same reachable inputs and the same record')
+    {
+      const { dir } = await project({ ...THREE, '@c/other': {} })
+      const drive = driver(dir)
+      const list = [{ module: '@c/a', dependsOn: '@c/b' }, { module: '@c/b', dependsOn: '@c/z' }, { module: '@c/z', dependsOn: '@c/b' }]
+      const args = { target: storedTier({ verifyDependencyClosure: true }), modules: ['@c/a'], dependencies: { state: 'read', list } }
+      const first = await drive(args)
+      const [record] = JSON.parse(await fs.readFile(path.join(first.runDir, first.check.stored.recordsFile), 'utf8'))
+      t.ok('cycle terminates with evidence', /^[0-9a-f]{64}$/.test(record.closure))
+      const publish = row => writeRecord(first.pool, row, { runId: 'published' })
+      t.eq('cannot publish malformed input proof', Boolean((await publish({ ...record, closure: null })).skipped), true)
+      t.eq('fresh pass published', await publish(record), { written: true })
+      t.ok('late older writer cannot displace it', (await publish({ ...record, testedAt: '2020-01-01T00:00:00Z' })).skipped?.includes('recent'))
+      await fs.writeFile(path.join(dir, '@c/other/change.mjs'), 'unrelated')
+      const same = await drive({ ...args, dependencies: { state: 'read', list: list.slice().reverse() } })
+      t.eq('unrelated change and edge order leave reuse intact', same.check.stored.reused, ['@c/a'])
+      const stale = await usableRecord(first.pool, { ...record, closure: 'a'.repeat(64) }, { handed: record })
+      t.ok('direct waiter cannot take over an older dependency set', stale.withheld && !stale.record)
+      const missing = await drive({ ...args, dependencies: null })
+      t.eq('missing graph forces fresh tests without any publication', [missing.check.stored.supplied, Boolean(missing.check.stored.recordsFile)], [0, false])
+      const absent = await drive({ ...args, dependencies: { state: 'read', list: [...list, { module: '@c/z', dependsOn: '@c/absent' }] } })
+      t.eq('missing node also forces fresh tests', absent.check.stored.supplied, 0)
+      await fs.writeFile(path.join(dir, '@c/z/new.mjs'), 'transitive edit')
+      const changed = await drive(args)
+      t.eq('same module bytes but a transitive dependency changed', [changed.checksums['@c/a'] === first.checksums['@c/a'], changed.check.stored.supplied, changed.check.stored.fresh], [true, 0, ['@c/a']])
+      const [newer] = JSON.parse(await fs.readFile(path.join(changed.runDir, changed.check.stored.recordsFile), 'utf8'))
+      t.eq('changed input graph can publish its own answer', await publish(newer), { written: true })
+      await put(dir, '@c/a', { ...newer.record, verifiedAt: 'external' })
+      t.eq('replaced file loses its proof', (await drive(args)).check.stored.supplied, 0)
+    }
+
+    t.section('a change that was tested but never delivered cannot evict a live dependent')
+    {
+      const { dir } = await project({ ...THREE, '@c/independent': {} })
+      const drive = driver(dir)
+      const opts = { target: storedTier({ verifyDependencyClosure: true }), modules: ['@c/b'],
+        dependencies: { state: 'read', list: [...DEPENDS.dependencies, { module: '@c/a', dependsOn: '@c/z' }] } }
+      const records = r => fs.readFile(path.join(r.runDir, r.check.stored.recordsFile), 'utf8').then(JSON.parse)
+      const live = await drive(opts)
+      const [old] = await records(live)
+      const publish = row => writeRecord(live.pool, row, { runId: 'live', lockWaitMs: 0 })
+      t.eq('initial pass is saved', await publish(old), { written: true })
+      const original = await fs.readFile(liveFile(dir, '@c/b'), 'utf8')
+      for (const module of ['@c/a', '@c/z']) {
+        const tree = await copyOf(dir)
+        await change(module, { 'index.mjs': '// pending\n' })(tree)
+        const candidate = await drive({ ...opts, tree, modules: ['@c/b', '@c/independent'] })
+        const rows = await records(candidate)
+        const b = rows.find(row => row.module === '@c/b')
+        t.ok(module + ' changes the inputs of B only', b.checksum === old.checksum && b.closure !== old.closure)
+        t.ok(module + ' must reach the live source before publishing B', (await publish(b)).skipped?.includes(module))
+        t.eq('the live record survives ' + module, await fs.readFile(liveFile(dir, '@c/b'), 'utf8'), original)
+        t.eq('B is still reusable on the live source', (await drive(opts)).check.stored.reused, ['@c/b'])
+        if (module === '@c/a') t.eq('an unrelated pass can still be published', await publish(rows.find(row => row.module === '@c/independent')), { written: true })
+      }
+      t.ok('strict records require the publication evidence', !!(await publish({ ...old, inputs: undefined })).skipped)
+    }
+
+    t.section('a newer test of different bytes does not displace a delivered pass')
+    {
+      const { dir } = await project(THREE)
+      const drive = driver(dir)
+      const opts = { target: storedTier({ verifyDependencyClosure: true }), modules: ['@c/a'], dependencies: { state: 'read', list: [] } }
+      const tree = await copyOf(dir)
+      await change('@c/a', { 'index.mjs': '// pending\n' })(tree)
+      const read = async r => JSON.parse(await fs.readFile(path.join(r.runDir, r.check.stored.recordsFile), 'utf8'))[0]
+      const candidate = await drive({ ...opts, tree })
+      const fresh = await read(candidate)
+      const later = await read(await drive(opts))
+      const publish = row => writeRecord(candidate.pool, row, { runId: 'publication' })
+      t.eq('publish later test of old inputs', await publish(later), { written: true })
+      const earlier = { ...fresh, testedAt: '2020-01-01T00:00:00Z' }
+      t.ok('the earlier result still requires delivery', (await publish(earlier)).skipped?.includes('live source'))
+      await fs.copyFile(path.join(tree, '@c/a/index.mjs'), path.join(dir, '@c/a/index.mjs'))
+      t.eq('newly delivered inputs may publish their own earlier pass', await publish(earlier), { written: true })
+      t.eq('the delivered version is reusable', (await drive(opts)).check.stored.reused, ['@c/a'])
+      t.ok('older test of those same inputs still loses', (await publish({ ...earlier, testedAt: '2019-01-01T00:00:00Z' })).skipped?.includes('recent'))
+    }
+
+    t.section('the main drive inherits only a reproduced base failure')
+    {
+      const r = await scenario({ modules: { ...THREE, '@c/b': { broken: 'already broken' } }, reader: true, control: DEPENDS, edit: change('@c/a', { 'x.mjs': '1\n' }) })
+      t.eq('raw failure retained, proven inherited, closure passes', [r.check.result, r.check.modules.proof?.state, gatingResult(r.check, r.engine.run), r.engine.run.status], ['failed', 'inherited', 'passed', 'completed'], JSON.stringify(r.check.modules.proof))
+      t.eq('both proof drives name only the failed test', (await r.mock.log()).filter(l => l.startsWith('named')), ['named b/works', 'named b/works'])
+      t.eq('the broken module has no saved result', await exists(r.live('@c/b')), false)
+      t.ok('inherited test visible in UI and result text', [await rendered('../src/components/issue/ModulesCheck.vue', { check: r.check }), modulesWords(r.check).join(' ')].every(text => text.includes('b/works')))
+      const bad = await scenario({ modules: THREE, reader: true, control: DEPENDS, edit: change('@c/a', { broken: 'new fault' }) })
+      t.eq('a passing base leaves the regression blocked', [bad.check.modules.proof?.state, gatingResult(bad.check, bad.engine.run)], ['unproven', 'failed'])
+      t.eq('even a green dependent needs its tested inputs', [await exists(bad.live('@c/a')), await exists(bad.live('@c/b'))], [false, false])
+    }
+    t.section('all three drives see the same two failing threads and a failed optional collector')
+    {
+      const tier = storedTier({ finallyCommands: [{ id: 'collect-instance-memory', run: 'exit 1', required: false }] })
+      const r = await scenario({ modules: { ...THREE, '@c/b': { broken: 'known' } }, reader: true, tier,
+        control: { ...DEPENDS, failureThreads: ['worker', 'admin'] }, edit: change('@c/a', { 'x.mjs': '1\n' }) })
+      const proof = r.check.modules.proof
+      t.eq('two observed failures on the same test can be inherited', [proof?.state, gatingResult(r.check, r.engine.run), r.engine.run.status], ['inherited', 'passed', 'completed'])
+      t.ok('the optional collector did fail on each drive', [r.check, proof.candidate, proof.base].every(c => c.commands.some(cmd => cmd.id === 'collect-instance-memory' && !cmd.passed)))
+    }
+
+    t.section('the comparison cannot see the running base after the candidate instance was removed')
+    for (const mode of ['unavailable', 'temporary', 'replaced']) {
+      const root = await temp('proof-stage-')
+      const marker = path.join(root, 'reset')
+      const afterReset = { temporary: 'rm ' + marker + ' && exit 1', unavailable: 'exit 1', replaced: 'echo changed && exit 0' }[mode]
+      const tier = storedTier({
+        targeted: { test: '@boilerplate/tooling/named-selftests.sh {{instance}} {{tests}}' },
+        test: { ...storedTier().modules.test, run: '@boilerplate/tooling/stage-module-selftest.sh {{instance}} AppOne {{filters}}' },
+        load: { id: 'load', run: 'true {{instance}}' }, restart: { id: 'restart', run: 'true {{instance}}' }, ready: { id: 'ready', run: 'true {{instance}}' },
+        instance: { root, max: 1, create: { run: 'mkdir {{instance}}' }, start: { run: 'true {{instance}}' },
+          destroy: { run: 'rmdir {{instance}} && touch ' + marker },
+          baseIdentity: 'if test -e ' + marker + '; then ' + afterReset + '; fi; echo initial' }
+      })
+      tier.retryFailed = 1
+      const r = await scenario({ modules: { ...THREE, '@c/b': { broken: 'known' } }, reader: true, control: DEPENDS, tier,
+        edit: change('@c/a', { 'x.mjs': '1\n' }) })
+      await destroyRunInstances(r.engine.runId, { reason: 'proof-test-finished' })
+      const run = r.engine.run
+      const proof = r.check.modules.proof
+      const history = run.checkHistory.at(-1)
+      t.eq(mode + ' never repeats the whole drive or asks the author to edit', [run.checkHistory.length, r.prompts.filter(p => p.who === 'author').length], [1, 1])
+      t.eq(mode + ' only retries an unavailable observation once', [proof.retry?.step ?? null, history.runs.length], mode === 'replaced' ? [null, 3] : ['base', 4])
+      if (mode === 'temporary') {
+        t.eq('only a new complete proof can pass', [proof.state, history.gating, run.status], ['inherited', 'passed', 'completed'])
+        t.ok('the two attempts have separate evidence', proof.retry.dir !== proof.base.dir)
+      } else {
+        t.eq(mode + ' leaves delivery blocked and no repeated pattern', [run.blockedReason, history.gating, history.inconclusive, !!history.failurePattern, proof.reason],
+          ['checks-inconclusive', 'failed', true, false, mode === 'replaced' ? 'stage-base-changed' : 'unavailable'])
+        t.ok(mode + ' says the comparison was interrupted', explainRun(run).headline.includes('comparison was interrupted') &&
+          modulesWords(r.check).join(' ').includes('inconclusive') && (await rendered('../src/components/issue/ModulesCheck.vue', { check: r.check })).includes('Comparison interrupted'))
+      }
+    }
+
     t.section('the answer is read strictly: what does not match is refused with its reason, and a stated failure is kept')
     {
       const report = (tests) => `== /i/runtime/selftest.report\n${JSON.stringify(tests)}\n`
@@ -140,10 +276,38 @@ export default async function (t) {
       const r = recordOf('@c/a', 'one')
       const read = (a) => [a.state, [...a.reused], [...a.records.keys()]]
       t.eq('the report marks the tests of the supplied record as reused', read(readAnswer(line({ records: {}, failed: {} }, [taken('@c/a')]), [r])), ['valid', ['@c/a'], ['@c/a']])
-      t.eq('a fresh record is not reuse', read(readAnswer(line({ records: { '@c/a': recordOf('@c/a', 'two') }, failed: {} }, [ran('@c/a')]), [r])), ['valid', [], ['@c/a']])
+      t.eq('a fresh record is not reuse', read(readAnswer(line({ records: { '@c/a': recordOf('@c/a', 'two') }, failed: {} }, [ran('@c/a'), { ...ran('@c/a'), thread: 'admin' }]), [r])), ['valid', [], ['@c/a']])
       t.eq('a supplied record of a module that has no test any more: neither reused nor passed', read(readAnswer(line({ records: {}, failed: {} }, [{ test: 'a/no-selftests', module: '@c/a' }]), [r])), ['valid', [], []])
+      const skippedItself = { ...ran('@c/a'), skipped: true, selfSkipped: true, reason: 'needs a camera' }
+      t.eq('a supplied record of a module whose test skipped itself: neither reused nor passed', read(readAnswer(line({ records: {}, failed: {} }, [skippedItself]), [r])), ['valid', [], []])
+      t.eq('a skip without the test\'s own word or without a reason explains nothing', [{ selfSkipped: undefined }, { reason: '' }].map((x) => readAnswer(line({ records: {}, failed: {} }, [{ ...skippedItself, ...x }]), [r]).state), ['unreadable', 'unreadable'])
+      t.eq('a skip beside a failure clears nothing', readAnswer(line({ records: {}, failed: {} }, [skippedItself, { ...ran('@c/a'), thread: 'admin', error: 'broken' }]), [r]).state, 'unreadable')
+      const aborted = { ...ran('@c/a'), thread: 'admin', skipped: true, reason: 'not run: run cancelled' }
+      t.eq('one thread skipped itself, the other was stopped', readAnswer(line({ records: {}, failed: {} }, [skippedItself, aborted]), [r]).state, 'unreadable')
+      t.eq('a heavy test that the record does not hold is no contradiction', readAnswer(line({ records: {}, failed: {} }, [skippedItself, { ...aborted, test: 'a/heavy' }]), [r]).state, 'valid')
+      t.eq('one test both skipped and reused', readAnswer(line({ records: {}, failed: {} }, [skippedItself, taken('@c/a')]), [r]).state, 'unreadable')
+      for (const own of [{ selfSkipped: true, reason: 'needs a camera' }, { reason: 'not run: run cancelled' }]) {
+        t.eq('a new record beside a tree-wide test that did not run: ' + own.reason, readAnswer(line({ records: { '@c/a': recordOf('@c/a', 'two') }, failed: {} }, [ran('@c/a'), { ...ran('@c/a'), thread: 'admin' }, { test: 'a/tree', module: '@c/a', thread: 'worker', treeWide: true, skipped: true, ...own }]), [r]).state, 'unreadable')
+      }
+      for (const [reason, unaccounted] of [['failed: a/works', false], ['failed: a/works; did not run: a/other on worker', true]]) {
+        const answer = readAnswer(line({ records: {}, failed: { '@c/a': reason } }, [{ ...ran('@c/a'), error: 'broken' }]), [r])
+        t.eq(`${reason}: whether the failure can be inherited`, [answer.state, Boolean(answer.unaccounted)], ['valid', unaccounted])
+      }
+      t.eq('one row both skipped itself and reused', readAnswer(line({ records: {}, failed: {} }, [{ ...skippedItself, reused: { verifiedAt: 'x', ms: 1 } }]), [r]).state, 'unreadable')
+      t.eq('a new record of two threads and a pass that names none', readAnswer(line({ records: { '@c/a': recordOf('@c/a', 'two') }, failed: {} }, [{ ...ran('@c/a'), thread: undefined }]), [r]).state, 'unreadable')
+      t.eq('a reused module whose own tree-wide test did not run', readAnswer(line({ records: {}, failed: {} }, [taken('@c/a'), { ...aborted, test: 'a/tree', treeWide: true }]), [r]).state, 'unreadable')
+      t.eq('a new pass of a test that one thread skipped', readAnswer(line({ records: { '@c/a': recordOf('@c/a', 'two') }, failed: {} }, [ran('@c/a'), { ...ran('@c/a'), thread: 'admin' }, { ...aborted, thread: 'fox' }]), [r]).state, 'unreadable')
       t.eq('null, no line, a line with nothing after it', [readAnswer(line('null')).state, readAnswer('nothing').state, readAnswer('== /i/runtime/module.testresults\n').state], ['null', 'missing', 'missing'])
       const empty = { records: {}, failed: {} }
+      for (const [label, result] of [['no pass', { result: 'fail', threads: ['worker'] }], ['empty threads', { result: 'pass', threads: [] }], ['negative duration', { result: 'pass', threads: ['worker'], ms: -1 }]]) {
+        const answer = { ...empty, records: { '@c/a': { ...r, tests: { 'a/works': result } } } }
+        t.eq(label, readAnswer(line(answer, [ran('@c/a')])).state, 'unreadable')
+      }
+      const fresh = { ...empty, records: { '@c/a': r } }
+      t.eq('pass missing a declared thread', readAnswer(line(fresh, [ran('@c/a')])).state, 'unreadable')
+      t.eq('test not in supplied record', readAnswer(line(empty, [{ ...taken('@c/a'), test: 'a/missing' }]), [r]).state, 'unreadable')
+      t.eq('contradictory failure and reuse', readAnswer(line(empty, [{ ...taken('@c/a'), error: 'failure' }]), [r]).state, 'unreadable')
+      t.eq('no observed tests in a returned pass', readAnswer(line(fresh)).state, 'unreadable')
       for (const [label, text, supplied] of [['another version', line({ ...empty, schema: 'module-testresults-set/v9' })], ['no JSON', line('{oops')], ['two answers', line(empty) + line(empty)],
         ['an unknown field', line({ ...empty, more: 1 })], ['lists in place of objects by module', line({ records: [], failed: [] })], ['a record without a content', line({ ...empty, records: { '@c/a': { schema: 'module-testresults/v1', module: '@c/a' } } })],
         ['a record under another module', line({ ...empty, records: { '@c/b': r } })], ['a supplied record nobody answers for', line(empty), [r]],
@@ -183,18 +347,19 @@ export default async function (t) {
       t.eq('the source shows no new file but the change', (await sh('git', ['-C', f.projectPath, 'status', '--porcelain', '--untracked-files=all'])).stdout.trim(), '?? @c/a/x.mjs')
       t.ok('the delivered change names no stored result', !first.engine.run.delivery.changedPaths.some((p) => p.endsWith('testresults.json')), first.engine.run.delivery.changedPaths.join())
       const second = await scenario({ f: { projectPath: f.projectPath, mock, pool: first.pool }, reader: true, control: DEPENDS, edit: change('@c/a', { 'y.txt': 'more\n' }) })
-      t.eq('the next run is given both records: @c/a has changed and is tested, @c/b is reused', [await mock.log(), second.check.stored.reused, second.check.stored.fresh], [['results @c/a,@c/b @c/a @c/b'], ['@c/b'], ['@c/a']])
+      t.eq('the next run withholds changed @c/a before testing and reuses @c/b', [await mock.log(), second.check.stored.reused, second.check.stored.fresh], [['results @c/b @c/a @c/b'], ['@c/b'], ['@c/a']])
       t.eq('its time is saved, the rest expected', [second.check.stored.saved, second.check.stored.expected], [{ ms: 1000, unknown: 0 }, { ms: 1000, unknown: 0 }])
       const page = await rendered('../src/components/issue/ModulesCheck.vue', { check: second.check })
-      t.ok('the page: reused and fresh, the times, and thread runs on a line of their own', ['Tests 2 fresh · 1 reused · 0 skipped · 0 failed', 'Thread runs 3 ran · 2 reused', 'Test time 1 s expected · 1 s saved', 'Reused @c/b', '@c/b direct dependent of @c/a'].every((x) => page.includes(x)), page)
-      t.eq('tests and thread runs are counted apart', [second.check.stored.tests, second.check.stored.threadRuns], [{ fresh: 2, reused: 1, skipped: 0, failed: 0 }, { ran: 3, reused: 2 }])
+      t.ok('the page: reused and fresh, the times, and thread runs on a line of their own', ['Tests 2 fresh · 1 reused · 0 skipped · 0 failed', 'Thread runs 4 ran · 2 reused', 'Test time 1 s expected · 1 s saved', 'Reused @c/b', '@c/b direct dependent of @c/a'].every((x) => page.includes(x)), page)
+      t.eq('tests and thread runs are counted apart', [second.check.stored.tests, second.check.stored.threadRuns], [{ fresh: 2, reused: 1, skipped: 0, failed: 0 }, { ran: 4, reused: 2 }])
       t.eq('the seats and the report read the same', ((m) => [m.scope.modules, m.stored.reused])(checkSummary(second.check).modules), [[{ module: '@c/a', reasons: ['changed by the revision'] }, { module: '@c/b', reasons: ['direct dependent of @c/a'] }], ['@c/b']])
     }
 
-    t.section('a run that is not delivered writes nothing (AC5)')
+    t.section('an undelivered drive preserves passes for unchanged live modules only')
     {
       const r = await scenario({ modules: THREE, reader: true, control: DEPENDS, confirm: false, edit: change('@c/a', { 'x.mjs': '1\n' }) })
-      t.eq('its drive passed, it was not delivered, and no file is there', [r.check.stored.answer.state, Boolean(r.engine.run.delivery?.completedAt), await exists(r.live('@c/a')), await exists(r.live('@c/b'))], ['valid', false, false, false], r.engine.run.status)
+      t.eq('a dependent of an undelivered module waits too', [r.check.stored.answer.state, Boolean(r.engine.run.delivery?.completedAt), await exists(r.live('@c/a')), await exists(r.live('@c/b'))], ['valid', false, false, false], r.engine.run.status)
+      t.ok('the record names the pending dependency', r.check.modules.saved.skipped.some(s => s.module === '@c/b' && s.reason.includes('@c/a')))
     }
 
     t.section('a module the live source changed meanwhile gets no record (AC5)')
@@ -213,12 +378,25 @@ export default async function (t) {
       t.eq('its command is byte for byte the configured one', r.check.commands.find((c) => c.id === 'module-selftest-1').run, '@boilerplate/tooling/stage-module-selftest.sh /inst AppOne \'@c/a\'')
     }
 
+    t.section('a module of the composing application in the answer: not stored, and no reason to refuse the others')
+    {
+      const r = await scenario({ modules: THREE, reader: true, control: { ...DEPENDS, answer: 'foreign' }, edit: change('@c/a', { 'foreign.txt': '1\n' }) })
+      t.eq('one drive with the option, and its answer stands', [await r.mock.log(), r.check.stored.answer.state, r.check.stored.fresh], [['results - @c/a @c/b'], 'valid', ['@c/a', '@c/b']], r.check.stored.answer.reason)
+      t.eq('only the modules of the tree are written', r.engine.run.delivery.moduleResults, { written: ['@c/a', '@c/b'], skipped: [] })
+    }
+
     t.section('an answer that proves nothing never passes: a plain drive decides, on the first drive too (AC10; auditor-1-04, 05, 09)')
-    for (const [answer, state] of [['version', 'unreadable'], ['garbage', 'unreadable'], ['missing', 'missing']]) {
+    for (const [answer, state] of [['version', 'unreadable'], ['garbage', 'unreadable'], ['missing', 'missing'], ['mismatch', 'mismatch']]) {
       const r = await scenario({ modules: THREE, reader: true, control: { ...DEPENDS, answer }, edit: change('@c/a', { [`${answer}.txt`]: '1\n' }) })
       t.eq(`${answer}: no record was supplied, yet the drive ran again without the option`, await r.mock.log(), ['results - @c/a @c/b', 'plain - @c/a @c/b'])
       t.eq(`${answer}: the plain drive's report gates, the reason and the rejected drive are on record`, [r.engine.run.status, r.check.stored.mode, r.check.stored.fallback.state, r.check.attempts.length, r.engine.run.delivery.moduleResults ?? null], ['completed', 'plain', state, 1, null])
       t.ok(`${answer}: shown`, checkSummary(r.check).modules.stored.fallback.reason.length > 10 && r.events.some((e) => e.type === 'stored-results-rejected'), checkSummary(r.check).modules.stored.fallback.reason)
+      if (answer === 'mismatch') {
+        t.ok('input mismatch stays local to the run', r.engine.run.modules.plain?.reason.includes('input identity'))
+        t.eq('no mismatched result was saved', [await exists(r.live('@c/a')), await exists(r.live('@c/b'))], [false, false])
+        const again = await scenario({ f: { projectPath: r.f.projectPath, mock: r.mock, pool: r.pool }, reader: true, control: DEPENDS, edit: change('@c/a', { 'again.txt': '1\n' }) })
+        t.eq('a later run with the same script still uses stored results', [await r.mock.log(), again.check.stored.mode], [['results - @c/a @c/b'], 'results'])
+      }
       if (answer === 'version') {
         // The script's text is this fixture's own (it names its control directory), so another fixture is not affected.
         const again = await scenario({ f: { projectPath: r.f.projectPath, mock: r.mock, pool: r.pool }, reader: true, control: { ...DEPENDS, answer }, edit: change('@c/a', { 'again.txt': '1\n' }) })
@@ -612,7 +790,6 @@ export default async function (t) {
       const tier = storedTier({ test: { id: 'module-selftest', run: '@boilerplate/tooling/stage-module-selftest.sh {{instance}} AppOne {{filters}}', report: 'selftest', timeoutSeconds: 60 }, targeted: undefined, timing: undefined,
         lint: { id: 'lint', run: 'ls {{instance}} {{files}}' }, load: { id: 'load', run: 'true {{instance}}' }, restart: { id: 'restart', run: 'true {{instance}}' }, ready: { id: 'ready', run: 'true {{instance}}' },
         instance: { root, max: 2, create: { run: 'mkdir -p {{instance}}' }, start: { run: 'true {{instance}}' }, destroy: { run: 'rm -rf {{instance}}' } } })
-      const { destroyRunInstances } = await import('../server/runtime/stage-instances.mjs')
       const pool = `cap-${process.pid}`
       const run = async (runId, modules, onDriveWait) => {
         const stored = { ...await storedSupport({ root: dir, target: tier }), kind: 'modules', mode: 'results', pool, projectPath: dir, collections: ['@c'], modules, contents: null, attribution: null }
@@ -705,7 +882,9 @@ export default async function (t) {
     t.section('subscribers in another project: their own drive, their own live records (AC1, AC15 cross-project hooks)')
     {
       const { shop, wire, modules } = await subscriber()
-      const r = await scenario({ modules, reader: true, control: DEPENDS, before: wire, edit: change('@c/a', { 'hook.sig': '(a, b)\n' }) })
+      const control = { dependencies: [...DEPENDS.dependencies, { module: 'own-modules/shop', dependsOn: '@c/a' }] }
+      const r = await scenario({ modules, reader: true, control, before: wire, edit: change('@c/a', { 'hook.sig': '(a, b)\n' }) })
+      t.ok('the subscriber waits for the tested framework bytes', r.check.modules.saved.skipped.some(s => s.module === 'own-modules/shop' && s.reason.includes('@c/a')), JSON.stringify(r.check.modules.saved))
       t.eq('the run\'s drive, then the subscriber\'s', await r.mock.log(), ['results - @c/a @c/b', 'results - own-modules/shop'])
       t.eq('named on the scope with its project and hook', r.check.modules.scope.subscribersElsewhere, { state: 'read', modules: [{ module: 'own-modules/shop', project: other, hooks: ['h'] }] })
       t.eq('its pass is written into its own live source', [r.engine.run.delivery.moduleResults.written, await exists(liveFile(shop.dir, 'own-modules/shop'))], [['@c/a', '@c/b', 'own-modules/shop'], true], JSON.stringify(r.engine.run.delivery.moduleResults))
@@ -736,6 +915,7 @@ export default async function (t) {
       const r = await drifted()
       const { engine, mock } = r
       t.eq('its delivery met another landing\'s changelog entry', engine.run.blockedReason, 'source-delivery-blocked', engine.run.delivery?.error)
+      t.eq('the failed delivery left no result for the pending dependency', await exists(r.live('@c/b')), false)
       const approved = engine.run.revisions.at(-1)
       // As the supervisor finds an ended run: its locks were given back, and another run has the subscriber now.
       await releaseRunLocks(engine.run)
@@ -756,7 +936,7 @@ export default async function (t) {
       await reconciling
       const merged = engine.run.revisions.at(-1)
       t.eq('delivered', [engine.run.status, merged.reconciledFrom], ['completed', approved.fingerprint], `${engine.run.blockedReason} ${JSON.stringify(engine.run.reconciliations?.at(-1)?.error)}`)
-      t.eq('the dependent by name, no wider drive, and the other project\'s subscriber', await mock.log(), ['results - @c/a @c/b', 'results - own-modules/shop'])
+      t.eq('the changed dependency requires a fresh test while the unrelated subscriber is reused', await mock.log(), ['results - @c/a @c/b', 'results own-modules/shop own-modules/shop'])
       t.eq('on the revision\'s record', [merged.hooks?.state, merged.hooks?.changed, merged.affectedModules.viaHooks?.map((v) => v.module), merged.moduleLocks?.added], ['read', ['h'], ['own-modules/shop'], ['@c/a', 'own-modules/shop']])
       const check = engine.run.checkResults.at(-1)
       t.eq('and its check names the modules with their reasons', [check.modules.scope?.modules.map((m) => m.module), check.subscribers?.map((s) => [s.project, s.gating])], [['@c/a', '@c/b'], [[other, 'passed']]])

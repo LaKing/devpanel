@@ -90,14 +90,17 @@ export function selftestStates (report) {
  * Every entry of the report, one per thread a test ran on: `{ test, module, state, suite }`, `REUSED` where the
  * tester says an earlier result was taken instead of running it (stored-results/drive.mjs).
  */
-export function selftestEntries (report) {
+export function selftestEntries (report, { threads = false } = {}) {
   const out = []
   const walk = (o) => {
     if (Array.isArray(o)) return o.forEach(walk)
     if (!o || typeof o !== 'object') return
     if (typeof o.test === 'string') {
-      out.push({ test: o.test, module: typeof o.module === 'string' ? o.module : null, suite: isSuiteLevel(o.test),
-        state: isReused(o) ? 'REUSED' : o.skipped ? 'SKIP' : (o.error || o.stack) ? 'FAIL' : 'PASS' })
+      out.push({ test: o.test, ...(threads ? { thread: o.thread, conflicting: Boolean((o.skipped || o.reused) && (o.error || o.stack)) || Boolean(o.reused && o.selfSkipped) } : {}), module: typeof o.module === 'string' ? o.module : null, suite: isSuiteLevel(o.test),
+        state: isReused(o) ? 'REUSED' : o.skipped ? 'SKIP' : (o.error || o.stack) ? 'FAIL' : 'PASS',
+        ...(o.treeWide === true ? { treeWide: true } : {}),
+        // Both together: the test's own word that it skipped itself. A reason alone is also given to a test the runner did not start.
+        ...(o.skipped && o.selfSkipped === true && (typeof o.reason === 'string' && o.reason.trim()) ? { selfSkipped: true } : {}) })
     }
     Object.values(o).forEach(walk)
   }

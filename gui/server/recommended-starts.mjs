@@ -1,7 +1,9 @@
+import { allowsAuditorFallback, alternateAuditor } from './runtime/model-fallback.mjs'
 import * as store from './runtime/store.mjs'
 import { readAutoStart, readRefusal } from './auto-start.mjs'
 import { settled } from './issue-family.mjs'
 import { standingStarts, startId } from './ready-queue.mjs'
+import { usesHeadTrees } from './runtime/head-trees.mjs'
 import { locksModules } from './runtime/module-locks.mjs'
 
 /*
@@ -68,8 +70,19 @@ export function createRecommendedStarts ({ resolve, freezeHolds = async () => nu
     const resolved = await read('the playbook', Promise.resolve(resolve(playbook, project, config, runOptions)))
     const out = { coding: codingPlaybooks(config).has(playbook), maxCostUsd: null, gate: null, held: [], holder: null }
     if (!resolved) return { ...out, unavailable: missing[0] ?? `the playbook ${playbook} does not resolve` }
+    if (config?.projects?.get(project)?.workspace?.codingHeadTrees?.length) out.usesHeadTrees = usesHeadTrees(resolved.workspace)
+    const occupied = Object.values(resolved.participants ?? {}).map(s => s.model.id)
     for (const [role, seat] of Object.entries(resolved.participants ?? {})) {
       const cooling = await read(`whether ${seat.model.id} is on hold`, availability.check(seat.model.id))
+      if (cooling && allowsAuditorFallback(resolved, role)) {
+        const choice = await read('eligible replacement auditors', alternateAuditor({
+          snapshot: resolved, role, occupied, loadModels: () => [...(config?.roster?.values() ?? [])], availability
+        }))
+        if (choice) {
+          occupied.push(choice)
+          continue
+        }
+      }
       if (cooling) out.held.push({ model: seat.model.id, role, until: cooling.exhaustedUntil ?? null, assumed: Boolean(cooling.assumed) })
     }
     if (out.coding && locksUnread) missing.push(`its module locks: ${locksUnread}`)

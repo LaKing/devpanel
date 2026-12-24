@@ -20,6 +20,15 @@ export const START_ID = 'instance-start'
 export const SYNC_ID = 'instance-sync-deps'
 export const DESTROY_ID = 'instance-destroy'
 
+/**
+ * Whether a failed command ended by its own exit: no timeout, no signal, no
+ * report that the drive cannot be made, and an exit status a program chooses
+ * (1–123). 124 is the remote timeout, 125–127 a command that could not be
+ * launched, 128+n a shell's word for a signal, 255 ssh's own. Only a chosen
+ * exit is a test's answer; anything else leaves the instance's state in doubt.
+ */
+export const exitedOnItsOwn = (c) => !c.timedOut && !c.signal && !c.unavailable && Number.isInteger(c.exitCode) && c.exitCode >= 1 && c.exitCode < 124
+
 const sha = (text) => crypto.createHash('sha256').update(text).digest('hex')
 
 // A busy response is safe to retry on the primary only before a test was
@@ -97,6 +106,7 @@ export function withInstance (target, modules, name) {
     stageInstance: {
       ...at,
       ...(Number.isInteger(declared.max) ? { max: declared.max } : {}),
+      ...(declared.baseIdentity ? { baseIdentity: declared.baseIdentity } : {}),
       create: { ...fill(declared.create, at), id: CREATE_ID },
       start: { ...fill(declared.start, at), id: START_ID },
       destroy: fill(declared.destroy, at),

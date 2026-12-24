@@ -3,7 +3,7 @@ import path from 'node:path'
 import fs from 'node:fs/promises'
 import { isSelftestReport, readReport, selftestEntries, selftestReport, selftestStates } from './baseline-failures.mjs'
 import { shellQuote } from './ssh.mjs'
-import { withInstance } from './instance-drive.mjs'
+import { exitedOnItsOwn, withInstance } from './instance-drive.mjs'
 
 /*
  * The modules tier (docs/project-infrastructure.md "The modules tier",
@@ -119,14 +119,7 @@ export const lintFiles = (entries) => (entries ?? []).filter((e) => ['added', 'm
 /** A filter a program might still misread although it arrives as one argument. */
 const unusual = (filter) => filter.startsWith('-') || /[\u0000-\u001f\u007f-\u009f]/.test(filter) || filter.length > 200
 
-/**
- * Whether a failed command ended by its own exit: no timeout, no signal, no
- * report that the drive cannot be made, and an exit status a program chooses
- * (1–123). 124 is the remote timeout, 125–127 a command that could not be
- * launched, 128+n a shell's word for a signal, 255 ssh's own. Only a chosen
- * exit is a test's answer; anything else leaves the instance's state in doubt.
- */
-export const exitedOnItsOwn = (c) => !c.timedOut && !c.signal && !c.unavailable && Number.isInteger(c.exitCode) && c.exitCode >= 1 && c.exitCode < 124
+export { exitedOnItsOwn }
 
 /** Where a test command's stored-results file goes: filled by the runner, which alone knows the path (stored-results.mjs). */
 export const RESULTS_SLOT = '{{results}}'
@@ -405,13 +398,23 @@ export function approvedModulesShapeErrors (resolved) {
   return errors.map((e) => `${e}. Declare modules timing: every-revision, or use a strategy that conforms.`)
 }
 
-/** A report's failed tests, each with the module the tester states beside it, if any. */
+/** The report a command that ended printed, whether it passed or failed on its own exit; null for any other ending. */
+export async function printedReport (runDir, check, id) {
+  const record = (check?.commands ?? []).find((c) => c.id === id)
+  if (!record || !(record.passed || exitedOnItsOwn(record))) return null
+  const stdout = await fs.readFile(path.join(runDir, check.dir ?? '', `${id}.stdout`), 'utf8').catch(() => null)
+  return stdout === null ? null : selftestReport(stdout).report ?? null
+}
+
+/** A report's failed tests, each with the module the tester states beside it, if any, and whether it scans the whole tree. */
 function failedOf (command, report) {
   const { state, modules } = selftestStates(report)
   // A name the report states more than one module for belongs to all of them (stored-results.mjs statedModules).
   const all = new Map()
-  for (const e of selftestEntries(report)) if (e.module) all.set(e.test, new Set([...(all.get(e.test) ?? []), e.module]))
-  return [...state].filter(([, s]) => s === 'FAIL').map(([test]) => ({ command, test, ...(modules.has(test) ? { module: modules.get(test) } : {}), ...(all.get(test)?.size > 1 ? { modules: [...all.get(test)].sort() } : {}) }))
+  const entries = selftestEntries(report)
+  const treeWide = new Set(entries.filter((e) => e.treeWide).map((e) => e.test))
+  for (const e of entries) if (e.module) all.set(e.test, new Set([...(all.get(e.test) ?? []), e.module]))
+  return [...state].filter(([, s]) => s === 'FAIL').map(([test]) => ({ command, test, ...(modules.has(test) ? { module: modules.get(test) } : {}), ...(all.get(test)?.size > 1 ? { modules: [...all.get(test)].sort() } : {}), ...(treeWide.has(test) ? { treeWide: true } : {}) }))
 }
 
 /**
@@ -432,10 +435,7 @@ export async function modulesSelftestFailures ({ runDir, target, check }) {
       // A test that exited non-zero on its own still printed its report: the names tell the author
       // which tests failed (and, for a command of several filters, in which module). Best effort:
       // the command's failure already gates, so a report that cannot be read here adds nothing.
-      const record = check.commands.find((c) => c.id === id)
-      if (!exitedOnItsOwn(record)) continue
-      const stdout = await fs.readFile(path.join(runDir, check.dir ?? '', `${id}.stdout`), 'utf8').catch(() => null)
-      const report = stdout === null ? null : selftestReport(stdout).report
+      const report = await printedReport(runDir, check, id)
       if (report) failures.push(...failedOf(id, report))
       continue
     }

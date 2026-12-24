@@ -41,6 +41,7 @@ export function summarisePreview (preview) {
     participants: (preview.participants ?? []).map((p) => ({ role: p.role, model: p.model, harness: p.connection?.harness ?? null, effort: p.effort, verification: p.verification })),
     phases: (preview.phases ?? []).map((p) => p.kind === 'engine' ? { id: p.id, kind: 'engine', engine: p.engine } : { id: p.id, kind: p.kind, maxRounds: p.loop?.maxRounds ?? null, steps: p.steps.map((s) => `${s.role}:${s.id}`) }),
     workspace: preview.workspace ?? null,
+    ...(preview.codingTrees ? { codingTrees: preview.codingTrees } : {}),
     checks: preview.checks ? { ...preview.checks, target: compactTarget(preview.checks.target) } : null,
     modulesTiming: preview.modulesTiming ?? null,
     infrastructure: preview.infrastructure ? { ...preview.infrastructure, ...(preview.infrastructure.testDrive ? { testDrive: compactTarget(preview.infrastructure.testDrive) } : {}) } : null,

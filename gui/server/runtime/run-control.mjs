@@ -77,7 +77,7 @@ export function resumeUnavailable (run) {
  * Resume does not fit there: replaying an unchanged record reaches the same
  * closure again. A run that never recorded a revision has nothing to continue.
  */
-export const CONTINUABLE_BLOCKS = ['closure-conditions-unmet', 'refreshed-checks-failed', 'checks-failed-unchanged', 'checks-inconclusive']
+export const CONTINUABLE_BLOCKS = ['checks-repeated', 'closure-conditions-unmet', 'refreshed-checks-failed', 'checks-failed-unchanged', 'checks-inconclusive']
 
 /**
  * A delivery conflict went back to the author (engine.returnFromDelivery) and no revision was recorded since:
@@ -104,17 +104,18 @@ export function continueUnavailable (run) {
 
 /*
  * A loop that ended only because the installed checks failed: every occupied
- * auditor approved the latest revision and its latest check did not pass —
+ * auditor approved the latest revision (or, at `checks-inconclusive`, every blocking finding only awaits
+ * that check: replay stops there in no other case) and its latest check did not pass —
  * as the gates count it: failures that are all baseline-known pass.
  * Rerunning the checks (refresh-checks) is what such a run needs; a flaky or
  * environmental failure cannot be fixed by another author round.
  */
 export function checksOnlyBlock (run) {
-  if (run.status !== 'blocked' || !['rounds-exhausted', 'checks-failed-unchanged', 'checks-inconclusive'].includes(run.blockedReason)) return false
+  if (run.status !== 'blocked' || !['rounds-exhausted', 'checks-repeated', 'checks-failed-unchanged', 'checks-inconclusive'].includes(run.blockedReason)) return false
   const revision = run.revisions?.at(-1)?.fingerprint
   const auditors = Object.keys(run.participants ?? {}).filter((role) => role.startsWith('auditor-'))
   const check = (run.checkResults ?? []).filter((c) => c.revision === revision).at(-1)
-  return Boolean(revision) && auditors.length > 0 && auditors.every((role) => (run.approvals ?? []).some((a) => a.role === role && a.revision === revision)) &&
+  return Boolean(revision) && auditors.length > 0 && (run.blockedReason === 'checks-inconclusive' || auditors.every((role) => (run.approvals ?? []).some((a) => a.role === role && a.revision === revision))) &&
     Boolean(check) && gatingResult(check, run) !== 'passed'
 }
 

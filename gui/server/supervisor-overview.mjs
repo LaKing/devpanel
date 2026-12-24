@@ -58,7 +58,7 @@ const tally = (into, key) => { if (key != null) into[key] = (into[key] ?? 0) + 1
  * A run is one or the other: a patch the engine produced and a person then
  * landed counts as the landing, since that is what reached the source.
  */
-function deliveryOf (run) {
+export function deliveryOf (run) {
   if (run.landed) return { kind: 'manual', at: run.landed.landedAt ?? run.landed.recordedAt ?? null }
   if (run.delivery?.completedAt && run.delivery.action && run.delivery.action !== 'none' && run.revisions?.length > 0) return { kind: 'engine', at: run.delivery.completedAt }
   return null
