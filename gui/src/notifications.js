@@ -82,11 +82,12 @@ export function alertDestination (run, query = {}) {
   return { ...base, state: recoveryNow ? 'recovery' : 'handled', target: recoveryNow ? recoveryAction(run) : null }
 }
 
-/** The supervisor page's counterpart: the named question still open, answered (by whom, when), or gone with its session. */
+/** The supervisor page's counterpart: the named question still open, answered (by whom, when), withdrawn (why), or gone with its session. */
 export function questionDestination (questions = [], id) {
   if (!id) return null
   const q = questions.find((x) => x.id === id)
   if (!q) return { state: 'retired' }
+  if (q.withdrawn) return { state: 'withdrawn', reason: q.withdrawn.reason, at: q.withdrawn.at }
   return q.answer ? { state: 'answered', by: q.answer.actor ?? null, at: q.answer.at ?? null } : { state: 'waiting' }
 }
 

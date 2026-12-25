@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 
 import { gitWorktreeProvider, worktreeDiffDelivery } from '../server/runtime/launch.mjs'
 import { baselineOf, escapingLinks, fingerprint } from '../server/runtime/fingerprint.mjs'
+import { addPathspec, snapshotPathspec } from '../server/runtime/working-tree.mjs'
 import { captureIntegrity } from '../server/runtime/integrity.mjs'
 import { resolvePlaybook, loadConfig } from '../server/config/load.mjs'
 import { sandbox } from './helpers.mjs'
@@ -106,6 +107,45 @@ export default async function (t) {
     t.eq('the exclusions are recorded on the base', ws.base.excludes.join(','), 'runtime,config,**/node_modules')
     t.eq('the project index was not touched', (await run('git', ['-C', projectPath, 'diff', '--cached', '--stat'])).stdout.trim(), '')
     t.eq('the project checkout still has its runtime state', await fs.access(path.join(projectPath, 'runtime', 'log', 'today.log')).then(() => true, () => false), true)
+  }
+
+  t.section('3e2. an exclude may name what .gitignore ignores too, and still holds for a tracked file there')
+  {
+    const projectPath = await project()
+    const git = async (...args) => (await run('git', ['-C', projectPath, ...args])).stdout
+    await fs.appendFile(path.join(projectPath, '.gitignore'), '/config/' + NL + '/runtime/' + NL)
+    for (const file of ['config/tracked.json', 'config/secret.json', 'runtime/log/today.log', 'mounted/deps/x.mjs']) {
+      await fs.mkdir(path.dirname(path.join(projectPath, file)), { recursive: true })
+      await fs.writeFile(path.join(projectPath, file), 'committed' + NL)
+    }
+    await git('add', '--force', 'config/tracked.json')
+    await git('commit', '-qm', 'a tracked file below an ignored directory', '--', 'config/tracked.json')
+    await fs.writeFile(path.join(projectPath, 'config', 'tracked.json'), 'live secret' + NL)
+    const index = await git('ls-files', '--stage')
+    for (const [i, excludes] of [['runtime', 'config'], ['runtime/', 'config/'], ['runtime/**', 'config/**'], ['[r]untime/**', '[c]onfig/**']].entries()) {
+      const ws = await gitWorktreeProvider.create({ projectPath, runId: `r3e2-${i}`, root: await temp('base-ws-'),
+        policy: { base: 'working-tree', symlinks: 'allow', excludes, tooling: { mounts: [{ target: 'mounted/deps' }] } } })
+      const held = (await git('ls-tree', '-r', '--name-only', ws.baseCommit)).trim().split(NL)
+      t.eq(`${excludes}: nothing excluded, ignored or mounted is in the base`, held.filter((p) => /^(config|runtime|mounted)\//.test(p) || p === 'ignored.txt').join(), '')
+      t.ok('the live edit and the untracked file are', held.includes('live-only.txt') && await fs.readFile(path.join(ws.path, 'lib', 'a.txt'), 'utf8') === 'live edit' + NL)
+    }
+    const ws = await gitWorktreeProvider.create({ projectPath, runId: 'r3e2-a', root: await temp('base-ws-'), policy: { base: 'working-tree', symlinks: 'allow', repository: 1, excludes: ['config'] } })
+    t.eq('the source base keeps the committed content of an excluded tracked file, never the live one', await git('show', `${ws.sourceBase}:config/tracked.json`), 'committed' + NL)
+    t.eq('the project index was not touched', await git('ls-files', '--stage'), index)
+  }
+
+  t.section('3e3. git add gets the same selection as the reading before it')
+  {
+    const projectPath = await project({ dirty: false })
+    const files = ['a/x', 'a/b/y', 'a/b/c/z', 'ab', 'b/a/x', 'c d/x', '!e/x', 'f[1]/x', '-g/x', '^h']
+    for (const file of files) {
+      await fs.mkdir(path.dirname(path.join(projectPath, file)), { recursive: true })
+      await fs.writeFile(path.join(projectPath, file), file)
+    }
+    const listed = async (spec) => (await run('git', ['-C', projectPath, 'ls-files', '--others', '-z', '--', ...spec])).stdout
+    for (const exclude of ['a', 'a/', 'a/b', 'a/b/', 'a/*', 'a/**', 'a/*/y', 'a*', '**/a', '*/a', 'ab', 'ab/', 'c d', '!e', 'f[1]', 'f\\[1]', '\\a', '-g', '^h', '[a]/**', 'none']) {
+      t.eq(`exclude ${exclude}`, await listed(addPathspec([exclude])), await listed(snapshotPathspec([exclude])))
+    }
   }
 
   t.section('3b. a symlink pointing outside the worktree is refused by default')

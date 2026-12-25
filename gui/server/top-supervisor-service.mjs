@@ -8,7 +8,7 @@ import { acquire } from './runtime/lock.mjs'
 import { createTopSupervisor, startPreviews, supervisorCatalog } from './top-supervisor.mjs'
 import { CONFIG_ROOT, loadConfig, resolvePlaybook } from './config/load.mjs'
 import { hostSettings } from './config/host-settings.mjs'
-import { getRun, preview } from './runs-api.mjs'
+import { getRun, listRuns, preview } from './runs-api.mjs'
 import { selectStagedRelease } from './release-selection.mjs'
 import { summarisePackedRun, summarisePreview, summariseRun } from './supervisor-summary.mjs'
 import { inspectEnvironment } from './infrastructure.mjs'
@@ -165,6 +165,13 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
    listIssues:project=>issues.listIssues(project),
    ...supervisorIssueReads(issues,full),
    getRun:detail,
+   // What can settle an open question about an issue (top-supervisor/questions.mjs); its runs only when asked for.
+   issueStanding:async(project,issueId,{runs=false}={})=>{
+    let issue
+    try { issue=await issues.getIssue(project,issueId) } catch(e){ if(e.status===404)return {deleted:true};throw e }
+    return {archived:Boolean(issue.archived||issue.packed),archivedAt:issue.archivedAt??null,disposition:issue.disposition??null,
+     runs:!runs?[]:issue.packed?(issue.archive?.runs??[]):await listRuns(issue.path)}
+   },
    wasDeleted:async a=>{
     const file=path.join(issues.ISSUES_DIR,a.project,'.deleted-issues',a.issueId+'.json')
     try { const record=JSON.parse(await fs.readFile(file,'utf8'));return record.project===a.project&&record.id===a.issueId&&record.runIds?.includes(a.runId) } catch(e){if(e.code==='ENOENT')return false;throw e}

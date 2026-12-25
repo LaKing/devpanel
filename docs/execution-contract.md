@@ -2169,7 +2169,8 @@ and deployment keep their ordinary inputs.
 `workspace.excludes` (project or playbook) names pathspec globs a `working-tree`
 snapshot leaves out — runtime state, secret directories, symlinked dependency
 trees that `.gitignore`'s directory-only rules miss. They are absent from the
-base and the worktree, and recorded on `run.workspace.base.excludes`.
+base and the worktree, and recorded on `run.workspace.base.excludes`. A pattern may
+name a path that `.gitignore` ignores too; it also holds for a tracked file there.
 
 During a single selection pass, links into one worktree share the lookup
 of its `info/exclude` and user excludes file. Each link still resolves its

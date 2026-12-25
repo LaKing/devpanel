@@ -302,9 +302,18 @@ export function actionsPart (ts) {
             }
           }
         }
+        const about = await ts.runOfQuestion(q.project, q.issueId, a.runId ?? (ts.state.consults ?? []).find((x) => x.id === a.consultId)?.runId)
+        if (about) q.run = about
         ts.state.questions.push(q)
         ts.emit({ type: 'question', questionId: q.id })
         return { recorded: true, questionId: q.id, detail: 'shown to the operator; the answer arrives as an operator-answer event' }
+      }
+      case 'withdraw_question': {
+        const q = ts.openQuestions().find((x) => x.id === a.questionId)
+        if (!q) throw fail('No open question has that id: it was answered or withdrawn already, or never asked in this session')
+        ts.withdrawQuestion(q, { by: 'supervisor', reason: a.reason.trim() })
+        ts.emit({ type: 'question', questionId: q.id })
+        return { withdrawn: true, questionId: q.id }
       }
       case 'finish': {
         if (ts.state.status === 'finishing') return { finishing: true }

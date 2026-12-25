@@ -39,6 +39,7 @@ export function releaseAuthorization (state, previewId, preview) {
   const current = { previewId, project: preview.project, issueId: preview.issueId, playbook: preview.playbook, environment: preview.release.environment, mode: preview.release.mode, releaseId: preview.release.releaseId ?? null, configHash: preview.configHash }
   const differs = Object.keys(current).filter((k) => bound[k] !== current[k])
   if (differs.length) return { refused: `The operator's authorization does not match this preview (${differs.join(', ')}): preview again and ask again` }
+  if (q.withdrawn) return { refused: `The request to authorize this release was withdrawn (${q.withdrawn.reason}); ask again if it is still wanted` }
   if (!q.answer) return { refused: 'Awaiting the operator\'s answer to the release authorization; start only after it arrives as Authorize' }
   if (q.answer.text === 'Decline') return { refused: 'The operator declined this release' }
   if (q.answer.text !== 'Authorize') return { refused: 'The release authorization was not answered Authorize' }

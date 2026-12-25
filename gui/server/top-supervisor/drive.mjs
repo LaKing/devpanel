@@ -106,6 +106,7 @@ export function drivePart (ts) {
           focus: ts.state.focus ?? [], campaign: ts.state.campaign ?? null, limits: ts.state.limits,
           remaining: { ...remaining, history: context.fields.history },
           ...queueReading.field,
+          ...ts.questionsForPrompt(),
           // Monitoring's own baselines (observed*) say nothing the model acts on.
           allowArchive: ts.state.allowArchive, playbooks: context.fields.playbooks, ownedRuns: ts.state.ownedRuns.map(({ observedStatus: _s, observedDelivery: _d, observedSubstitutions: _u, observedProgress: _p, reviewWakes: _w, ...owned }) => owned),
           ...(Object.hasOwn(context.fields, 'seatModels') ? { seatModels: context.fields.seatModels } : {}),

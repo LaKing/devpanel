@@ -129,6 +129,7 @@ export function issueRoutes (ctx) {
         throw error
       }
       ctx.io.emit('issues:changed', { reason: action === 'archive' ? 'issue-archived' : 'issue-restored', project, id })
+      ctx.topSupervisor?.recheckQuestions()
       res.json(issue)
     }))
   }
@@ -140,6 +141,7 @@ export function issueRoutes (ctx) {
     const { value, evidence, runId = null, override = null, related = null, acceptRisks = null } = req.body ?? {}
     const issue = await issues.setIssueDisposition(project, id, { value, evidence, runId, by: 'operator', override, related, acceptRisks })
     ctx.io.emit('issues:changed', { reason: 'issue-disposition', project, id })
+    ctx.topSupervisor?.recheckQuestions()
     res.json(issue)
   }))
 

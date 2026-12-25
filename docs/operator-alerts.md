@@ -198,7 +198,7 @@ already keep:
 - **Triage questions**: `ownerInput.at` and the answer.
 - **Supervisor questions**: the question's `at` and its answer, from the supervisor's state and every archived
   session (`issues/.supervisor/state.*.json`); one left unanswered when its session was archived is handled at that
-  archive's time.
+  archive's time, and one that was withdrawn at its withdrawal.
 - **Recoveries**: a journal-only recovery an operator retired ends at the retirement. Archiving keeps the journal
   finding and its retirement on the packed run record (`journalTiming`), so the interval is still measured after an
   issue is packed. For issues packed before this was added, the two journal files are read from the bundle

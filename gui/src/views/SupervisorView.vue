@@ -106,7 +106,7 @@ const canAsk=computed(()=>Boolean(state.value?.session?.id)&&!state.value?.askin
 // page says whether it still waits, was answered, or left with its session.
 const route=useRoute()
 const alertQuestion=computed(()=>state.value?questionDestination(state.value.questions??[],route.query.question):null)
-const openQuestions=computed(()=>{const open=(state.value?.questions??[]).filter(q=>!q.answer);const id=route.query.question;return id?[...open.filter(q=>q.id===id),...open.filter(q=>q.id!==id)]:open})
+const openQuestions=computed(()=>{const open=(state.value?.questions??[]).filter(q=>!q.answer&&!q.withdrawn);const id=route.query.question;return id?[...open.filter(q=>q.id===id),...open.filter(q=>q.id!==id)]:open})
 watch(()=>alertQuestion.value?.state==='waiting'?route.query.question:null,async(id)=>{if(!id)return;await nextTick();document.querySelector(`[data-question-id="${CSS.escape(id)}"]`)?.scrollIntoView({block:'center'})})
 const reasoningOpen=ref(new Set())
 const toggleReasoning=(id)=>{const next=new Set(reasoningOpen.value);if(next.has(id))next.delete(id);else next.add(id);reasoningOpen.value=next}
@@ -243,6 +243,7 @@ const saveCampaign=(scope)=>run(()=>api.setSupervisorCampaign(scope))
   </div>
   <v-alert v-if="alertQuestion && alertQuestion.state !== 'waiting'" type="success" variant="tonal" density="compact" data-testid="alert-target">
    <template v-if="alertQuestion.state==='answered'">The question the alert named was already answered by {{ alertQuestion.by }} at {{ alertQuestion.at }}.</template>
+   <template v-else-if="alertQuestion.state==='withdrawn'">The question the alert named no longer needs an answer: {{ alertQuestion.reason }}.</template>
    <template v-else>The question the alert named is no longer open: its supervisor session ended.</template>
   </v-alert>
   <details v-if="openQuestions.length" class="questions" :open="alertQuestion?.state === 'waiting'">

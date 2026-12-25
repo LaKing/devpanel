@@ -76,11 +76,11 @@ export function runWaits (run, { project, issueId }) {
   return rows
 }
 
-/** A supervisor question as a wait row: answered, still open, or retired with a session that ended. */
+/** A supervisor question as a wait row: answered, withdrawn, still open, or retired with a session that ended. */
 export function questionWait (q, { retiredAt = null } = {}) {
   return { key: `supervisor-question:${q.id}`, kind: 'supervisor-question', enteredAt: q.at ?? null, enteredBasis: recorded(q.at),
-    handledAt: q.answer?.at ?? retiredAt ?? null, handledBasis: q.answer ? recorded(q.answer.at) : retiredAt ? 'recorded' : 'pending',
-    by: q.answer?.actor ?? null, how: q.answer ? 'answered' : retiredAt ? 'retired' : null }
+    handledAt: q.answer?.at ?? q.withdrawn?.at ?? retiredAt ?? null, handledBasis: q.answer ? recorded(q.answer.at) : q.withdrawn || retiredAt ? 'recorded' : 'pending',
+    by: q.answer?.actor ?? q.withdrawn?.by ?? null, how: q.answer ? 'answered' : q.withdrawn ? 'withdrawn' : retiredAt ? 'retired' : null }
 }
 
 /**
@@ -100,8 +100,8 @@ export async function supervisorQuestionHistory (dir) {
     const archivedAt = stamp ? `${stamp[1]}T${stamp[2]}:${stamp[3]}:${stamp[4]}.${stamp[5]}Z` : null
     for (const q of state.questions ?? []) {
       const known = byId.get(q.id)
-      if (known?.q.answer) continue
-      byId.set(q.id, { q, retiredAt: q.answer || !archivedAt ? null : archivedAt })
+      if (known?.q.answer || known?.q.withdrawn) continue
+      byId.set(q.id, { q, retiredAt: q.answer || q.withdrawn || !archivedAt ? null : archivedAt })
     }
   }
   return [...byId.values()]

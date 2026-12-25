@@ -102,6 +102,18 @@ export async function statusCounts (projectPath, { untracked = 'all' } = {}) {
 // by walking the checkout first.
 export const snapshotPathspec = (excludes = []) => ['.', ...excludes.map(p => `:(glob,exclude)${p}`)]
 
+/**
+ * The same selection for `git add`, which exits 1 ("The following paths are ignored") when the literal start of an exclude
+ * is an ignored path. Leaving such an exclude out is no way around it: `git add -A` still stages a tracked file below an
+ * ignored directory, so excluded content could enter the snapshot. An escaped first character leaves no literal start. Git
+ * then no longer reads the exclude as a plain name too, which covers what is below it: the other two patterns say that.
+ */
+export const addPathspec = (excludes = []) => ['.', ...excludes.flatMap((p) => {
+  if (/^[*?[\\]/.test(p)) return [p]
+  const name = `\\${p.replace(/[*?[\\]/g, '\\$&')}`
+  return [...new Set([`\\${p}`, name, p.endsWith('/') ? `${name}**` : `${name}/**`])]
+}).map((p) => `:(glob,exclude)${p}`)]
+
 export async function compositionPaths ({ projectPath, run, tracked = false, excludes = [] }) {
   let temporary
   try {

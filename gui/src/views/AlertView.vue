@@ -43,6 +43,7 @@ const stateText = (item) => {
   if (item.state === 'retired') return 'no longer open (its supervisor session ended)'
   if (item.state === 'unknown') return 'not known right now: the panel could not read where it stands'
   if (item.state === 'unreadable') return 'unreadable: its run record cannot be read; its link opens the run'
+  if (item.handled?.how === 'withdrawn') return `no longer needs an answer (withdrawn at ${localTime(item.handled.at)})`
   return `${item.handled?.at ? `handled${item.handled.by ? ` by ${item.handled.by}` : ''} at ${localTime(item.handled.at)}` : 'handled'}${now}`
 }
 const waitingCount = computed(() => (alert.value?.items ?? []).filter((i) => i.state === 'waiting').length)

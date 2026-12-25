@@ -1,4 +1,5 @@
 // Top-level supervisor part: consults of the panel it asked for.
+import { isOpen } from './questions.mjs'
 
 export function consultsPart (ts) {
   /**
@@ -19,7 +20,7 @@ export function consultsPart (ts) {
             positions: (result.opinions ?? []).filter((o, i, all) => all.findLast((x) => x.seat === o.seat) === o).map((o) => ({ seat: o.seat, model: o.model, verdict: o.verdict ?? null, choice: o.choice ?? null, answer: o.answer ?? null, confidence: o.confidence ?? null, reasoning: o.reasoning ?? null, error: o.error?.message ?? null })) }
       if (c.questionId) {
         const q = (ts.state.questions ?? []).find((x) => x.id === c.questionId)
-        if (q && !q.answer && c.result.brief) { q.brief = c.result.brief; ts.emit({ type: 'question', questionId: q.id }) }
+        if (q && isOpen(q) && c.result.brief) { q.brief = c.result.brief; ts.emit({ type: 'question', questionId: q.id }) }
       } else {
         ts.state.queue.push({ type: 'consult-result', consultId: c.id, project: c.project, issueId: c.issueId, question: c.question, outcome: c.outcome, answer: c.result.answer ?? null, conditions: c.result.conditions ?? [], reason: c.result.reason ?? null,
           positions: c.result.positions ?? [], brief: c.result.brief ?? null, ...(c.result.dissent?.length ? { dissent: c.result.dissent } : {}),

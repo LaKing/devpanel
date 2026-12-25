@@ -188,6 +188,17 @@ question accepts exactly one of its options. The answer is queued as an
 `operator-answer {questionId, question, answer, actor}` event, so it reaches the
 supervisor even if it was stopped when the answer was given; it reads the answer when it
 next runs. Open questions belong to the session: New session archives them with it.
+
+A question that no longer needs a person is withdrawn (`withdrawn {at, by, reason}`), never left for the operator to
+sort out (`top-supervisor/questions.mjs`). It leaves every list above, the chat says why, and an answer to it is
+refused with 409. The panel withdraws one itself, also while the supervisor is stopped, when after it was asked:
+
+- its issue was archived, deleted, or given a disposition other than `partially-resolved` and `not-resolved`;
+- the stopped run it names (`runId`) completed, or a later run delivered the issue's work.
+
+It looks when an issue is archived or decided on the panel, once a minute, and at its own start. An issue that cannot
+be read keeps its questions. A cause that went away outside those records (a repaired host, refreshed data) only the
+supervisor can notice: every prompt lists `openQuestions`, and `withdraw_question {questionId, reason}` takes one back.
 It accepts chat while a turn is working, wakes when owned runs or the scoped issue queue change, and
 continues without an open browser. A response with no action waits for events
 rather than polling the model. The server polls run state without spending.

@@ -21,6 +21,7 @@ import { actionsPart } from './top-supervisor/actions.mjs'
 import { readingPart } from './top-supervisor/reading.mjs'
 import { drivePart } from './top-supervisor/drive.mjs'
 import { consultsPart } from './top-supervisor/consults.mjs'
+import { isOpen, questionsPart } from './top-supervisor/questions.mjs'
 import { reviewWakesPart } from './top-supervisor/review-wakes.mjs'
 import { pollPart } from './top-supervisor/poll.mjs'
 export { supervisorCatalog } from './top-supervisor/catalog.mjs'
@@ -83,10 +84,10 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
   const spending = await loadPolicy(path.join(dir, 'spending-policy.json'))
 
   Object.assign(ts, { file, recordWrites, serial, ledger, spending })
-  Object.assign(ts, persistencePart(ts), actionsPart(ts), readingPart(ts), drivePart(ts), consultsPart(ts), reviewWakesPart(ts), pollPart(ts))
+  Object.assign(ts, persistencePart(ts), actionsPart(ts), readingPart(ts), drivePart(ts), consultsPart(ts), questionsPart(ts), reviewWakesPart(ts), pollPart(ts))
   const {
     costReading, view, brief, save, promptFile, keepPrompt, accountCall, message, liveFile, liveRecorder, rearmConsults, kick, resolveReviewWakes,
-    admissions, admitReviewRounds, finish, settleStop, poll, autoStart
+    admissions, admitReviewRounds, finish, settleStop, poll, autoStart, openQuestions, recheckQuestions
   } = ts
   /*
    * A state written before the chat moved out holds it as `messages`, and one written before prompts moved
@@ -135,6 +136,9 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
     serial(() => startGate.refresh()).catch(() => { /* retried next tick */ })
   }, SETTLE_INTERVAL_MS)
   settler.unref()
+  // Whatever the supervisor's status: its issue may be settled by anyone, at any time.
+  const questionCheck = setInterval(() => { recheckQuestions() }, SETTLE_INTERVAL_MS)
+  questionCheck.unref()
   const watcher = tools.handoffs ? clock.setInterval(() => { ts.watchHandoffs() }, handoffTickMs) : null
   watcher?.unref?.()
   const legacyCommand = ts.state.model?.harness
@@ -161,7 +165,10 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
   }
 
   rearmConsults()
+  recheckQuestions()
   return {
+    /** Look now, not at the next tick: an issue was just archived or decided. Never rejects. */
+    recheckQuestions,
     autoStart,
     admitReviewRounds,
     /**
@@ -263,8 +270,9 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
       ts.activationReady = false
       ts.state.calls??=0;ts.state.activationStarts=0;ts.state.activationId=crypto.randomUUID();ts.state.previews={};ts.state.reason=null;ts.state.finishing=false;ts.state.status='active'
       // A consult that finished while the supervisor was stopped is still news: its result survives the new start.
-      // So does an admitted review-rounds event (admitted once, never again).
-      ts.state.queue = [{ type:'user',text:options.message }, ...(ts.state.queue ?? []).filter((e) => ['consult-result', 'review-rounds'].includes(e?.type))]
+      // So does an admitted review-rounds event (admitted once, never again), and what was said to it meanwhile and
+      // is said only once: an operator's answer and a full verification's end.
+      ts.state.queue = [{ type:'user',text:options.message }, ...(ts.state.queue ?? []).filter((e) => ['consult-result', 'review-rounds', 'operator-answer', 'verification-ended'].includes(e?.type))]
       // A new activation starts its readings over: what the first prompt carries is the baseline.
       delete ts.state.queueObserved; delete ts.state.readyQueueShown; delete ts.state.eligibleSince
       message('user',options.message)
@@ -317,7 +325,7 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
             cwd: path.join(dir, 'workspace'), ledgerDir: path.join(dir, 'ask-adapters'), instructions: INSTRUCTIONS,
             prompt: JSON.stringify({ event: { type: 'side-question', text: text.trim(),
               note: 'A side question from the operator, answered in a copy of your session. Answer in prose; no action will be executed from this reply and you will not remember it in your next turn. If the operator should instruct you, say what to send.' },
-              status: ts.state.status, ownedRuns: ts.state.ownedRuns, openQuestions: (ts.state.questions ?? []).filter((q) => !q.answer) }),
+              status: ts.state.status, ownedRuns: ts.state.ownedRuns, openQuestions: openQuestions() }),
             meta: { invocationId }, supervisorOnly: true, hygiene: true, fence: runlessFence({ cwd: path.join(dir, 'workspace') }), observe: live.observe })
         } catch (error) {
           failure = classifyFailure(error)
@@ -347,6 +355,7 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
       const q = (ts.state.questions ?? []).find((x) => x.id === id)
       if (!q) throw fail('No such supervisor question', 404)
       if (q.answer) throw fail('That question was already answered', 409)
+      if (!isOpen(q)) throw fail(`That question was withdrawn: ${q.withdrawn.reason}`, 409)
       if (typeof answer !== 'string' || !answer.trim() || answer.length > 32000) throw fail('Enter an answer')
       if (typeof actor !== 'string' || !actor.trim()) throw fail('Name who is answering')
       if (q.options && !q.options.includes(answer.trim())) throw fail(`The answer must be exactly one of: ${q.options.join(', ')}`, 422)
@@ -366,7 +375,7 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
       return structuredClone(entry)
     },
     /** Open questions, for Needs attention and the issue page. */
-    questions: () => structuredClone((ts.state.questions ?? []).filter((q) => !q.answer)),
+    questions: () => structuredClone(openQuestions()),
     /** One question of this session, answered or not (an alert's destination shows who answered it); null when not in it. */
     questionRecord: (id) => structuredClone((ts.state.questions ?? []).find((q) => q.id === id) ?? null),
     /** What a call was sent, read from beside the state (keepPrompt); null when it was not kept or has been pruned. */
@@ -453,7 +462,7 @@ export async function createTopSupervisor ({ dir, models, adapter, tools, emit =
     /** Once the handoff record's own reading is done, if one is under way: it goes on beside a model call, which `settled` waits for. */
     watched: async () => { await ts.watching },
     shutdown: () => {
-      ts.closing = true; clearInterval(settler); if (watcher) clock.clearInterval(watcher)
+      ts.closing = true; clearInterval(settler); clearInterval(questionCheck); if (watcher) clock.clearInterval(watcher)
       return serial(async () => {
         await thisStop({ service: true })
         // Status changes before the final save finishes. Shutdown must also

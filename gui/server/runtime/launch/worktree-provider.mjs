@@ -10,7 +10,7 @@ import { orderedReads } from '../ordered-reads.mjs'
 import { engineGitEnv, HARDENED, LOCAL_TRANSPORT } from '../engine-git.mjs'
 import { ensureGitStore } from '../git-store.mjs'
 import * as store from '../store.mjs'
-import { classifyUntracked, describeBlocking, includeNested, nestedRepositories, snapshotPathspec, statusCounts } from '../working-tree.mjs'
+import { addPathspec, classifyUntracked, describeBlocking, includeNested, nestedRepositories, statusCounts } from '../working-tree.mjs'
 import { runProcess } from '../process.mjs'
 import { activeHeadTrees } from '../head-trees.mjs'
 import { sourceTarget, bindSourceOwners } from '../source-delivery.mjs'
@@ -120,16 +120,7 @@ export const gitWorktreeProvider = {
       const env = engineGitEnv({ GIT_INDEX_FILE: indexFile, ...snapshotIdentity, ...objectEnv })
       try {
         await git(['read-tree', headCommit], { env })
-        // `git add` without --force fails ("The following paths are ignored…")
-        // when an exclude pathspec names a path .gitignore already ignores, as a
-        // mount target such as gui/node_modules usually is. An ignored target is
-        // never added anyway, so only the unignored ones are excluded here.
-        const ignoredMounts = new Set()
-        for (const target of checkoutMounts) {
-          // check-ignore exits 0 when the path is ignored, 1 when it is not.
-          try { await run('git', ['-C', projectPath, 'check-ignore', '-q', '--', target], BIG); ignoredMounts.add(target) } catch { /* not ignored */ }
-        }
-        await git(['add', '-A', '--', ...snapshotPathspec([...checkoutExcludes, ...fixed, ...checkoutMounts.filter((t) => !ignoredMounts.has(t))])], { env })
+        await git(['add', '-A', '--', ...addPathspec([...checkoutExcludes, ...fixed, ...checkoutMounts])], { env })
         // The throwaway index was seeded with HEAD. A pathspec, Git filter or
         // directory replacement must never smuggle a live change into a pin.
         if (fixed.length) await git(['diff', '--quiet', '--cached', headCommit, '--', ...fixed], { env })

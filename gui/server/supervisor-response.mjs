@@ -35,6 +35,8 @@ const fields = {
   readiness: ['project'],
   // A question for the operator, shown in Needs attention; answered later as an event.
   ask_operator: ['question'],
+  // Take one of its own open questions back: what it asked no longer needs a person.
+  withdraw_question: ['questionId','reason'],
   // A second opinion from the consult panel (its senior read-only seats, one to three); the result arrives later as an event.
   consult: ['question','recommendation','project'],
   // The operator's Authorize/Decline for one previewed production release, written by the server.
