@@ -6,6 +6,7 @@
 #
 #   ./install.sh              dependencies, certificate, build   (as the owner)
 #   ./install.sh --service    install/refresh the service        (needs root)
+#   ./install.sh --node       install the pinned Node, for a host whose own is too old (needs root)
 #   ./install.sh --sandbox    install/verify sandbox prerequisites (needs root)
 #
 # The build half runs as the invoking user and needs no privilege. Writing a unit
@@ -23,17 +24,15 @@ die () { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 MODE="${1:-all}"
 
+NODE_MISSING="the panel needs Node 26 or newer; install it as root with: $HERE/install.sh --node"
+
 UNIT_NAME=devpanel.service
 UNIT_TARGET="/etc/systemd/system/$UNIT_NAME"
 UNIT_RENDERED="$HERE/systemd/$UNIT_NAME"
 
 # The panel binds 443 without privilege because this specific binary carries
-# cap_net_bind_service. `node` may be a symlink; the capability lives on the
-# real file, and that is what the unit has to exec.
-resolve_node () {
-  local bin; bin="$(command -v node)"
-  readlink -f "$bin"
-}
+# cap_net_bind_service. tools/install-node.sh owns the required version.
+resolve_node () { bash "$HERE/tools/install-node.sh" --path; }
 
 # render_unit <node> <user> <group> [<gui dir> <output>]: the checkout's own gui/
 # and systemd/devpanel.service unless named.
@@ -50,7 +49,7 @@ render_unit () {
 
 # --- what root runs comes from this checkout --------------------------------
 #
-# As root, --service runs tools/install-sandbox.sh and installs a unit rendered
+# As root, --service runs tools/install-node.sh and tools/install-sandbox.sh and installs a unit rendered
 # from systemd/devpanel.service.in, and --sandbox runs the helper: files the
 # panel's own user can change. Before anything runs, every such file and every
 # folder above it must be writable by nobody but root and the checkout's owner.
@@ -60,7 +59,8 @@ render_unit () {
 CHECKOUT="$(cd -- "$HERE/.." && pwd -P)"
 GUI="$CHECKOUT/gui"
 SANDBOX_INPUTS=(install.sh tools/install-sandbox.sh systemd/run-devpanel-proc.mount systemd/devpanel-sandbox.conf)
-SERVICE_INPUTS=("${SANDBOX_INPUTS[@]}" systemd/devpanel.service.in)
+NODE_INPUTS=(install.sh tools/install-node.sh)
+SERVICE_INPUTS=("${SANDBOX_INPUTS[@]}" tools/install-node.sh systemd/devpanel.service.in)
 
 # Why someone other than root and <owner> could change <path>; nothing when nobody can.
 untrusted_writer () {
@@ -128,10 +128,16 @@ sha256_of () {
   printf '%s\n' "$d"
 }
 
-sandbox_digest () {
+# helper_digest <helper>: show which bytes of tools/<helper> are about to run as root.
+helper_digest () {
   local d
-  d="$(sha256_of "$GUI/tools/install-sandbox.sh")" || die "refusing to run as root: the sha256 of tools/install-sandbox.sh could not be computed"
-  say "sha256 of tools/install-sandbox.sh: $d"
+  d="$(sha256_of "$GUI/tools/$1")" || die "refusing to run as root: the sha256 of tools/$1 could not be computed"
+  say "sha256 of tools/$1: $d"
+}
+
+install_node () {
+  helper_digest install-node.sh
+  bash "$GUI/tools/install-node.sh"
 }
 
 # Where the rendered unit is staged as root: a fixed folder, never the inherited
@@ -143,7 +149,11 @@ STAGE_PARENT="${DEVPANEL_INSTALL_STAGE_PARENT:-/run}"
 
 install_service () {
   local node_bin user group
-  node_bin="$(resolve_node)"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    check_root_inputs "${SERVICE_INPUTS[@]}"
+    resolve_node >/dev/null || install_node
+  fi
+  node_bin="$(resolve_node)" || die "$NODE_MISSING"
   # Installed as root, but the service must run as whoever owns the project —
   # deciding that from the directory rather than from who ran the installer,
   # which under sudo would be root.
@@ -175,9 +185,8 @@ install_service () {
     return 1
   fi
 
-  # As root: check first, then show what will run and be installed, then do it.
+  # As root (the inputs were checked above): show what will run and be installed, then do it.
   # The unit is rendered into a root-owned folder, never into the checkout.
-  check_root_inputs "${SERVICE_INPUTS[@]}"
   local parent unit_sha
   parent="$(cd -- "$STAGE_PARENT" && pwd -P)" || die "refusing to run as root: cannot use $STAGE_PARENT to stage the unit"
   check_chain "$parent" root
@@ -188,7 +197,7 @@ install_service () {
   say "the unit that will be installed as $UNIT_TARGET:"
   cat -- "$STAGED/$UNIT_NAME"
   say "sha256 of that unit: $unit_sha"
-  sandbox_digest
+  helper_digest install-sandbox.sh
   bash "$GUI/tools/install-sandbox.sh"
 
   install -m 0644 "$STAGED/$UNIT_NAME" "$UNIT_TARGET"
@@ -197,8 +206,9 @@ install_service () {
   say "installed $UNIT_TARGET and enabled it at boot"
 
   # A hand-started panel already holding the port would make the service fail to
-  # start for a reason that looks nothing like the cause.
-  if pgrep -f 'node.*server/index\.js' >/dev/null 2>&1; then
+  # start for a reason that looks nothing like the cause. The service's own
+  # process matches the same pattern, so an active service is simply restarted.
+  if ! systemctl is-active --quiet "$UNIT_NAME" && pgrep -f 'node.*server/index\.js' >/dev/null 2>&1; then
     local strays; strays="$(pgrep -fc 'node.*server/index\.js')"
     warn "${strays} devpanel process(es) are already running outside systemd"
     warn "  stop them first, or the service cannot take port 443:"
@@ -215,10 +225,16 @@ case "$MODE" in
   --sandbox|sandbox)
     if [[ "$(id -u)" -eq 0 ]]; then
       check_root_inputs "${SANDBOX_INPUTS[@]}"
-      sandbox_digest
+      helper_digest install-sandbox.sh
       exec bash "$GUI/tools/install-sandbox.sh"
     fi
     exec bash "$HERE/tools/install-sandbox.sh"
+    ;;
+  --node|node)
+    [[ "$(id -u)" -eq 0 ]] || die "installing Node needs root"
+    check_root_inputs "${NODE_INPUTS[@]}"
+    install_node
+    exit 0
     ;;
   --service|service)
     install_service
@@ -229,33 +245,18 @@ case "$MODE" in
     exit 0
     ;;
   all|'') ;;
-  *) die "unknown mode '$MODE' — expected '--service' or '--sandbox' (see ./install.sh --help)" ;;
+  *) die "unknown mode '$MODE' — expected '--service', '--node' or '--sandbox' (see ./install.sh --help)" ;;
 esac
 
 [[ "$(id -u)" -eq 0 ]] && die "run the build as the project's owner, not as root — for the service alone use: ./install.sh --service" 
 
 # --- prerequisites ---------------------------------------------------------
 
-command -v node >/dev/null 2>&1 || die "node is not installed or not on PATH"
+NODE_BIN="$(resolve_node)" || die "$NODE_MISSING"
+export PATH="$(dirname -- "$NODE_BIN"):$PATH"
 command -v npm  >/dev/null 2>&1 || die "npm is not installed or not on PATH"
 
-NODE_VERSION="$(node --version)"      # e.g. v22.22.2
-NODE_MAJOR="${NODE_VERSION#v}"; NODE_MAJOR="${NODE_MAJOR%%.*}"
-NODE_MINOR="${NODE_VERSION#v*.}";  NODE_MINOR="${NODE_MINOR%%.*}"
-
-# Vite 8 requires ^20.19.0 || >=22.12.0.
-node_too_old () {
-  if   (( NODE_MAJOR >  22 )); then return 1
-  elif (( NODE_MAJOR == 22 )); then (( NODE_MINOR < 12 ))
-  elif (( NODE_MAJOR == 21 )); then return 0
-  elif (( NODE_MAJOR == 20 )); then (( NODE_MINOR < 19 ))
-  else return 0
-  fi
-}
-
-if node_too_old; then
-  die "node ${NODE_VERSION} is too old — this project needs ^20.19.0 or >=22.12.0"
-fi
+NODE_VERSION="$(node --version)"      # e.g. v26.15.1
 
 say "node ${NODE_VERSION}, npm $(npm --version), user $(id -un)"
 

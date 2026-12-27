@@ -33,13 +33,14 @@ export default async function (t) {
   const template = path.join(gui, 'systemd', 'devpanel.service.in')
   // The staging parent the installer is told to use, and a TMPDIR anyone could write, which it must ignore.
   const stage = path.join(tmp, 'stage'), unsafeTmp = path.join(tmp, 'unsafe-tmp')
-  const statMap = path.join(tmp, 'stat-map'), installRecord = path.join(tmp, 'install-calls'), marker = path.join(tmp, 'helper-ran')
+  const statMap = path.join(tmp, 'stat-map'), installRecord = path.join(tmp, 'install-calls'), marker = path.join(tmp, 'helper-ran'), systemctlRecord = path.join(tmp, 'systemctl-calls')
 
   const shims = {
     id: ['#!/bin/bash', 'if [ "$1" = -u ]; then echo 0; else exec ' + realTool('id') + ' "$@"; fi'],
     install: ['#!/bin/bash', 'printf "%s\\n" "$*" >> "$RECORD_INSTALL"'],
-    systemctl: ['#!/bin/bash', 'exit 0'],
-    pgrep: ['#!/bin/bash', 'exit 1'],
+    systemctl: ['#!/bin/bash', 'printf "%s\\n" "$*" >> "$RECORD_SYSTEMCTL"', 'if [ "$1" = is-active ]; then exit "${UNIT_INACTIVE:-0}"; fi', 'exit 0'],
+    pgrep: ['#!/bin/bash', 'if [ -n "$PANEL_RUNS" ]; then echo 1; exit 0; fi', 'exit 1'],
+    node: ['#!/bin/bash', 'echo "${NODE_ON_PATH:-v26.15.1}"'],
     getcap: ['#!/bin/bash', 'exit 0'],
     getfacl: ['#!/bin/bash', 'p="${@: -1}"', 'if [ -n "$ACL_FAIL" ] && [ "$p" = "$ACL_FAIL" ]; then exit 1; fi', 'if [ -n "$ACL_PATH" ] && [ "$p" = "$ACL_PATH" ]; then echo "user:intruder:rw-"; fi', 'exit 0'],
     sha256sum: ['#!/bin/bash', 'if [ -n "$SHA_FAIL" ]; then exit 1; fi', 'exec ' + realTool('sha256sum') + ' "$@"'],
@@ -68,21 +69,30 @@ export default async function (t) {
   await fs.writeFile(path.join(gui, 'systemd', 'devpanel-sandbox.conf'), '[Unit]\n')
   await fs.writeFile(helper, '#!/bin/bash\necho HELPER-RAN\ntouch "$MARKER"\n')
   for (const f of [template, helper, path.join(gui, 'systemd', 'run-devpanel-proc.mount'), path.join(gui, 'systemd', 'devpanel-sandbox.conf')]) await fs.chmod(f, 0o644)
+  // Stands in for the real helper (which downloads): the pinned Node exists once it has run as root.
+  const nodeHelper = path.join(gui, 'tools', 'install-node.sh')
+  const realNodeHelper = path.join(CONFIG_ROOT, 'gui', 'tools', 'install-node.sh')
+  await fs.writeFile(nodeHelper, `#!/bin/bash
+if [ "$1" != --path ]; then echo NODE-HELPER-RAN; touch "$MARKER.node"; exit 0; fi
+case "$NODE_ON_PATH" in v22*) [ -e "$MARKER.node" ] && echo /pinned/bin/node ;; *) echo /own/bin/node ;; esac
+`)
+  await fs.chmod(nodeHelper, 0o644)
   const helperSha = crypto.createHash('sha256').update(await fs.readFile(helper)).digest('hex')
 
   // Every folder above the checkout: root-owned 755 unless a case says otherwise.
   const above = []
   for (let d = base; ; d = path.dirname(d)) { above.push(d); if (d === '/') break }
-  const run = async ({ map = {}, acl = '', aclFail = '', shaFail = '', mode = '--service', entry = path.join(gui, 'install.sh') } = {}) => {
+  const run = async ({ map = {}, acl = '', aclFail = '', shaFail = '', mode = '--service', entry = path.join(gui, 'install.sh'), extra = {} } = {}) => {
     const rows = { ...Object.fromEntries(above.map((d) => [d, ['root', 'root', '755']])), [stage]: ['root', 'root', '755'], ...map }
     await fs.writeFile(statMap, Object.entries(rows).map(([p, v]) => [p, ...v].join('\t')).join('\n') + '\n')
-    await fs.rm(installRecord, { force: true }); await fs.rm(marker, { force: true })
+    await fs.rm(installRecord, { force: true }); await fs.rm(marker, { force: true }); await fs.rm(marker + '.node', { force: true }); await fs.rm(systemctlRecord, { force: true })
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, STAT_MAP: statMap, ACL_PATH: acl, ACL_FAIL: aclFail, SHA_FAIL: shaFail, RECORD_INSTALL: installRecord, MARKER: marker,
-      TMPDIR: unsafeTmp, DEVPANEL_INSTALL_STAGE_PARENT: stage }
+      TMPDIR: unsafeTmp, DEVPANEL_INSTALL_STAGE_PARENT: stage, RECORD_SYSTEMCTL: systemctlRecord, ...extra }
     let code = 0, stdout = '', stderr = ''
     try { ({ stdout, stderr } = await exec('bash', [entry, mode], { env })) } catch (e) { code = e.code ?? 1; stdout = e.stdout ?? ''; stderr = e.stderr ?? '' }
     const installs = await fs.readFile(installRecord, 'utf8').catch(() => '')
-    return { code, stdout, stderr, installs, helperRan: existsSync(marker) }
+    const systemctl = await fs.readFile(systemctlRecord, 'utf8').catch(() => '')
+    return { code, stdout, stderr, installs, systemctl, helperRan: existsSync(marker), nodeInstalled: existsSync(marker + '.node') }
   }
   const refused = async (label, opts, reason) => {
     const r = await run(opts)
@@ -150,6 +160,33 @@ export default async function (t) {
       await refused('two hops through a folder others can write', {}, /gui\/tools is a symlink inside the checkout/)
       await fs.rm(path.join(gui, 'tools'))
       await fs.rename(T, path.join(gui, 'tools'))
+    }
+
+    t.section('the Node the panel runs on')
+    {
+      const own = await run()
+      t.ok('a new enough node on PATH is used and nothing is installed', own.code === 0 && !own.nodeInstalled && own.stdout.includes('ExecStart=/own/bin/node server/index.js'), own.stdout + own.stderr)
+      const old = await run({ extra: { NODE_ON_PATH: 'v22.22.2' } })
+      const sha = crypto.createHash('sha256').update(await fs.readFile(nodeHelper)).digest('hex')
+      t.ok('an old one: the pinned Node is installed, its helper\'s sha256 shown first, and the unit names it',
+        old.code === 0 && old.nodeInstalled && old.stdout.includes('ExecStart=/pinned/bin/node server/index.js') &&
+        old.stdout.includes(`sha256 of tools/install-node.sh: ${sha}`) && old.stdout.indexOf(sha) < old.stdout.indexOf('NODE-HELPER-RAN'), old.stdout + old.stderr)
+      const only = await run({ mode: '--node', extra: { NODE_ON_PATH: 'v22.22.2' } })
+      t.ok('--node installs Node and touches no service', only.code === 0 && only.nodeInstalled && only.installs === '' && only.systemctl === '', only.stdout + only.stderr)
+      await fs.chmod(nodeHelper, 0o646)
+      await refused('--node: its helper is writable by others', { mode: '--node' }, /install-node\.sh is writable by others/)
+      await fs.chmod(nodeHelper, 0o644)
+      const ask = (version) => exec('bash', [realNodeHelper, '--path'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NODE_ON_PATH: version } }).then((r) => r.stdout.trim(), () => 'none')
+      t.eq('the real helper names a node 26 on PATH', await ask('v26.0.0'), path.join(bin, 'node'))
+      t.ok('and never one that is older', (await ask('v25.9.0')) !== path.join(bin, 'node'))
+    }
+
+    t.section('the restart')
+    {
+      const active = await run({ extra: { PANEL_RUNS: '1' } })
+      t.ok('the running service is restarted, not taken for a hand-started panel', active.code === 0 && /^restart devpanel\.service$/m.test(active.systemctl), active.systemctl + active.stderr)
+      const stray = await run({ extra: { PANEL_RUNS: '1', UNIT_INACTIVE: '3' } })
+      t.ok('a hand-started panel still stops the start, with a warning', !/^restart/m.test(stray.systemctl) && /already running outside systemd/.test(stray.stderr), stray.systemctl + stray.stderr)
     }
 
     t.section('what is accepted')

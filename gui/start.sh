@@ -14,7 +14,7 @@
 #   DEVPANEL_CERT_DIR where localhost.crt/.key live     (default <dataRoot>/cert, else ../cert)
 #
 # Runs entirely as the invoking user (the project owner) — never as root. Port 443 works
-# unprivileged because /usr/bin/node-22 carries cap_net_bind_service.
+# unprivileged when the node binary carries cap_net_bind_service (tools/install-node.sh sets it).
 
 set -euo pipefail
 
@@ -52,7 +52,8 @@ fi
 say () { printf '\033[36m==>\033[0m %s\n' "$*"; }
 die () { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
-command -v node >/dev/null 2>&1 || die "node is not installed or not on PATH"
+NODE_BIN="$(bash tools/install-node.sh --path)" || die "the panel needs Node 26 or newer; install it as root with: $HERE/install.sh --node"
+export PATH="$(dirname -- "$NODE_BIN"):$PATH"
 
 if [[ ! -d node_modules ]]; then
   die "dependencies are missing — run ./install.sh first"

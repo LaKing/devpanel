@@ -90,22 +90,20 @@ command -v brew >/dev/null 2>&1 || die 'Homebrew is missing. Install it first:
     /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
 BREW_PREFIX="$(brew --prefix)"
 
-# node@22 is keg-only: it is never linked into the brew prefix, so every PATH
-# below names its keg. Global npm packages go to ~/.local, which needs no
+# node@26 is an alias of `node` until Homebrew moves on to 27 and a keg of its own after
+# that, so every PATH below names its opt path. Global npm packages go to ~/.local, which needs no
 # privilege and is where runtime/command.mjs looks after PATH.
-NODE_BIN="$BREW_PREFIX/opt/node@22/bin"
+NODE_BIN="$BREW_PREFIX/opt/node@26/bin"
 RUSTUP_BIN="$BREW_PREFIX/opt/rustup/bin"
 SVC_PATH="$HOME/.local/bin:$NODE_BIN:$HOME/.cargo/bin:$RUSTUP_BIN:$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH="$SVC_PATH"
 
 say "Homebrew packages"
-for pkg in node@22 git rsync rustup; do
+for pkg in node@26 git rsync rustup; do
   if brew list --versions "$pkg" >/dev/null 2>&1; then say "  $pkg present"; else brew install "$pkg"; fi
 done
 NODE_VERSION="$(node --version)"
-case "$NODE_VERSION" in v22.*) ;; *) die "expected node 22 from $NODE_BIN, got $NODE_VERSION" ;; esac
-minor="${NODE_VERSION#v22.}"; minor="${minor%%.*}"
-(( minor >= 12 )) || die "node $NODE_VERSION is too old; Vite needs >= 22.12 (brew upgrade node@22)"
+case "$NODE_VERSION" in v26.*) ;; *) die "expected node 26 from $NODE_BIN, got $NODE_VERSION" ;; esac
 say "node $NODE_VERSION, npm $(npm --version)"
 
 if ! cargo --version >/dev/null 2>&1; then

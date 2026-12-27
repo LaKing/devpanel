@@ -60,6 +60,10 @@ service it installs runs the panel as that owner too, never as root.
 sudo ./install.sh --service      # as root: install, enable and start it
 ```
 
+The panel needs Node 26. `tools/install-node.sh` holds the pinned version and its checksums. A `node` on `PATH` that
+is new enough is used as it is. Otherwise `--service` installs the pinned build into `/usr/local/lib/devpanel-node`
+(owned by root, with `cap_net_bind_service`) and leaves the system's `node` alone; `./install.sh --node` does only that.
+
 Root service installation also installs and verifies Claude sandbox prerequisites.
 For sandbox setup alone, run `<panel checkout>/install.sh` as root (or
 `./install.sh --sandbox` from this directory). It installs missing `bubblewrap`
@@ -74,17 +78,17 @@ commands to run as root rather than failing. The user and group come from who
 owns the project directory, not from who ran the installer — under `sudo` the
 latter is root, which is exactly wrong.
 
-As root, `./install.sh --service` runs `tools/install-sandbox.sh` and installs a unit rendered
+As root, `./install.sh --service` runs `tools/install-node.sh` (when Node 26 is missing) and `tools/install-sandbox.sh` and installs a unit rendered
 from `systemd/devpanel.service.in`. Both come from this checkout, which the panel's own user can
 change, so a change there would run as root. Before it runs or installs anything, it prints the
-rendered unit, its sha256 and the sha256 of `install-sandbox.sh` (`--sandbox` prints the latter);
+rendered unit, its sha256 and the sha256 of each helper it runs (`--sandbox` and `--node` print their own);
 a digest that cannot be computed stops it. The unit is staged in a new folder under a root-owned
 parent (`/run`), never under an inherited `TMPDIR`. That parent and every folder above it must be
 owned by root (the checkout owner is not trusted here, since they could rename the staging folder)
 and pass the other checks below; otherwise the installer refuses.
 
-It refuses to continue when a checked file (`install.sh`, `tools/install-sandbox.sh` and the
-three files under `systemd/`), or any folder above it up to `/`:
+It refuses to continue when a checked file (`install.sh`, the two
+helpers under `tools/` and the three files under `systemd/`), or any folder above it up to `/`:
 
 - is owned by someone other than root or the checkout owner;
 - is writable by its group (any group, root's and the owner's included);

@@ -9,7 +9,7 @@ containers, procedures, people and history) live beside it in the git-ignored `C
 
 ## What this is
 
-devpanel: a self-hosted panel (Node 22 + Express 5 + socket.io backend, Vue 3 + Vuetify 4 front end) that runs
+devpanel: a self-hosted panel (Node 26 + Express 5 + socket.io backend, Vue 3 + Vuetify 4 front end) that runs
 multi-agent "playbooks" against issues filed on the `<projects-root>/*-project` directories of its host (or the directories
 the host settings' `projectDiscovery` finds, `2026/shop` → `2026-shop-project`; `project-path.mjs`). A run drives
 Claude Code / Codex CLIs as coordinator, author and auditor through a declarative phase interpreter, in an
@@ -117,7 +117,7 @@ npm run live -- --openai-decisions  # PAID, one request to decisions/openai.yaml
 ```
 
 Never run `install.sh` or `start.sh` as root; the service and everything else run as the project owner
-(the user that owns the checkout). Port 443 works via `cap_net_bind_service` on the node binary.
+(the user that owns the checkout). Port 443 works via `cap_net_bind_service` on the node binary (`gui/tools/install-node.sh` pins and installs it).
 
 Tests use a homegrown runner (`gui/test/run.mjs`): each `*.test.mjs` default-exports `async (t) => {}` and
 uses `t.section / t.ok / t.eq / t.skip`. Skips are counted separately from passes on purpose. Config tests

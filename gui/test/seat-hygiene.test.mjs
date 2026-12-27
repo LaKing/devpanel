@@ -26,7 +26,8 @@ const FOREIGN = {
   DEVPANEL_TOKEN_FILE: '/must/not/leak',
   SSH_AUTH_SOCK: '/tmp/ssh-agent-must-not-leak',
   APP_DB_URI: 'mongodb://must-not-leak',
-  NODE_OPTIONS: '--require /must/not/leak.js'
+  // Valid on purpose: section 4 hands it to the recorder, itself a Node process, which must still start.
+  NODE_OPTIONS: '--no-deprecation'
 }
 
 async function spawned (binEnvVar, call, seed = {}) {

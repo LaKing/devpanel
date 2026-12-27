@@ -103,8 +103,8 @@ and the installer stops with "set DEVPANEL_SOURCE to the rsync source of the pan
 without it. Export it in the shell first (or put the `export` line in your shell
 profile) before each `bash ~/devpanel/install-on-osx.sh`.
 
-The installer runs as the panel's owner, never with sudo. It installs `node@22`
-(keg-only; the agent's `PATH` names its keg), `git`, `rsync` and `rustup` with
+The installer runs as the panel's owner, never with sudo. It installs `node@26`
+(the agent's `PATH` names its opt path), `git`, `rsync` and `rustup` with
 Homebrew, and the Claude and Codex CLIs into `~/.local`; syncs the source to
 `~/devpanel`; builds the front end; and installs a per-user LaunchAgent at
 `~/Library/LaunchAgents/<label>.plist`, listening on `https://127.0.0.1:8443/`.
@@ -124,7 +124,7 @@ The agent's plist sets exactly these environment variables, and no others:
 
 | Variable | Value |
 | --- | --- |
-| `PATH` | `~/.local/bin`, the `node@22` keg, `~/.cargo/bin`, the `rustup` keg, the Homebrew prefix, the system paths |
+| `PATH` | `~/.local/bin`, the `node@26` opt path, `~/.cargo/bin`, the `rustup` keg, the Homebrew prefix, the system paths |
 | `NODE_ENV` | `production` |
 | `PORT` | 8443, or the installer's `PORT` |
 | `HOST` | 127.0.0.1, or the installer's `HOST` |

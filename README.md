@@ -5,7 +5,7 @@ host. You file an issue against a project. A playbook then drives agent CLIs (Cl
 as a coordinator, an author and one or more auditors. A run ends only when the auditors approved the same
 revision, its checks passed and the result was delivered. Otherwise it stops and says why.
 
-The backend is Node 22 with Express 5 and socket.io. The front end is Vue 3 with Vuetify. There is no database:
+The backend is Node 26 with Express 5 and socket.io. The front end is Vue 3 with Vuetify. There is no database:
 config written by people is YAML, and state written by the machine is JSON, all in plain files.
 
 Repository: <https://github.com/LaKing/devpanel>
@@ -64,8 +64,9 @@ reviews, checks and closure), [gui/README.md](gui/README.md) (HTTP and socket AP
 
 - Linux. The seat fence is bubblewrap (`bwrap`), and the installer also needs `socat`.
 - systemd, both for running as a service and for the confined test drives' transient units.
-- Node.js >= 22.12 (`gui/package.json` `engines`). To bind port 443 without root, the node binary needs
-  `cap_net_bind_service`. Otherwise set `PORT`, for example to 8443.
+- Node.js >= 26 (`gui/package.json` `engines`). When the host's own `node` is older, `gui/install.sh --node` (root)
+  installs a pinned one beside it. To bind port 443 without root, the node binary needs `cap_net_bind_service`,
+  which that step sets. Otherwise set `PORT`, for example to 8443.
 - git.
 - The agent CLIs your roster uses (`claude`, `codex`, `gemini`), installed and logged in as the user that runs
   the panel. The binaries are found through `DEVPANEL_CLAUDE_BIN` / `DEVPANEL_CODEX_BIN`, then `PATH`, then
@@ -79,6 +80,7 @@ Run everything as the ordinary user who owns the checkout, never as root, except
 git clone https://github.com/LaKing/devpanel.git devpanel && cd devpanel
 sudo ./install.sh                  # root: install and verify sandbox prerequisites (bubblewrap, socat)
 cd gui
+sudo ./install.sh --node           # root, only when `node` is older than 26: a pinned Node beside the system's one
 ./install.sh                       # owner: npm dependencies, self-signed certificate, production build, render the unit
 sudo ./install.sh --service        # root: install, enable and start the systemd unit (it runs as the owner)
 # or, without a service:
