@@ -234,7 +234,7 @@ export default async function (t) {
       t.eq('no approved revision: the old refusal', [none.status, (await none.json()).error], [409, 'This run has no retained patch'])
       const plain = await route('delivered')
       t.eq('a delivered patch as before', [plain.status, await plain.text()], [200, 'the delivered patch\n'])
-      t.eq('with no label', [plain.headers.get('x-devpanel-patch-kind'), plain.headers.get('content-disposition')], [null, 'attachment; filename="c.patch"'])
+      t.eq('with no label', [plain.headers.get('x-devpanel-patch-kind'), plain.headers.get('content-disposition')], [null, 'attachment; filename=c.patch'])
       t.eq('patch-check is not widened', (await route('blocked', 'patch-check')).status, 409)
       const big = await candidate(project, { large: true })
       await writeRun(stagePath, 'over-limit', big)
