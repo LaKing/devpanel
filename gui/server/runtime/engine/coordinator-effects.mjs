@@ -106,7 +106,8 @@ export class EngineCoordinatorEffects {
         if (this.snapshot.runOptions?.inquiry === true) {
           this.run.reportDisposition = { ...out.output, issues: [], proposals: out.output.issues ?? [], byStep:s.number, windowId:this.run.currentWindow?.id }
         } else {
-          const issues = await publishFindings({ issuePath:this.issuePath, runId:this.runId, project:this.run.issue.project, output:out.output })
+          const issues = await publishFindings({ issuePath:this.issuePath, runId:this.runId, project:this.run.issue.project, output:out.output, participants:this.run.participants,
+            onCreated:() => this.emit?.({ type:'issues-created' }) })
           this.run.reportDisposition = { ...out.output, issues, byStep:s.number, windowId:this.run.currentWindow?.id }
         }
         if (sizing) {

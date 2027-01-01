@@ -456,8 +456,10 @@ export default async function (t) {
         gating: 'failed', failures: { verdict: 'new-failures', newFailures: [{ command: 'selftest', test: 'cart/checkout total' }] } }
       const log = '$ run selftest\n\nok cart/add\nok cart/remove\nFAIL cart/checkout total: expected 3, got 4\n    at total (cart.mjs:12)\n\n--- exit 1 ---\n'
       const w = await worldIn('devpanel-fv-red-', { frameworkOf: instances, checks: { 'shop-project': failed }, files: { 'shop-project': { 'selftest.log': log } } })
-      const { fv, run } = await cycleOf(w)
+      const changedProjects = []
+      const { fv, run } = await cycleOf(w, { issuesChanged: (project) => changedProjects.push(project) })
       const record = await run()
+      t.eq('open pages are told which project got an issue', changedProjects, ['shop-project'])
       t.eq('the cycle is red and no checkpoint ran', [record.verdict, w.calls.actions], ['red', []])
       t.eq('one issue, for the red project only', w.calls.issues.map((i) => i.project), ['shop-project'])
       const issue = w.calls.issues[0]

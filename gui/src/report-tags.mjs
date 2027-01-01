@@ -36,3 +36,11 @@ export function reportTags (report, opener = '') {
   })
   return tags
 }
+
+// The models that found an analysis finding, as `by:Astra`: the model's own name without vendor and version.
+export function finderTags (foundBy) {
+  return (foundBy ?? []).map((model) => {
+    const name = model.split('-').find((part) => /^[a-z]+$/i.test(part) && !['gpt', 'claude'].includes(part)) ?? model
+    return { key: `by:${model}`, text: `by:${name[0].toUpperCase()}${name.slice(1)}`, title: `Found by ${model}` }
+  })
+}

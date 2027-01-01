@@ -491,7 +491,7 @@ touches the socket. To add a live widget, emit a new event from the server, stor
 it in that object, and read it from a component.
 
 Events: `hello` (host facts + first sample, on connect), `metrics` (each tick),
-`ping:check` (round-trip latency probe), `issues:changed` (an issue was opened),
+`ping:check` (round-trip latency probe), `issues:changed` (an issue was opened, archived or changed, by a person, a run or the full verification),
 `run:event` (run transitions to every client; `type: 'live'` carries one persisted chunk of a
 runtime's output, `type: 'activity'` a liveness tick), `supervisor:changed`, `supervisor:live`.
 

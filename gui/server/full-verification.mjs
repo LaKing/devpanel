@@ -118,6 +118,8 @@ export function createFullVerification ({
   infrastructureOf: injectedInfrastructureOf = null,
   readRun = (issuePath, runId) => fs.readFile(path.join(issuePath, 'runs', runId, 'run.json'), 'utf8').then(JSON.parse),
   emit = null,
+  /** Told the project whose issues a cycle opened or added a note to. */
+  issuesChanged = null,
   /** The projects' configuration (`framework:` declarations). */
   projectsConfig: injectedProjectsConfig = null,
   /*
@@ -206,7 +208,7 @@ export function createFullVerification ({
   // What this function shares with its parts (./full-verification/): parameters first, then its own state and functions,
   // then each part's (installed before the return). A part reads all of it as `fv.name`.
   const fv = {
-    supervisor, issues, clock, settings, configRoot, verificationDir, resolve, readRun, emit, runAction, versionOf, maxAttachmentBytes, pollMs,
+    supervisor, issues, clock, settings, configRoot, verificationDir, resolve, readRun, emit, issuesChanged, runAction, versionOf, maxAttachmentBytes, pollMs,
     log, provision, releaseWorkspace, drive, destroyInstances, coverageOf, projectPathOf, afterDeliveries, remindAfterDays, deliveriesOf, deliveryPollMs, onEnded,
     readMotion, motionWindowMs, recordSnapshot, compareSnapshots, headOf, compareCommit, resolveHost, snapshottedOf, maxWaitMs, graceMs, resumeMs,
     changesOf, changesMs

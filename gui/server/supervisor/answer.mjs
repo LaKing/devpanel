@@ -9,8 +9,8 @@ import { resumeRun, worktreeDiffDelivery } from '../runtime/launch.mjs'
 import { conflictMessage, exclusivityOf, writesCheckout } from '../run-exclusivity.mjs'
 import * as store from '../runtime/store.mjs'
 import { captureIntegrity, integrityChanges, readIntegrity } from '../runtime/integrity.mjs'
-import { endContinuation, lockedMessage, oweEnded, reclaimRunLocks, reserveModules, yieldForPause } from '../runtime/module-locks.mjs'
-import { err, occupied } from './basics.mjs'
+import { endContinuation, lockRefusal, oweEnded, reclaimRunLocks, reserveModules, yieldForPause } from '../runtime/module-locks.mjs'
+import { err } from './basics.mjs'
 import { translate } from './actions.mjs'
 
 export function answerPart (sup) {
@@ -82,7 +82,7 @@ export function answerPart (sup) {
         } else if (engine.run.moduleLocks && integrity?.disposition !== 'abandon') {
           const { conflicts } = await reclaimRunLocks(engine.run, { project, issueId, issuePath: issue.path, platform: sup.platform, persist: (run) => store.writeRun(issue.path, runId, run) })
           await store.writeRun(issue.path, runId, engine.run)
-          if (conflicts.length) throw occupied(lockedMessage(conflicts), { code: 'MODULE_LOCKED', holders: conflicts })
+          if (conflicts.length) throw lockRefusal(await sup.nameHolders((await sup.modulePoolOf(project).catch(() => null))?.pool, conflicts))
         }
       })
       sup.armAutoReconcile(engine, project)

@@ -12,16 +12,9 @@ import { brief, families } from '../issue-family.mjs'
 export function listingPart (store) {
   async function countIssues (project) {
     try {
-      const entries = await fs.readdir(path.join(store.ISSUES_DIR, project), { withFileTypes: true })
-      const active = await Promise.all(entries
-        .filter((entry) => entry.isDirectory() && store.ISSUE_PATTERN.test(entry.name))
-        .map(async (entry) => {
-          const issue = await listedIssue(project, entry.name)
-          // Inquiries stay out of the issue lists (docs/top-level-supervisor.md "Inquiries"),
-          // so the count beside the project must leave them out too.
-          return Boolean(issue) && !issue.archived && issue.kind !== 'inquiry'
-        }))
-      return active.filter(Boolean).length
+      // Inquiries stay out of the issue lists (docs/top-level-supervisor.md "Inquiries"),
+      // so the count beside the project must leave them out too.
+      return (await scanProject(project)).filter((issue) => issue && !issue.archived && issue.kind !== 'inquiry').length
     } catch {
       return 0
     }
@@ -77,6 +70,33 @@ export function listingPart (store) {
    * Only lists and counts use it; getIssue and every writer read the folder afresh.
    */
   const listedCache = new Map()
+
+  /*
+   * One pass over a project's folders, shared by the callers that ask while one is under way. Every list and count of the
+   * panel (open pages, the supervisor's poll, a start's admission) used to walk all folders on its own; with 2300 issues
+   * that kept the event loop full. A caller never joins the pass already running, which may have read a folder before the
+   * caller's own write: it waits for the NEXT pass, and all who wait share that one. The readings are shared, so a caller
+   * copies an issue before it changes it.
+   */
+  const scans = new Map()
+
+  function scanProject (project) {
+    const at = scans.get(project)
+    if (at?.next) return at.next
+    const run = async () => {
+      const entries = await fs.readdir(path.join(store.ISSUES_DIR, project), { withFileTypes: true })
+      return Promise.all(entries.filter((e) => e.isDirectory()).map((e) => listedIssue(project, e.name)))
+    }
+    const pass = () => {
+      const started = { running: null, next: null }
+      scans.set(project, started)
+      started.running = run().finally(() => { if (scans.get(project) === started && !started.next) scans.delete(project) })
+      return started.running
+    }
+    if (!at) return pass()
+    at.next = at.running.then(pass, pass)
+    return at.next
+  }
 
   async function listedIssue (project, dirName) {
     if (!store.ISSUE_PATTERN.test(dirName)) return null
@@ -154,17 +174,13 @@ export function listingPart (store) {
   async function listIssues (project, { archived = false } = {}) {
     await requireProject(project)
 
-    let entries
+    let issues
     try {
-      entries = await fs.readdir(path.join(store.ISSUES_DIR, project), { withFileTypes: true })
+      issues = await scanProject(project)
     } catch (err) {
       if (err.code === 'ENOENT') return []
       throw err
     }
-
-    const issues = await Promise.all(
-      entries.filter((entry) => entry.isDirectory()).map((entry) => listedIssue(project, entry.name))
-    )
 
     // Family links are read across both tabs, so an active child still names its archived parent.
     const family = families(issues.filter(Boolean), project)

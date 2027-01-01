@@ -1,5 +1,5 @@
 // Where a run's files are: the runs directory of an issue and one run's directory, with the run id checked.
-import { readRegularFile } from '../persistence.mjs'
+import { parseFault, readRegularFile } from '../persistence.mjs'
 import path from 'node:path'
 
 export const NL = String.fromCharCode(10)
@@ -19,4 +19,8 @@ export const runDir = (issuePath, runId) => {
 }
 
 // Every record the store reads (run.json, the snapshot, outputs, baselines) through a non-blocking regular-file read.
-export const readJson = async (file) => JSON.parse(await readRegularFile(file, 'utf8'))
+// One that does not parse is named: "Unexpected end of JSON input" alone says neither which file nor whose.
+export const readJson = async (file) => {
+  const text = await readRegularFile(file, 'utf8')
+  try { return JSON.parse(text) } catch (cause) { throw new SyntaxError(`${file} cannot be read: ${parseFault(text)}`, { cause }) }
+}

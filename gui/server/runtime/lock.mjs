@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { systemClock } from './clock.mjs'
+import { readRegularFile } from './persistence.mjs'
 import { hostPlatform } from './platform.mjs'
 
 /*
@@ -52,11 +53,12 @@ export async function ownerLiveness (owner, { platform = hostPlatform() } = {}) 
 }
 
 export class LockHeld extends Error {
-  constructor (file, owner, liveness) {
-    super(`lock held by pid ${owner?.pid} (${liveness})`)
+  constructor (file, owner, liveness, unreadable = false) {
+    super(unreadable ? `lock file ${file} cannot be read (${liveness})` : `lock held by pid ${owner?.pid} (${liveness})`)
     this.file = file
     this.owner = owner
     this.liveness = liveness
+    this.unreadable = unreadable
   }
 }
 
@@ -84,9 +86,14 @@ export async function acquire (file, {
   // names has ended): taken over like a dead one. Never consulted for 'unknown' or 'dead'.
   stale = null,
   // false: never bring back a directory that has gone (a missing folder throws ENOENT).
-  mkdir = true
+  mkdir = true,
+  // false: a lock file that cannot be read stays held by an unknown owner whatever its age (module-locks.mjs).
+  takeOverUnreadable = true,
+  // async (file, text) => void, publishing exclusively (EEXIST when a contender was first) and creating the
+  // directory itself: persistence.mjs writeExclusive, which also flushes the directory entry.
+  publish = null
 } = {}) {
-  if (mkdir) await fs.mkdir(path.dirname(file), { recursive: true })
+  if (mkdir && !publish) await fs.mkdir(path.dirname(file), { recursive: true })
   const owner = await currentOwner(runId, { platform })
   const token = crypto.randomUUID()
   const record = { ...(detail ?? {}), purpose, token, owner, acquiredAt: clock.iso(), heartbeatAt: clock.iso() }
@@ -105,6 +112,19 @@ export async function acquire (file, {
     release () { return removeUnderGate(file, token, owner, platform) }
   }
 
+  const create = async () => {
+    if (!publish) return createWith(file, record, { flush: true })
+    try {
+      await publish(file, JSON.stringify(record, null, 2))
+      return true
+    } catch (error) {
+      if (error.code === 'EEXIST') return false            // a contender was first: its lock is examined, never cleaned up
+      // Linked but not flushed: the caller is told it has no lock, so none may stay. Only ours goes (by its token).
+      await removeUnderGate(file, token, owner, platform).catch(() => {})
+      throw error
+    }
+  }
+
   // Losing a takeover race to another contender is worth a short re-look even
   // for a fail-fast caller: the winner either holds the lock by then or is gone.
   const contendedUntil = Date.now() + Math.max(waitMs, TAKEOVER_CONTENTION_MS)
@@ -112,9 +132,9 @@ export async function acquire (file, {
     if (signal?.aborted) throw abortedWait(file)
     // A lock plainly there is examined without publishing a temp file beside it: a writer queued
     // behind a pack must not change the directory tar is reading (it would fail the pack).
-    if (!await present(file) && await createWith(file, record)) return handle
+    if (!await present(file) && await create()) return handle
 
-    const examined = await examine(file, platform)
+    const examined = await examine(file, platform, { takeOverUnreadable })
     const { held } = examined
     let { liveness } = examined
     if (liveness === 'alive' && stale && held && await stale(held)) liveness = 'stale'
@@ -126,7 +146,7 @@ export async function acquire (file, {
       await new Promise((r) => setTimeout(r, pollMs))
       continue
     }
-    throw new LockHeld(file, held?.owner, liveness)
+    throw new LockHeld(file, held?.owner, liveness, examined.unreadable === true)
   }
 }
 
@@ -148,11 +168,13 @@ const UNREADABLE_LOCK_DEAD_AFTER_MS = 60_000
 /**
  * Publish `record` at `file` only if nothing is there, and never partially:
  * the record is written to a private temp file and hard-linked into place, so
- * a reader sees either no lock or a complete one.
+ * a reader sees either no lock or a complete one. `flush` puts the bytes on disk
+ * before the link, so a host outage leaves no empty lock behind; a takeover gate
+ * goes without (it lives for milliseconds, and an unreadable one is cleared).
  */
-async function createWith (file, record) {
+async function createWith (file, record, { flush = false } = {}) {
   const temp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
-  await fs.writeFile(temp, JSON.stringify(record, null, 2), { flag: 'wx' })
+  await fs.writeFile(temp, JSON.stringify(record, null, 2), { flag: 'wx', flush })
   try {
     await fs.link(temp, file)
     return true
@@ -164,10 +186,11 @@ async function createWith (file, record) {
   }
 }
 
-async function examine (file, platform = hostPlatform()) {
+async function examine (file, platform = hostPlatform(), { takeOverUnreadable = true } = {}) {
   let text
-  try { text = await fs.readFile(file, 'utf8') } catch (error) {
+  try { text = await (takeOverUnreadable ? fs.readFile(file, 'utf8') : readRegularFile(file, 'utf8')) } catch (error) {
     if (error.code === 'ENOENT') return { held: null, liveness: 'dead' }   // released meanwhile
+    if (!takeOverUnreadable) return { held: null, liveness: 'unknown', unreadable: true }
     throw error
   }
   try {
@@ -175,7 +198,7 @@ async function examine (file, platform = hostPlatform()) {
     return { held, liveness: await ownerLiveness(held.owner, { platform }) }
   } catch {
     const stat = await fs.stat(file).catch(() => null)
-    const old = stat && Date.now() - stat.mtimeMs > UNREADABLE_LOCK_DEAD_AFTER_MS
+    const old = takeOverUnreadable && stat && Date.now() - stat.mtimeMs > UNREADABLE_LOCK_DEAD_AFTER_MS
     return { held: null, liveness: old ? 'dead' : 'unknown', unreadable: true }
   }
 }

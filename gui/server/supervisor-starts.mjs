@@ -6,6 +6,8 @@ import { admits, describeRefusal } from './runtime/spending-policy.mjs'
 import { monitoredRuns } from './settled-run-cache.mjs'
 
 const live = ['pending', 'preflighting', 'running', 'stopping']
+// Conditions of the moment, not of the launch inputs: the same start may be tried again once they are cleared.
+const RETRYABLE_CONDITIONS = ['HEAD_TREE_CONFLICT', 'HEAD_TREE_UNAVAILABLE', 'MODULE_LOCK_UNREADABLE', 'RUN_RECORD_UNREADABLE']
 const fail = (message) => Object.assign(new Error(message), { status: 409 })
 // Refused for what is occupied right now: the identical start may pass later, so it is never guarded or charged.
 const occupied = (message) => Object.assign(fail(message), { started: false, retryable: true })
@@ -230,7 +232,7 @@ export function createStartGate ({ getState, save, tools, stopping = () => false
         const condition = tools.launchState ? await tools.launchState(preview) : { key: preview.configHash }
         // The condition classified itself; pass that on, or the supervisor is told
         // only that something is wrong and not whether it may act on it.
-        if (condition.blockedReason) throw Object.assign(fail(`Launch condition unresolved: ${condition.blockedReason}`), { started: false, ...(['HEAD_TREE_CONFLICT', 'HEAD_TREE_UNAVAILABLE'].includes(condition.code) ? { retryable: true } : {}), ...(condition.code ? { code: condition.code } : {}), ...(condition.resolvableBy ? { resolvableBy: condition.resolvableBy } : {}) })
+        if (condition.blockedReason) throw Object.assign(fail(`Launch condition unresolved: ${condition.blockedReason}`), { started: false, ...(RETRYABLE_CONDITIONS.includes(condition.code) ? { retryable: true } : {}), ...(condition.code ? { code: condition.code } : {}), ...(condition.resolvableBy ? { resolvableBy: condition.resolvableBy } : {}) })
         const inputKey = condition.key
         if (typeof inputKey !== 'string' || !inputKey) throw fail('Cannot establish launch input state')
         const previous = state.failedLaunches[failureKey(preview, inputKey)]

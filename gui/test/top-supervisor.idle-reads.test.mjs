@@ -259,7 +259,8 @@ export default async function (t) {
       const readdirBefore = fs.readdir
       fs.readdir = async function (dir, ...rest) {
         const out = await readdirBefore.call(this, dir, ...rest)
-        if (!injected && mine.getStore() && String(dir) === racedRuns) {
+        // Whoever asked: concurrent listings share one pass (issues/listing.mjs scanProject), which may run for the poll.
+        if (!injected && String(dir) === racedRuns) {
           injected = true
           await fs.mkdir(path.join(racedRuns, lateId), { recursive: true })
           await fs.writeFile(path.join(racedRuns, lateId, 'run.json'), JSON.stringify({ ...JSON.parse(record(lateId, 'completed')), startedAt: '2026-11-09T00:00:00.000Z' }))

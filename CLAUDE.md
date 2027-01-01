@@ -203,7 +203,7 @@ parts are in the directory of the same name (`runtime/engine.mjs` and `runtime/e
 - **Plain parts**: top-level functions and constants in part modules, which the entry re-exports (`runtime/launch.mjs`,
   `runtime/checks.mjs`, `runtime/store.mjs`, `runtime/run-explanation.mjs`, `runtime/baseline-failures.mjs`,
   `runtime/ref-retention.mjs`, `runtime/run-metrics.mjs`, `runtime/remote-check-process.mjs`,
-  `runtime/full-verification-snapshot.mjs`, `config/load.mjs`, `staging-coverage.mjs`, `issue-bundle.mjs`,
+  `runtime/full-verification-snapshot.mjs`, `runtime/module-locks.mjs`, `config/load.mjs`, `staging-coverage.mjs`, `issue-bundle.mjs`,
   `supervisor-summary.mjs`, `runs-api.mjs`, `infrastructure.mjs`, `project-actions.mjs`, `harness/claude.mjs`, `harness/codex.mjs`,
   `harness/gemini.mjs`, and the helpers of every module below). An adapter's `invokeOnce` stays in the entry; the steps
   of a turn that stand on their own are in `harness/<id>/turn.mjs` (Gemini: what follows the launch in `harness/gemini/outcome.mjs`).

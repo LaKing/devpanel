@@ -972,6 +972,15 @@
                   "minLength": 1
                 }
               },
+              "foundBy": {
+                "type": "array",
+                "uniqueItems": true,
+                "description": "The analyser roles whose own report proposed this finding. A role that only mentions it is not one.",
+                "items": {
+                  "type": "string",
+                  "pattern": "^analyser(-[2-5])?$"
+                }
+              },
               "existingIssue": {
                 "type": "string",
                 "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+$"

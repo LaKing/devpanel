@@ -70,10 +70,13 @@ export default async function (t) {
 
     t.section('a tab coming back refreshes')
     const reads = net.sent.filter((r) => LATEST.test(r.url)).length
+    net.once(projects, async () => Response.json([{ id: 'reconnected-project', label: 'Reconnected', issueCount: 9 }]))
     Object.defineProperty(browser.window.document, 'visibilityState', { configurable: true, get: () => 'visible' })
     browser.window.document.dispatchEvent(new browser.window.Event('visibilitychange'))
     await browser.until(() => net.sent.filter((r) => LATEST.test(r.url)).length > reads, { label: 'a read on tab return' })
     await browser.until(() => freshState(browser) === 'current', { label: 'current after the tab returned' })
+    await browser.until(() => browser.all(folder)[0]?.textContent === '9', { label: 'the issue count read again on tab return' })
+    t.ok('the drawer counts are read again too', true)
 
     t.section('an older reply arriving after a newer one does not replace it')
     let releaseOld

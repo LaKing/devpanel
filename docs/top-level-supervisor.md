@@ -684,7 +684,8 @@ inferred".
 A start refused before a run exists carries `code` and `resolvableBy` — what
 *could* clear it, never who may. `commit-action` means committing the checkout
 would (`EMPTY_REPOSITORY`, `DIRTY_BASE`); `operator` means no configured action
-can (`UNSAFE_REPOSITORY`, `NOT_A_REPOSITORY`, `UNREADABLE_REPOSITORY`).
+can (`UNSAFE_REPOSITORY`, `NOT_A_REPOSITORY`, `UNREADABLE_REPOSITORY`, and a lock or run
+record that cannot be read: `MODULE_LOCK_UNREADABLE`, `RUN_RECORD_UNREADABLE`).
 
 Either way it is not the supervisor's to do. It opens an issue against that
 project stating the fault, the evidence and the remedy, says what is blocked, and
@@ -955,7 +956,11 @@ another issue needing one of them is refused `MODULE_LOCKED` naming the waiting 
 run it waits behind, so nothing started later overtakes it (docs/execution-contract.md
 "Module locks", Reservations). A waiter a service shutdown interrupted shows as
 `module-lock` with `waiting: true, interrupted: true` on its not-live row until the next
-start carries it on.
+start carries it on. A holder with `unreadable` (`file`, `error`, `code`) is a lock or run
+record nobody can read: the block does not end by itself, and `start_run` is refused before
+a start is counted, `MODULE_LOCK_UNREADABLE`, `resolvableBy: operator`, naming the file.
+Issues of other modules start as usual (docs/execution-contract.md "Module locks",
+Unreadable records).
 
 What stops every start is said once, as `canStartNow` and `because[]`: `finishing`,
 `session-starts`, `concurrency` (a live run settles) and, only where allowances are
@@ -1266,18 +1271,24 @@ A reading of a project in a module pool, and a preview, also carry `moduleLocks`
 (docs/execution-contract.md "Module locks"): `pool` (the framework's id), `members`,
 `modules` (how many the pool has), `held` (every lock: `module`, its `owner` project,
 the holding `runId`, `project` and `issueId`, `since`, `state` held | dead | stale |
-unknown, `waiting` when that run waits for another module) and, for an issue,
+unknown | unreadable, `waiting` when that run waits for another module, `unreadable` with the
+`file` and `error` when the lock or its run's record cannot be read; whose an unreadable lock
+is may be unknown (`runId: null`) or uncertain (`basis: possible`), see `candidates`) and, for an issue,
 `expected` (its triage modules, `source: sizing | none`) and `conflicts`: the expected
 modules another live run holds or a waiting run reserves (reserved ones first, with
 `reserved: true`, `since`, `behind`), and `reservations` (every standing reservation of the
 pool: the waiting `runId`, `project`, `issueId`, `modules`, `since`, `decision`, `state`
-waiting | unknown | interrupted, and `behind` per module). Two issues with disjoint modules read with empty
+waiting | unknown | interrupted | unreadable, and `behind` per module). Two issues with disjoint modules read with empty
 `conflicts`; two sharing a module read with the holder named. With a coding playbook
 named, a conflict is a `module-lock` prerequisite of `configuration` (`ready: false`):
 `start_run` would be refused as occupied, and the ready queue shows it as
 `blockedBy: [{kind: "module-lock", until: {event: "module-lock"}}]`. A baseline reading
 does not count it, since occupancy is no repository fault; in a preview it is an
 information prerequisite, so the configuration stays ready to start once the holder ends.
+One that rests on an unreadable record carries `code: MODULE_LOCK_UNREADABLE` and
+`resolvableBy: operator`. A run record of the issue that cannot be read is a `run-record`
+prerequisite (`RUN_RECORD_UNREADABLE`, `resolvableBy: operator`) of the baseline, since it
+refuses every start on that issue, and an information prerequisite in a preview.
 
 A reading naming an issue, and a preview, also carry `pathOverlap`
 (`runtime/path-overlap.mjs`): whether this candidate's expected files are being

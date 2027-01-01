@@ -2479,6 +2479,46 @@ section's owner identity, plus the module, project and issue.
   end first, so a waiter may take a module before the run that held it before the
   shutdown; neither is refused and neither can deadlock, since both take their sets all
   or nothing.
+- **On disk before it counts.** A lock is written to a temporary file, flushed, linked
+  into place and its folder flushed (`persistence.mjs` `writeExclusive`) before the
+  taker holds it; a flush that fails leaves no lock. The holder notes, wait records and
+  reservations are replaced atomically and flushed the same way, as `run.json` is.
+- **Unreadable records** (`runtime/module-locks/unreadable.mjs`). A lock, reservation or
+  run record that exists and cannot be read (empty, cut off, not JSON, without the
+  fields every such record has, no permission) never reads as "no lock"; only a missing
+  file does. A lock's file name is the hash of its module, so a broken one stands for that
+  module alone: state `unreadable`, never taken over whatever its age, in the way of every
+  run wanting that module, its own included, and of no other. Such a refusal is 409,
+  `code: MODULE_LOCK_UNREADABLE`, `resolvableBy: operator`, retryable, nothing started; it
+  names the file and the run. The panel never repairs or removes the file: an operator
+  restores it, or removes it once sure that no run works on the module.
+  - *Whose it is* comes from the holder note written with each lock,
+    `<pool>/holders/<module hash>.json` (module, run, project, issue, the lock's token),
+    which only the lock's own release removes. Without a note, or with one older than the
+    lock, the run records of the pool's projects say who may have held it, as `candidates`
+    with a `basis`: `held` (the record holds the module, or released it at its end after
+    the lock was written), `possible` (it owes the module, its latest revisions want it, it
+    gave it up at a pause or in a refused recovery, or an older note names it) or `earlier`.
+    One sure run, or without any a single possible one, is named as the holder, with its `basis`. Messages
+    say "possibly" of possible holders, and name at most three runs of a kind and count
+    the rest; `holders[].candidates` has them all.
+  - *A holder's own `run.json`* that cannot be read does not say its run has ended: the
+    lock stands, `unreadable` naming that file.
+  - *A reservation* whose run record or run lock cannot be read stands and names that file
+    (`unreadable`), also where the other of the two already shows a live or interrupted
+    waiter: the refusal is then `MODULE_LOCK_UNREADABLE` too. One that cannot be
+    read itself reserves what its run's record says the run still needs; with that record
+    gone too it is listed and stands in no start's way.
+  - *A waiting run* keeps waiting and gives up nothing for such a lock; its explanation
+    names the file. It goes on once the file is repaired and the module free.
+  - *A run record of the issue itself* that cannot be read refuses every start on that
+    issue with `RUN_RECORD_UNREADABLE` (409, `resolvableBy: operator`), since it may hold an
+    unresolved quarantine.
+  - A folder of locks that cannot be listed refuses every coding start of the pool with
+    `MODULE_LOCK_UNREADABLE`.
+  The top-level supervisor's start gate reads the same records before it counts a start or
+  reserves a launch (`supervisor.startRecords`); one that breaks between that reading and
+  the start is a definite non-start, and the charge is returned.
 - **Visible** as `moduleLocks` on readiness and preview (the pool, every lock with
   its state, `reservations` (each standing waiter with its modules, `since`, decision,
   state and `behind`), the issue's expected modules and conflicts, reserved ones first; a
@@ -2725,7 +2765,8 @@ Each fault also says **what could clear it**, in `resolvableBy`. This is capabil
 never permission. `commit-action` means an action that commits the checkout would
 clear it — `EMPTY_REPOSITORY`, and the launch-state gate's `DIRTY_BASE`.
 `operator` means no configured action can: ownership, a missing repository, a
-broken HEAD.
+broken HEAD, or a lock or run record that cannot be read ("Module locks", Unreadable
+records; those are 409 and retryable).
 
 Capability is not authority, and the gap between them is where the damage would
 be. Whether the top-level supervisor may run an action to clear a fault is decided

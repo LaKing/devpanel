@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import ProjectIssueName from '@/components/project/ProjectIssueName.vue'
 import { opener, openerTitle } from '@/composables/issue-tags'
 import { treeRows } from '@/issue-tree'
+import { finderTags } from '@/report-tags'
 import { connection } from '@/socket'
 
 const props = defineProps({
@@ -46,7 +47,7 @@ const collapsed = ref(new Set())
 // Filtering uses a flat list, including matches under collapsed parents.
 const query = computed(() => props.filter?.trim().toLowerCase())
 const matches = computed(() => query.value
-  ? issues.value.filter(item => [item.name, item.id, item.openedOn, opener(item.openedBy)]
+  ? issues.value.filter(item => [item.name, item.id, item.openedOn, opener(item.openedBy), ...finderTags(item.foundBy).map(tag => tag.text)]
     .some(field => field?.toLowerCase().includes(query.value)))
   : issues.value)
 const rows = computed(() => sortBy.value.length || query.value

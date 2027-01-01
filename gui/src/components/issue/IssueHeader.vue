@@ -7,7 +7,7 @@ import CopyPath from '@/components/CopyPath.vue'
 import IssueFamily from '@/components/IssueFamily.vue'
 import IssueOccurrences from '@/components/IssueOccurrences.vue'
 import IssueDecision from '@/components/issue/IssueDecision.vue'
-import { reportTags } from '@/report-tags'
+import { finderTags, reportTags } from '@/report-tags'
 import { formatBytes } from '@/format'
 
 const { issue, loading, openStart, project, issueId, projectLabel, liveRun, canStart, showFolder, toggleFolder, issueVersion, shown, load, archiving, archiveIssue } = inject('issuePage')
@@ -29,6 +29,7 @@ const { issue, loading, openStart, project, issueId, projectLabel, liveRun, canS
           <v-chip v-if="issue.archived" size="x-small" variant="tonal">closed</v-chip>
           <v-chip v-for="tag in reportTags(issue.report, issue.openedBy?.host ? `${issue.openedBy.user}@${issue.openedBy.host}` : issue.openedBy?.user)" :key="tag.key"
                   size="x-small" variant="tonal" :color="tag.color" :title="tag.title"><v-icon :icon="tag.icon" size="12" class="mr-1" />{{ tag.text }}</v-chip>
+          <v-chip v-for="tag in finderTags(issue.foundBy)" :key="tag.key" size="x-small" variant="tonal" :title="tag.title">{{ tag.text }}</v-chip>
           <span>opened {{ issue.openedOn }}<template v-if="issue.openedBy?.user"> by <strong :title="issue.openedBy.derived ? 'read from the issue\'s own record; it was opened before openers were recorded' : ''">{{ issue.openedBy.host ? `${issue.openedBy.user}@${issue.openedBy.host}` : issue.openedBy.user }}</strong></template></span>
           <span v-if="issue.packed" class="head__packed">
             <v-icon icon="$archive" size="15" /> Archived and packed<template v-if="issue.archive?.bundle"> · {{ formatBytes(issue.archive.bundle.bytes) }} ({{ formatBytes(issue.archive.bundle.unpackedBytes) }} unpacked)</template>

@@ -12,7 +12,7 @@ import { inspectSourceRepository, repositoryFaultError, usesSourceRepository } f
 import { engineOnlyRefusal, ENGINE_ONLY, loadConfig } from '../config/load.mjs'
 import { resolveWithRelease, selectStagedRelease } from '../release-selection.mjs'
 import { OVERRIDE_REASON_MAX, PregateHold } from '../decisions/pregate.mjs'
-import { conflictsWith, lockedMessage, locksModules, readPoolLocks, releaseModules, reservedAgainst, takeModules } from '../runtime/module-locks.mjs'
+import { lockRefusal, locksModules, releaseModules, reservedAgainst, takeModules } from '../runtime/module-locks.mjs'
 import { isModulesTarget, shownScope } from '../runtime/modules-tier.mjs'
 import { LIVE_STATUSES, err, occupied } from './basics.mjs'
 import { translate } from './actions.mjs'
@@ -52,6 +52,9 @@ export function startPart (sup) {
     let moduleExpected = []
     let startContained = false
     let engineProgram = null
+    // Until a run is being reserved nothing of it exists, so whatever is thrown is a definite non-start: the start gate
+    // must not keep a launch reservation for an outcome that is known (supervisor-starts.mjs).
+    let reserving = false
     try { await sup.admission(project, async () => {
       const issue = await sup.holderOf(project, issueId)
       // A cycle home (issues.js CYCLE_HOME_PATTERN) holds Full verification playbook runs only; checked once resolved.
@@ -103,6 +106,7 @@ export function startPart (sup) {
         // It never writes the checkout: no pending write of it may hold a cycle's wait (busy) once it starts one.
         sup.pendingWrites.delete(k)
         engineProgram = { id: resolution.resolved.engineProgram, runner }
+        reserving = true
         reservation = await reserveRun({
           playbookId, supervisorLaunchId,
           issue: { project, id: issueId, name: issue.name ?? null, openedOn: issue.openedOn ?? null, path: issue.path },
@@ -125,9 +129,8 @@ export function startPart (sup) {
             const expected = issue.sizing?.affectedModules ?? []
             // A recorded decision of a run that waits for its set reserves it (module-locks.mjs readReservations):
             // the waiter is named first, behind whoever holds the module now, so no start overtakes it.
-            const poolLocks = await readPoolLocks(read.pool.id)
-            const conflicting = [...reservedAgainst(await sup.standingReservations(read.pool.id), poolLocks, expected), ...conflictsWith(poolLocks, expected, { project, issueId })]
-            if (conflicting.length) throw occupied(lockedMessage(conflicting), { code: 'MODULE_LOCKED', holders: conflicting })
+            const conflicting = await sup.moduleConflicts(read.pool, expected, { project, issueId })
+            if (conflicting.length) throw lockRefusal(conflicting)
             modulePool = read
             moduleExpected = expected
           }
@@ -204,16 +207,19 @@ export function startPart (sup) {
       if (modulePool) {
         const startedAt = new Date().toISOString()
         const got = await takeModules({ pool: modulePool.pool.id, modules: moduleExpected, runId: presetRunId, project, issueId, issuePath: issue.path, startedAt, platform: sup.platform })
-        if (got.conflicts.length) throw occupied(lockedMessage(got.conflicts), { code: 'MODULE_LOCKED', holders: got.conflicts })
+        if (got.conflicts.length) throw lockRefusal(await sup.nameHolders(modulePool.pool, got.conflicts))
         // Read again once taken: a waiter reserves before its decision is recorded, so a reservation made since the
         // check above is seen here, and the start gives back what it took (it never overtakes a recorded decision).
-        const reserved = reservedAgainst(await sup.standingReservations(modulePool.pool.id), await readPoolLocks(modulePool.pool.id), moduleExpected)
-        if (reserved.length) {
+        try {
+          const reserved = reservedAgainst(await sup.standingReservations(modulePool.pool), await sup.poolLocksOf(modulePool.pool), moduleExpected)
+          if (reserved.length) throw lockRefusal(reserved)
+        } catch (error) {
           await releaseModules({ pool: modulePool.pool.id, held: got.held }).catch(() => {})
-          throw occupied(lockedMessage(reserved), { code: 'MODULE_LOCKED', holders: reserved })
+          throw error
         }
         moduleLocks = { pool: modulePool.pool.id, project, issueId, held: got.held, waiting: null, takenAtStart: moduleExpected }
       }
+      reserving = true
       try {
       reservation = await reserveRun({
         runId: presetRunId,
@@ -242,7 +248,9 @@ export function startPart (sup) {
     }) } catch (error) {
       sup.starting.delete(k)
       sup.pendingWrites.delete(k)
-      throw translate(error)
+      const refused = translate(error)
+      if (!reserving && refused.started === undefined) refused.started = false
+      throw refused
     }
 
     if (engineProgram) return launchEngineProgram({ k, project, issueId, reservation, program: engineProgram })

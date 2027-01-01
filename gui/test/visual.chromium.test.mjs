@@ -1047,6 +1047,22 @@ export default async function (t) {
     t.eq('opened, it lists the modules by run', [await page.locator('[data-test="module-locks-run"]').count(), await page.locator('[data-test="module-locks-run"]').first().isVisible()], [2, true])
     t.ok('and is as tall as that list, not as the page', (await notice.boundingBox()).height < 260, `${Math.round((await notice.boundingBox()).height)} px`)
     await page.unroute('**/module-locks*', fulfil)
+
+    // A lock whose file cannot be read, its run not identified: the file is named and nothing links to an issue.
+    const unreadable = { module: '@pool-modules/broken', key: 'k', runId: null, project: null, issueId: null, state: 'unreadable', unreadable: { file: '/locks/k.lock', error: 'it is empty' } }
+    // And one that reads, held by a run whose own record does not.
+    const unrecorded = { ...held[9], unreadable: { file: '/runs/b/run.json', error: 'it is empty' } }
+    const broken = (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ pool: stage.project, members: [stage.project], held: [held[0], unrecorded, unreadable] }) })
+    await page.route('**/module-locks*', broken)
+    await page.goto(`${stage.origin}/projects/${stage.project}`)
+    await notice.waitFor()
+    await notice.locator('summary').click()
+    const line = page.locator('[data-test="module-locks-unreadable"]')
+    t.ok('a lock that cannot be read is told apart, with its module and file, and without a run', /@pool-modules\/broken.*\/locks\/k\.lock cannot be read \(it is empty\)[\s\S]*not identified/.test(await line.innerText()) && await line.locator('a').count() === 0, await line.innerText())
+    const runs = await page.locator('[data-test="module-locks-run"]').allInnerTexts()
+    t.eq('the readable locks are listed by run, the one whose run record cannot be read naming that file', runs.map((text) => text.includes('/runs/b/run.json cannot be read (it is empty)')), [false, true])
+    t.ok('and the closed line counts both files', /2 records cannot be read/.test(await notice.locator('summary').innerText()), await notice.locator('summary').innerText())
+    await page.unroute('**/module-locks*', broken)
   }
 
   t.section('8c. the Full verification page follows a running drive like a terminal')

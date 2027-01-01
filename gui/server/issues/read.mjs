@@ -59,6 +59,8 @@ export function readPart (store) {
       origin: meta.origin ?? null,
       // Who opened it (user@host) and the issue it came from (opened-by.mjs).
       openedBy: meta.openedBy ?? derivedOpenedBy(meta, project),
+      // The models that found it, for a finding of an analysis run (runtime/tactical-issues.mjs).
+      foundBy: Array.isArray(meta.foundBy) ? meta.foundBy : null,
       report: meta.report ?? null,
       // The earlier issue a report repeats (a fingerprint match), or why that is not known yet, and an
       // archived issue that only shares its title (report-identity.mjs).

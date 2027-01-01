@@ -1,6 +1,7 @@
 // Run supervisor part: what is live now (liveAgents), and the shutdown.
 import { SERVICE_SHUTDOWN } from '../runtime/run-control.mjs'
 import fs from 'node:fs/promises'
+import path from 'node:path'
 import { sweepPendingIntegration } from '../runtime/integrate.mjs'
 import * as store from '../runtime/store.mjs'
 import { LIVE_STATUSES } from './basics.mjs'
@@ -8,6 +9,17 @@ import { supportedActions } from './actions.mjs'
 
 export function livePart (sup) {
   // ------------------------------------------------------------ live agents
+
+  /*
+   * Runs last read as settled, by run.json path, with the file's signature. A settled run is read again only when its record
+   * changes: open pages ask for the live agents every few seconds, and reading every record of every issue each time (89 MB
+   * for 200 runs on 2026-12-28, twice per call) kept the event loop full. The signature is taken BEFORE the read, so a write
+   * during it shows at the next call. A publication left unfinished, or held by another owner, is never kept: it is swept
+   * again on every call.
+   */
+  const settledRuns = new Map()
+
+  const recordSignature = (file) => fs.stat(file).then((s) => `${s.mtimeMs}:${s.ctimeMs}:${s.size}:${s.ino}`, () => null)
 
   /**
    * Every agent currently invoked, across every project.
@@ -44,13 +56,20 @@ export function livePart (sup) {
         } catch { continue }
 
         for (const runId of names) {
+          const record = path.join(store.runDir(issue.path, runId), 'run.json')
+          const signature = await recordSignature(record)
+          if (signature && settledRuns.get(record) === signature) continue
           // A publication the previous process did not finish: settled under
           // the run lock first; a held lock leaves the run to a later poll.
           const swept = await sweepPendingIntegration({ issuePath: issue.path, runId, platform: sup.platform, hooks: { cycleGate: sup.sweepGate(projectId, issue.id, runId, issue.path) } }).catch(() => null)
           if (sup.noteIntegrationSweep(swept, projectId, issue, runId)) continue
           const run = swept?.run
           if (!run) continue
-          if (!LIVE_STATUSES.includes(run.status)) continue
+          if (!LIVE_STATUSES.includes(run.status)) {
+            if (signature && !swept.held && !['publishing', 'published'].includes(run.integration?.phase)) settledRuns.set(record, signature)
+            continue
+          }
+          settledRuns.delete(record)
 
           const owner = await sup.lockOwner(issue.path, runId)
           const driving = isActive(projectId, issue.id) && sup.active.get(sup.key(projectId, issue.id))?.runId === runId

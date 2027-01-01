@@ -2,7 +2,8 @@ import { resolveWithRelease } from '../release-selection.mjs'
 import { sizingSummary } from './triage-sizing.mjs'
 import { evaluate } from './engine.mjs'
 import { conflictMessage, headTreeConflict, inspectHeadTrees, usesHeadTrees } from './head-trees.mjs'
-import { locksModules } from './module-locks.mjs'
+import { conflictText, locksModules, UNREADABLE_NEEDS } from './module-locks.mjs'
+import { RUN_RECORD_NEEDS } from './launch.mjs'
 import { modulesTiming } from './modules-tier.mjs'
 import { latestRefusal, refusedSeatPrerequisite } from './refused-seat.mjs'
 import { retainedWork as readRetainedWork, checksOutlook } from './retained-work.mjs'
@@ -86,11 +87,12 @@ function indexSteps (phases) {
  * @param issue    optional issue descriptor, so issue-scoped placeholders resolve
  * @param project  optional { id, path }
  * @param pathOverlap  optional ({ deliveryAction }) => the reading of runtime/path-overlap.mjs; read-only, and without it a preview reads configuration alone
+ * @param runRecords  optional () => launch.mjs unreadableRunRecords: the issue's run records that cannot be read
  * @param modulesCoverage  optional (target) => the reading of runtime/modules-coverage.mjs: what the modules tier would test
  * @param refusedSeat  optional () => the issue's latest recorded refusal (runtime/refused-seat.mjs); read from issue.path by default
  * @param retainedWork optional ({ resolved, coverage }) => what a follow-up start would build on (runtime/retained-work.mjs); read from issue.path by default
  */
-export async function previewRun ({ playbookId, configRoot, issue = null, project = null, deliveryActions = null, runOptions = {}, platform = undefined, pathOverlap = null, selectRelease = null, moduleLocks = null, modulesCoverage = null, cyclePreview = null, refusedSeat = issue?.path ? () => latestRefusal(issue.path) : null, retainedWork = issue?.path ? (args) => readRetainedWork({ issuePath: issue.path, ...args }) : null } = {}) {
+export async function previewRun ({ playbookId, configRoot, issue = null, project = null, deliveryActions = null, runOptions = {}, platform = undefined, pathOverlap = null, selectRelease = null, moduleLocks = null, runRecords = null, modulesCoverage = null, cyclePreview = null, refusedSeat = issue?.path ? () => latestRefusal(issue.path) : null, retainedWork = issue?.path ? (args) => readRetainedWork({ issuePath: issue.path, ...args }) : null } = {}) {
   // A production release with no named releaseId is filled from the issues
   // (release-selection.mjs selectStagedRelease), the same way the start fills it.
   const resolution = await resolveWithRelease(playbookId, { root: configRoot, runOptions, projectId: project?.id ?? issue?.project, platform }, selectRelease)
@@ -256,10 +258,17 @@ export async function previewRun ({ playbookId, configRoot, issue = null, projec
   }
   // The module pool (module-locks.mjs): a module the issue's triage named that another live run
   // holds refuses a coding playbook's start until that run ends; the preview names the holder.
-  const locks = moduleLocks && locksModules(r) ? await Promise.resolve().then(moduleLocks).catch((error) => ({ unavailable: error.message })) : null
+  const locks = moduleLocks && locksModules(r) ? await Promise.resolve().then(moduleLocks).catch((error) => ({ unavailable: error.message, ...(error.code ? { code: error.code } : {}), ...(error.resolvableBy ? { resolvableBy: error.resolvableBy } : {}) })) : null
+  if (locks?.unavailable) prerequisites.push({ kind: 'module-lock', category: 'information', status: 'unknown', detail: locks.unavailable, ...(locks.code ? { code: locks.code } : {}), ...(locks.resolvableBy ? { resolvableBy: locks.resolvableBy } : {}) })
   if (locks?.conflicts?.length) {
     // Information, like path-overlap: occupancy is not a configuration fault, and the start's own refusal is retryable.
-    prerequisites.push({ kind: 'module-lock', category: 'information', status: 'occupied', detail: `${locks.conflicts.map((c) => c.reserved ? `${c.module} is reserved by run ${c.runId} of ${c.project}/${c.issueId}, ${c.state === 'interrupted' ? 'interrupted by a service shutdown' : `waiting since ${c.since}`}${c.behind?.length ? ` behind run ${c.behind.join(', ')}` : ''}` : `${c.module} is locked by run ${c.runId} of ${c.project}/${c.issueId}`).join('; ')}: the start waits until that run ends (retryable; the supervisor's ready queue shows blockedBy module-lock)`, holders: locks.conflicts })
+    // One that rests on a record nobody can read does not end by itself, and says who clears it.
+    const unreadable = locks.conflicts.find((c) => c.unreadable)?.unreadable
+    prerequisites.push({ kind: 'module-lock', category: 'information', status: 'occupied', detail: `${locks.conflicts.map(conflictText).join('; ')}: ${unreadable ? `a start is refused until ${UNREADABLE_NEEDS}` : 'the start waits until that run ends (retryable; the supervisor\'s ready queue shows blockedBy module-lock)'}`, ...(unreadable ? { code: unreadable.code, resolvableBy: 'operator' } : {}), holders: locks.conflicts })
+  }
+  const brokenRuns = runRecords ? await runRecords() : []
+  if (brokenRuns.length) {
+    prerequisites.push({ kind: 'run-record', category: 'information', status: 'warning', detail: `${brokenRuns.map((b) => `${b.file} of run ${b.runId} cannot be read (${b.error})`).join('; ')}: a start is refused until ${RUN_RECORD_NEEDS}`, code: 'RUN_RECORD_UNREADABLE', resolvableBy: 'operator', records: brokenRuns })
   }
   // The issue's latest run recorded a provider refusal on a seat this start fills with the same
   // model (refused-seat.mjs): information only, it never makes the configuration unready.

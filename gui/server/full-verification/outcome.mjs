@@ -221,6 +221,7 @@ export function outcomePart (fv) {
       } catch (error) {
         item.error = `${item.error ? `${item.error}; ` : ''}${error.message}`
       }
+      if (item.issueId) fv.issuesChanged?.(entry.project)
       await fv.write(record).catch(() => {})
     }
   }
@@ -262,6 +263,7 @@ export function outcomePart (fv) {
       } catch (error) {
         item.error = error.message
       }
+      if (item.issueId) fv.issuesChanged?.(entry.project)
       await fv.write(record).catch(() => {})
     }
   }

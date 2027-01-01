@@ -12,6 +12,7 @@ import { isModulesTarget } from '../modules-tier.mjs'
 import { fencePolicy, unfencedRecord } from '../confinement-policy.mjs'
 import { readBarrier, barrierRefusal } from '../cleanup-barrier.mjs'
 import * as store from '../store.mjs'
+import { readRecord } from '../persistence.mjs'
 import { run } from './basics.mjs'
 
 /**
@@ -33,6 +34,32 @@ function configDifference (previewed, resolved, expected) {
   }
   return `previewed ${String(expected).slice(0, 80)}, now ${resolved.configHash}; the start named no input of the preview that differs`
 }
+
+/** The issue's earlier runs, by their folders. */
+async function priorRunIds (issuePath) {
+  const prior = await fs.readdir(store.runsDir(issuePath), { withFileTypes: true }).catch((error) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
+  return prior.filter((e) => e.isDirectory() && !e.name.startsWith('worktree-') && !e.name.startsWith('workspace-')).map((e) => e.name)
+}
+
+/** The issue's run records that are there and cannot be read: `[{runId, file, error}]`. No start goes past one: it may hold an unresolved quarantine. */
+export async function unreadableRunRecords (issuePath) {
+  const out = []
+  for (const runId of await priorRunIds(issuePath)) {
+    const { unreadable } = await readRecord(path.join(store.runsDir(issuePath), runId, 'run.json'))
+    if (unreadable) out.push({ runId, ...unreadable })
+  }
+  return out
+}
+
+export const RUN_RECORD_NEEDS = 'an operator restores the unreadable run record, or removes that run once sure nothing of it is needed'
+
+/** The refusal for them: nothing started, and the same start can pass once an operator has repaired the file. */
+export const runRecordRefusal = (records) => Object.assign(
+  new Error(`${records.map((r) => `the record of run ${r.runId} of this issue, ${r.file}, cannot be read (${r.error})`).join('; ')}, so whether it blocks a new run is not known: ${RUN_RECORD_NEEDS}`),
+  { status: 409, code: 'RUN_RECORD_UNREADABLE', resolvableBy: 'operator', started: false, retryable: true, records })
 
 /**
  * Reserve a run: resolve the playbook, take ownership, write durable state.
@@ -109,12 +136,10 @@ export async function reserveRun ({
     await requireUnarchived(issuePath)
     // A new run must not sidestep an unresolved integrity quarantine on this
     // issue. Check under the issue lock, before creating any new run state.
-    const prior = await fs.readdir(store.runsDir(issuePath), { withFileTypes: true }).catch((error) => {
-      if (error.code === 'ENOENT') return []
-      throw error
-    })
-    for (const entry of prior.filter((e) => e.isDirectory() && !e.name.startsWith('worktree-') && !e.name.startsWith('workspace-'))) {
-      const previous = await store.readRun(issuePath, entry.name).catch((error) => {
+    const broken = await unreadableRunRecords(issuePath)
+    if (broken.length) throw runRecordRefusal(broken)
+    for (const priorId of await priorRunIds(issuePath)) {
+      const previous = await store.readRun(issuePath, priorId).catch((error) => {
         if (error.code === 'ENOENT') return null
         throw error
       })

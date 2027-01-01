@@ -1,5 +1,6 @@
 import { inspectSourceRepository } from './runtime/source-repository.mjs'
-import { locksModules } from './runtime/module-locks.mjs'
+import { conflictText, locksModules, UNREADABLE_NEEDS } from './runtime/module-locks.mjs'
+import { RUN_RECORD_NEEDS } from './runtime/launch.mjs'
 import { modulesTiming } from './runtime/modules-tier.mjs'
 import { refusedSeatPrerequisite } from './runtime/refused-seat.mjs'
 
@@ -50,13 +51,14 @@ function ownershipOf (fault) {
  * @param inspectLaunch  inspectLaunchState, likewise
  * @param pathOverlap  ({ deliveryAction }) => the reading of runtime/path-overlap.mjs
  * @param moduleLocks  () => supervisor.moduleLockReading: the project's module pool and its locks
+ * @param runRecords  () => launch.mjs unreadableRunRecords: the issue's run records that cannot be read
  * @param modulesCoverage  (target) => supervisor.modulesCoverage: what the named playbook's modules tier would test
  * @param stagingSyncs  () => sync-records.mjs standingSyncs: dependency syncs standing on staging hosts
  * @param refusedSeat  () => refused-seat.mjs latestRefusal: the issue's latest recorded provider refusal
  */
 export async function launchReadiness ({
   project, issueId = null, projectPath, budget = null, perIssueLeft = null,
-  playbook = null, runOptions = {}, resolve = null, inspectLaunch = null, pathOverlap = null, moduleLocks = null, modulesCoverage = null, stagingSyncs = null, refusedSeat = null,
+  playbook = null, runOptions = {}, resolve = null, inspectLaunch = null, pathOverlap = null, moduleLocks = null, runRecords = null, modulesCoverage = null, stagingSyncs = null, refusedSeat = null,
   now = Date.now(), inspect = inspectSourceRepository
 }) {
   const fault = await inspect({ projectPath })
@@ -85,6 +87,12 @@ export async function launchReadiness ({
     })
   }
 
+  // A run record of the issue that cannot be read refuses every start of it (launch.mjs reserveRun).
+  const broken = runRecords ? await runRecords() : []
+  if (broken.length) {
+    prerequisites.push({ condition: 'run-record', state: broken.map((r) => `${r.file} of run ${r.runId} cannot be read (${r.error})`).join('; '), needs: RUN_RECORD_NEEDS, code: 'RUN_RECORD_UNREADABLE', resolvableBy: 'operator', records: broken })
+  }
+
   // Only asked about when a playbook is named — and only reachable at all if git
   // could read the repository, since a base policy over an unreadable checkout
   // is not a question with an answer.
@@ -98,10 +106,17 @@ export async function launchReadiness ({
 
   // The module pool's locks (module-locks.mjs). A module the issue's triage named that another
   // live run holds refuses a coding playbook's start, so with such a playbook named it is a
-  // prerequisite of that configuration; otherwise it is reported beside the reading.
-  const locks = moduleLocks ? await Promise.resolve().then(moduleLocks).catch((error) => ({ unavailable: error.message })) : null
+  // prerequisite of that configuration; otherwise it is reported beside the reading. So is a lock of
+  // such a module that cannot be read, and a pool whose locks cannot be read at all; a broken lock of
+  // any other module is shown under moduleLocks.held and is in nobody's way here.
+  const locks = moduleLocks ? await Promise.resolve().then(moduleLocks).catch((error) => ({ unavailable: error.message, ...(error.code ? { code: error.code } : {}), ...(error.resolvableBy ? { resolvableBy: error.resolvableBy } : {}) })) : null
+  if (locks?.unavailable && configuration?.locksModules) {
+    configuration.prerequisites.push({ condition: 'module-lock', state: locks.unavailable, needs: 'the module locks can be read again', ...(locks.code ? { code: locks.code } : {}), ...(locks.resolvableBy ? { resolvableBy: locks.resolvableBy } : {}) })
+    configuration.ready = false
+  }
   if (locks?.conflicts?.length && configuration?.locksModules) {
-    configuration.prerequisites.push({ condition: 'module-lock', state: locks.conflicts.map((c) => c.reserved ? `${c.module} is reserved by run ${c.runId} of ${c.project}/${c.issueId}, ${c.state === 'interrupted' ? 'interrupted by a service shutdown' : `waiting since ${c.since}`}${c.behind?.length ? ` behind run ${c.behind.join(', ')}` : ''}` : `${c.module} is locked by run ${c.runId} of ${c.project}/${c.issueId}`).join('; '), needs: 'the holding run ends (the supervisor\'s ready queue waits for it: blockedBy module-lock)', holders: locks.conflicts })
+    const unreadable = locks.conflicts.find((c) => c.unreadable)?.unreadable
+    configuration.prerequisites.push({ condition: 'module-lock', state: locks.conflicts.map(conflictText).join('; '), needs: unreadable ? UNREADABLE_NEEDS : 'the holding run ends (the supervisor\'s ready queue waits for it: blockedBy module-lock)', ...(unreadable ? { code: unreadable.code, resolvableBy: 'operator' } : {}), holders: locks.conflicts })
     configuration.ready = false
   }
 

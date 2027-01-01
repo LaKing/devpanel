@@ -12,7 +12,8 @@ import { NOT_EXCLUSIVE, conflicts, exclusivityOf, writesCheckout } from '../run-
 import * as store from '../runtime/store.mjs'
 import { loadConfig } from '../config/load.mjs'
 import { poolIdOf, poolOf, poolRecord } from '../runtime/module-pool.mjs'
-import { conflictsWith, readPoolLocks, readReservations, reservedAgainst } from '../runtime/module-locks.mjs'
+import { conflictsWith, identifyHolder, locksModules, lockRefusal, readPoolLocks, readReservations, reservedAgainst } from '../runtime/module-locks.mjs'
+import { runRecordRefusal, unreadableRunRecords } from '../runtime/launch.mjs'
 
 export function readinessPart (sup) {
   /**
@@ -89,11 +90,76 @@ export function readinessPart (sup) {
     return read
   }
 
-  /** The pool's reservations that stand now (module-locks.mjs readReservations); a shutdown's ones only when the next start carries them on. */
+  /** Every run record of the pool's projects, archived issues included: `[{project, issueId, run}]`. What cannot be read is left out. */
+  async function poolRunRecords (pool) {
+    const out = []
+    for (const { project } of pool.members) {
+      const listed = async (options) => sup.issues.listIssues(project, options).catch(() => [])
+      for (const issue of [...await listed({}), ...await listed({ archived: true })]) {
+        for (const run of await sup.issues.readRunRecords(project, issue.id, { unreadable: [] }).catch(() => [])) out.push({ project, issueId: issue.id, run })
+      }
+    }
+    return out
+  }
+
+  /**
+   * The pool's locks now. One that cannot be read and has no holder note of its own time (taken before notes were
+   * written, or the note is gone or broken) is looked up in the run records, which is slow and only done then.
+   */
+  async function poolLocksOf (pool) {
+    return nameHolders(pool, await readPoolLocks(pool.id, { platform: sup.platform, modules: [...pool.modules.keys()] }))
+  }
+
+  async function nameHolders (pool, locks) {
+    const unnamed = (l) => l.state === 'unreadable' && l.key && l.named !== 'note'
+    if (!pool || !locks.some(unnamed)) return locks
+    const records = await poolRunRecords(pool)
+    return locks.map((l) => unnamed(l) ? identifyHolder(l, records) : l)
+  }
+
+  /**
+   * The pool's reservations that stand now (module-locks.mjs readReservations); a shutdown's ones only when the next
+   * start carries them on. One that cannot be read reserves what its run's record says the run still needs; with that
+   * record gone too it is listed and stands in no start's way.
+   */
   async function standingReservations (pool) {
     let resumeAfterShutdown = true
     try { resumeAfterShutdown = hostSettings({ ...(sup.configRoot ? { root: sup.configRoot } : {}) }).resumeAfterShutdown !== false } catch {}
-    return readReservations(pool, { platform: sup.platform, resumeAfterShutdown })
+    const read = await readReservations(pool.id, { platform: sup.platform, resumeAfterShutdown })
+    if (!read.some((r) => r.unreadable && !r.modules.length)) return read
+    const records = await poolRunRecords(pool)
+    return read.map((r) => {
+      const found = r.modules.length ? null : records.find(({ run }) => run.runId === r.runId)
+      if (!found) return r
+      const { run, project, issueId } = found
+      return { ...r, project, issueId, modules: [...new Set([...(run.moduleLocks?.owed ?? []), ...(run.revisions?.at(-1)?.moduleLocks?.pending ?? [])])].sort() }
+    })
+  }
+
+  /** What stands in the way of an issue's modules: waiters' reservations first, then the locks (module-locks.mjs). */
+  async function moduleConflicts (pool, modules, { project, issueId }) {
+    const locks = await poolLocksOf(pool)
+    return [...reservedAgainst(await standingReservations(pool), locks, modules), ...conflictsWith(locks, modules, { project, issueId })]
+  }
+
+  /**
+   * The refusal start() would give for a record it cannot read, or null: a run record of the issue, or, for a playbook
+   * that locks modules, a lock or reservation of the issue's modules. Read-only, for the supervisor's start gate, which
+   * asks before a start is counted (top-supervisor-service.mjs launchState). Plain occupancy is start()'s to refuse.
+   */
+  async function startRecords ({ project, issueId, issuePath, resolved }) {
+    const broken = await unreadableRunRecords(issuePath)
+    if (broken.length) return runRecordRefusal(broken)
+    const read = locksModules(resolved) ? await modulePoolOf(project) : null
+    if (!read) return null
+    const issue = await sup.holderOf(project, issueId)
+    try {
+      const conflicts = await moduleConflicts(read.pool, issue.sizing?.affectedModules ?? [], { project, issueId })
+      return conflicts.some((c) => c.unreadable) ? lockRefusal(conflicts) : null
+    } catch (error) {
+      if (error.resolvableBy) return error   // the pool's locks cannot be listed at all
+      throw error
+    }
   }
 
   /**
@@ -105,11 +171,11 @@ export function readinessPart (sup) {
     const read = await modulePoolOf(project, sup.configRoot, config, pools)
     if (!read) return null
     const { pool } = read
-    const held = (await readPoolLocks(pool.id, { platform: sup.platform })).map((l) => ({ ...l, owner: pool.modules.get(l.module)?.owner ?? null }))
+    const held = (await poolLocksOf(pool)).map((l) => ({ ...l, owner: pool.modules.get(l.module)?.owner ?? null }))
     const issue = issueId ? await sup.issues.getIssue(project, issueId, { settle: false }).catch(() => null) : null
     const expected = issue?.sizing?.affectedModules ?? []
     // Runs whose recorded decision waits for its set, with the modules they reserve and who holds them now.
-    const reservations = (await standingReservations(pool.id)).map((r) => ({ ...r, behind: reservedAgainst([r], held, r.modules).map(({ module, behind }) => ({ module, runIds: behind })) }))
+    const reservations = (await standingReservations(pool)).map((r) => ({ ...r, behind: reservedAgainst([r], held, r.modules).map(({ module, behind }) => ({ module, runIds: behind })) }))
     return {
       pool: pool.id,
       members: pool.members.map((m) => m.project),
@@ -158,5 +224,5 @@ export function readinessPart (sup) {
     }
   }
 
-  return { exclusiveHolder, checkoutHolder, freezeHolds, modulePoolOf, standingReservations, moduleLockReading, modulesCoverage }
+  return { exclusiveHolder, checkoutHolder, freezeHolds, modulePoolOf, poolLocksOf, nameHolders, standingReservations, moduleConflicts, startRecords, moduleLockReading, modulesCoverage }
 }

@@ -80,5 +80,23 @@ export async function readRegularFile (file, encoding = null) {
     await handle.close().catch(() => {})
   }
 }
+/** Why a JSON record's text cannot be read, in words. */
+export const parseFault = (text) => text.trim() ? 'it is cut off or is not JSON' : 'it is empty'
+/**
+ * A JSON record that may be missing or broken: `{ record, unreadable }`. Only ENOENT is "there is none" (both null);
+ * whatever else keeps an object from being read is `unreadable: { file, error }`, for the caller to report or refuse on.
+ */
+export async function readRecord (file) {
+  const broken = (error) => ({ record: null, unreadable: { file, error } })
+  let text
+  try { text = await readRegularFile(file, 'utf8') } catch (error) {
+    if (error.code === 'ENOENT') return { record: null, unreadable: null }
+    return broken(error.code === 'ENOTREG' ? 'it is not a regular file' : error.code ?? error.message)
+  }
+  try {
+    const record = JSON.parse(text)
+    return record && typeof record === 'object' ? { record, unreadable: null } : broken('it holds no record')
+  } catch { return broken(parseFault(text)) }
+}
 export const writeJson = (file, value, options) => writeAtomic(file, JSON.stringify(value, null, 2) + '\n', options)
 export const writeJsonExclusive = (file, value, options) => writeExclusive(file, JSON.stringify(value, null, 2) + '\n', options)

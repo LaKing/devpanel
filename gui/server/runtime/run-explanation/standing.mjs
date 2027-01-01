@@ -2,6 +2,7 @@
 import { resumeUnavailable, SERVICE_SHUTDOWN } from '../run-control.mjs'
 import { runResult } from '../run-result.mjs'
 import { openCleanup } from '../cleanup-barrier.mjs'
+import { conflictText, UNREADABLE_NEEDS } from '../module-locks.mjs'
 import { ROLE, Cap, cleanupUnproved, plural, mergeSummary, firstLine, returnWords, count, interruptionWords, briefWords, panelWords, answeredWords } from './words.mjs'
 import { failed } from './failed.mjs'
 import { blocked } from './blocked.mjs'
@@ -111,6 +112,12 @@ export function standingOf (run, { outputs, active, ownership, liveCheckSince = 
       // (`owed`), so whoever answered it should read that the answer is in and what the run waits for.
       const lockWait = run.moduleLocks?.waiting
       if (lockWait?.modules?.length && !active.length) {
+        const broken = (lockWait.holders ?? []).find((h) => h.unreadable)
+        if (broken) {
+          return { tone: 'warning', headline: 'Waiting for a module whose lock cannot be read',
+            detail: `${run.moduleLocks.owed?.length ? 'The decision is recorded. ' : ''}Before it goes on this run needs ${lockWait.modules.join(', ')}, and ${conflictText(broken)}.`,
+            next: `This wait does not end by itself: ${UNREADABLE_NEEDS}. The run then goes on; the wait does not count against its time limit.` }
+        }
         const holders = [...new Set((lockWait.holders ?? []).map((h) => h.runId).filter(Boolean))]
         return { tone: 'waiting', headline: 'Waiting for modules another run is working on',
           detail: `${run.moduleLocks.owed?.length ? 'The decision is recorded. ' : ''}Before it goes on this run needs ${lockWait.modules.join(', ')}, and ${holders.length ? `run ${holders.join(', ')}` : 'another run'} holds ${lockWait.modules.length === 1 ? 'it' : 'part of them'} now.`,

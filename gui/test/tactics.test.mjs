@@ -14,10 +14,11 @@ import { publishFindings } from '../server/runtime/tactical-issues.mjs'
 import { stagingRunCoverage, stagingPendingReport } from '../server/staging-coverage.mjs'
 import { runResult } from '../server/runtime/run-result.mjs'
 import { explainRun } from '../server/runtime/run-explanation.mjs'
+import { finderTags } from '../src/report-tags.mjs'
 const fence=o=>'```json\n'+JSON.stringify(o)+'\n```'
 const revision=p=>(p.match(/Current revision: (sha256:[a-f0-9]{64})/)??[])[1]??null
 const finding={key:'missing-check',kind:'bug',title:'Missing check',description:'A check is missing.',evidence:['source.txt:1'],acceptanceCriteria:['Reject invalid input']}
-const start=async(f,options={})=>startRun({expectConfigHash:(await resolvePlaybook(f.playbookId,{root:f.configRoot,runOptions:options,projectId:'devpanel-project'})).resolved.configHash,playbookId:f.playbookId,issue:{...f.issue,project:'devpanel-project'},issuePath:f.issuePath,projectPath:f.projectPath,harnesses:f.harnesses,stepStore:f.stepStore,workspaceProvider:f.workspaceProvider,configRoot:f.configRoot,probe:f.probe,clock:f.clock,deliveryProvider:f.delivery,runOptions:options})
+const start=async(f,options={})=>startRun({expectConfigHash:(await resolvePlaybook(f.playbookId,{root:f.configRoot,runOptions:options,projectId:'devpanel-project'})).resolved.configHash,playbookId:f.playbookId,issue:{...f.issue,project:'devpanel-project'},issuePath:f.issuePath,projectPath:f.projectPath,harnesses:f.harnesses,stepStore:f.stepStore,workspaceProvider:f.workspaceProvider,configRoot:f.configRoot,probe:f.probe,clock:f.clock,deliveryProvider:f.delivery,runOptions:options,emit:f.emit??null})
 function script({seen=[],rejectFirst=false,disposition='no-findings',refresh=false}={}){
  let refreshed=false
  return turn=>{
@@ -95,6 +96,7 @@ export default async function(t){
  await releaseWorkspace(se)
  t.section('analysis waits for all five and creates durable issues')
  const analysisSeen=[];const a=await engineFixture({playbook:'analysis',script:script({seen:analysisSeen,disposition:'accepted'})})
+ const emitted=[];a.emit=event=>{emitted.push(event.type)}
  const ae=await start(a,{participants:Object.fromEntries([2,3,4,5].map(i=>[`analyser-${i}`,{model:'gpt-6-astra'}]))});await ae.drive()
  t.eq('analysis completed',ae.run.status,'completed')
  const {events:analysisEvents}=await readEvents(a.issuePath,ae.runId)
@@ -102,6 +104,7 @@ export default async function(t){
  t.eq('five investigators, no auditor',analysisSeen.filter(x=>x.stepId.startsWith('investigate')).length,5)
  t.ok('disposition receives fifth report',analysisSeen.find(x=>x.stepId==='disposition')?.prompt.includes('analyser-5'))
  t.eq('issue created',ae.run.reportDisposition?.issues.length,1)
+ t.eq('and announced once, for the issue counts of open pages',emitted.filter(type=>type==='issues-created').length,1)
  const receipt=ae.run.reportDisposition.issues[0]
  const created=JSON.parse(await fs.readFile(path.join(path.dirname(a.issuePath),receipt.issueId,'issue.json'),'utf8'))
  t.eq('new issue classified',created.kind,'bug')
@@ -109,6 +112,25 @@ export default async function(t){
  t.ok('published issue retains its originating report as input',reportWindow.inputs.some(input=>input.origin==='external-report'))
  const again=await publishFindings({issuePath:a.issuePath,runId:ae.runId,project:'devpanel-project',output:{issues:[finding]}})
  t.eq('publication replay deduplicates',again[0].issueId,receipt.issueId)
+ {
+  let told=0
+  const onCreated=()=>{told++}
+  const publish=issues=>publishFindings({issuePath:a.issuePath,runId:ae.runId,project:'devpanel-project',output:{issues},onCreated})
+  await publish([finding])
+  t.eq('a replay that creates nothing announces nothing',told,0)
+  await publish([{...finding,key:'second-check',title:'Second check'},{...finding,key:'third-check',title:'Third check'}])
+  t.eq('two created issues are announced once',told,1)
+  await publish([{...finding,key:'fourth-check',title:'Fourth check'},{...finding,key:'Bad key'}]).catch(()=>{})
+  t.eq('an issue created before a refused finding is announced too',told,2)
+ }
+ {
+  const participants={analyser:{model:'opus-5-6'},'analyser-2':{model:'gpt-6.3-astra'}}
+  const [found]=await publishFindings({issuePath:a.issuePath,runId:ae.runId,project:'devpanel-project',participants,output:{issues:[{...finding,key:'found-by',title:'Found by',foundBy:['analyser-2','analyser','analyser-5']}]}})
+  const meta=JSON.parse(await fs.readFile(path.join(path.dirname(a.issuePath),found.issueId,'issue.json'),'utf8'))
+  t.eq('a finding keeps the models of the seats that proposed it, an empty seat left out',meta.foundBy,['gpt-6.3-astra','opus-5-6'])
+  t.eq('they read as tags',finderTags(meta.foundBy).map(tag=>tag.text),['by:Astra','by:Opus'])
+  t.eq('a finding without them has none',finderTags(created.foundBy),[])
+ }
  await fs.writeFile(path.join(path.dirname(a.issuePath),receipt.issueId,'.archive.json'),'{}')
  const linked=await publishFindings({issuePath:a.issuePath,runId:ae.runId,project:'devpanel-project',output:{issues:[{...finding,existingIssue:receipt.issueId}]}})
  t.eq('archived duplicate is linked without reopening it',linked[0].archived,true)

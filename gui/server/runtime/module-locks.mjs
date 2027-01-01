@@ -1,4 +1,4 @@
-import { readRegularFile } from './persistence.mjs'
+import { writeExclusive, writeJson } from './persistence.mjs'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -9,6 +9,9 @@ import { acquire, LockHeld, ownerLiveness } from './lock.mjs'
 import { hostPlatform } from './platform.mjs'
 import { awaitsRestart } from './run-control.mjs'
 import { releaseNotices } from './release-notices.mjs'
+import { listRecords, readLockRecord, sha, unreadableLock } from './module-locks/unreadable.mjs'
+
+export { conflictText, identifyHolder, lockedMessage, lockRefusal, MODULE_LOCK_UNREADABLE, UNREADABLE_NEEDS } from './module-locks/unreadable.mjs'
 
 /*
  * Module locks (execution-contract.md "Module locks"): one lock file per module of a
@@ -22,67 +25,81 @@ import { releaseNotices } from './release-notices.mjs'
  * that needs more while it holds some waits with a wait record beside the locks; a
  * cycle in the waits-for graph is broken by its youngest run, which gives up what it
  * holds and takes its whole set again (`yieldsIn`).
+ *
+ * A record that is there and cannot be read never reads as "nobody holds this". A lock's file name
+ * is its module's hash, so a broken one stands for that module and no other; <pool>/holders/ says
+ * beside each lock whose it is. The panel neither takes such a lock over nor removes it
+ * (module-locks/unreadable.mjs).
  */
 
 const LIVE = ['preflighting', 'pending', 'running', 'stopping', 'paused']
-const sha = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 24)
 
 export const locksRoot = (dir = null) => dir ?? process.env.DEVPANEL_MODULE_LOCKS_DIR ?? path.join(issuesRoot(), '.module-locks')
 export const poolDirectory = (pool, dir = null) => path.join(locksRoot(dir), sha(pool))
 const lockFile = (pool, module, dir) => path.join(poolDirectory(pool, dir), `${sha(module)}.lock`)
+const noteOf = (lock) => path.join(path.dirname(lock), 'holders', `${path.basename(lock, '.lock')}.json`)
 const waitFile = (pool, runId, dir) => path.join(poolDirectory(pool, dir), 'waits', `${runId}.json`)
 const reservationFile = (pool, runId, dir) => path.join(poolDirectory(pool, dir), 'reservations', `${runId}.json`)
 
 const normalize = (modules) => [...new Set((modules ?? []).filter((m) => typeof m === 'string' && m.length).map((m) => m.replace(/\/+$/, '')))].sort()
 
-/** Whether the run a lock names has ended: only a run.json read and found not live says so. */
-async function runEnded (held) {
-  if (!held?.issuePath || !held?.owner?.runId) return false
-  try {
-    const run = JSON.parse(await readRegularFile(path.join(held.issuePath, 'runs', held.owner.runId, 'run.json'), 'utf8'))
-    if (LIVE.includes(run.status)) return false
-    // A continuation re-taking an ended run's locks (supervisor.answer, before continue, refresh or an
-    // integrity restore moves the status back to pending) first writes its marker on the run record, and
-    // each lock carries it: a lock matching the record's marker is that continuation's, held while its
-    // owner lives. The marker goes when the continuation proceeds or gives its locks back.
-    if (held.continuation && run.moduleLocks?.continuation === held.continuation) return false
-    return true
-  } catch (error) {
-    return false   // absent: a run still being reserved; unreadable: not known to have ended
-  }
+/** Whether the run a lock names has ended: only a run.json read and found not live says so. One that cannot be read is named. */
+async function runStanding (held) {
+  if (!held?.issuePath || !held?.owner?.runId) return { ended: false }
+  const { record: run, unreadable } = await readLockRecord(path.join(held.issuePath, 'runs', held.owner.runId, 'run.json'))
+  // Absent: a run still being reserved; unreadable: not known to have ended.
+  if (!run) return { ended: false, ...(unreadable ? { unreadable } : {}) }
+  return { ended: endedFor(held, run) }
+}
+const runEnded = async (held) => (await runStanding(held)).ended
+
+function endedFor (held, run) {
+  if (LIVE.includes(run.status)) return false
+  // A continuation re-taking an ended run's locks (supervisor.answer, before continue, refresh or an
+  // integrity restore moves the status back to pending) first writes its marker on the run record, and
+  // each lock carries it: a lock matching the record's marker is that continuation's, held while its
+  // owner lives. The marker goes when the continuation proceeds or gives its locks back.
+  if (held.continuation && run.moduleLocks?.continuation === held.continuation) return false
+  return true
 }
 
-// Non-blocking, regular files only: a FIFO in a lock record's place reads as no record, never waited on (the start preview reads these).
-const readJson = (file) => readRegularFile(file, 'utf8').then((t) => JSON.parse(t), () => null)
+const isLock = (record) => typeof record.module === 'string'
+const isReservation = (record) => Boolean(record.runId && record.issuePath && Array.isArray(record.modules))
+const durable = { writeExclusive, writeJson }
 // How often one module is asked for again when its lock went away while the refusal was being read.
 const RELEASED_MEANWHILE_ATTEMPTS = 2
 
 /**
  * Take every module of `modules` for the run, or none: `{ held: [{module, token}], conflicts }`.
  * A conflict names the holder (`{module, runId, project, issueId, liveness}`); what was taken
- * before it is released. Modules this run already holds are skipped.
+ * before it is released. Modules this run already holds are skipped. Each lock is on disk before
+ * it counts, and with it the note saying whose it is, which outlives a lock file that breaks.
  */
-export async function takeModules ({ pool, modules, runId, project, issueId, issuePath, startedAt = null, already = [], continuation = null, dir = null, clock = systemClock, platform = hostPlatform() }) {
+export async function takeModules ({ pool, modules, runId, project, issueId, issuePath, startedAt = null, already = [], continuation = null, dir = null, clock = systemClock, platform = hostPlatform(), disk = durable }) {
   const mine = new Set(already.map((h) => h.module))
   const wanted = normalize(modules).filter((m) => !mine.has(m))
   const held = []
   for (const module of wanted) {
     for (let attempt = 0; ; attempt++) {
+      const file = lockFile(pool, module, dir)
       try {
-        const lock = await acquire(lockFile(pool, module, dir), {
-          purpose: 'module-lock', runId, clock, platform, stale: runEnded,
+        const lock = await acquire(file, {
+          purpose: 'module-lock', runId, clock, platform, stale: runEnded, takeOverUnreadable: false, publish: disk.writeExclusive,
           detail: { pool, module, project, issueId, issuePath, startedAt, ...(continuation ? { continuation } : {}) }
         })
         held.push({ module, token: lock.token })
+        await disk.writeJson(noteOf(file), { module, token: lock.token, runId, project, issueId })
         break
       } catch (error) {
-        const record = error instanceof LockHeld ? await readJson(error.file) : null
+        const { record, unreadable } = error instanceof LockHeld ? await readLockRecord(file, isLock) : {}
         // The holder released between the refusal and this reading: nobody holds the module, so it is
         // asked for again. Naming that holder would make the waiter record a wait for a run that left.
-        if (error instanceof LockHeld && !record && attempt < RELEASED_MEANWHILE_ATTEMPTS) continue
+        if (error instanceof LockHeld && !record && !unreadable && attempt < RELEASED_MEANWHILE_ATTEMPTS) continue
         await releaseModules({ pool, held, dir })
         if (!(error instanceof LockHeld)) throw error
-        return { held: [], conflicts: [{ module, runId: record?.owner?.runId ?? error.owner?.runId ?? null, project: record?.project ?? null, issueId: record?.issueId ?? null, liveness: error.liveness }] }
+        if (unreadable) return { held: [], conflicts: [{ ...await unreadableLock({ file, noteFile: noteOf(file), key: sha(module), module, unreadable }), liveness: error.liveness }] }
+        const standing = await runStanding(record)
+        return { held: [], conflicts: [{ module, runId: record?.owner?.runId ?? error.owner?.runId ?? null, project: record?.project ?? null, issueId: record?.issueId ?? null, liveness: error.liveness, ...(standing.unreadable ? { unreadable: standing.unreadable } : {}) }] }
       }
     }
   }
@@ -95,13 +112,16 @@ export function waitForModuleRelease (pool, conflicts, since, pollMs, signal, di
   return notices.wait(conflicts.map(c => lockFile(pool, c.module, dir)), since, pollMs, signal)
 }
 
-/** Remove the run's locks by their tokens: a lock taken over since is someone else's and stays. */
+/**
+ * Remove the run's locks by their tokens: a lock taken over since is someone else's and stays, and so does one that
+ * cannot be read, with its note. The note goes first, and only our own: a new holder's is never removed.
+ */
 export async function releaseModules ({ pool, held, dir = null }) {
   let released = 0
   for (const { module, token } of held ?? []) {
     const file = lockFile(pool, module, dir)
-    const record = await readJson(file)
-    if (record?.token !== token) continue
+    if ((await readLockRecord(file)).record?.token !== token) continue
+    if ((await readLockRecord(noteOf(file))).record?.token === token) await fs.rm(noteOf(file), { force: true }).catch(() => {})
     await fs.rm(file, { force: true })
     notices.released(file)
     released++
@@ -109,45 +129,66 @@ export async function releaseModules ({ pool, held, dir = null }) {
   return released
 }
 
-/** Every lock of a pool as it reads now, with `state` held | dead | stale | unknown. */
-export async function readPoolLocks (pool, { dir = null, platform = hostPlatform() } = {}) {
+/**
+ * Every lock of a pool as it reads now, with `state` held | dead | stale | unknown | unreadable. `modules`, the pool's
+ * module names, lets a lock that cannot be read name its module (its file name is the hash).
+ */
+export async function readPoolLocks (pool, { dir = null, platform = hostPlatform(), modules = [] } = {}) {
   const directory = poolDirectory(pool, dir)
-  const names = await fs.readdir(directory).catch(() => [])
+  const names = await listRecords(directory)
   const waits = await readWaits(pool, { dir })
   const out = []
   for (const name of names.filter((n) => n.endsWith('.lock'))) {
-    const record = await readJson(path.join(directory, name))
-    if (!record?.module) continue
+    const file = path.join(directory, name)
+    const { record, unreadable } = await readLockRecord(file, isLock)
+    if (unreadable) {
+      const key = path.basename(name, '.lock')
+      out.push(await unreadableLock({ file, noteFile: noteOf(file), key, module: modules.find((m) => sha(m) === key) ?? null, unreadable }))
+    }
+    if (!record) continue
     let state = await ownerLiveness(record.owner, { platform })
-    if (state === 'alive') state = await runEnded(record) ? 'stale' : 'held'
+    // An unknown owner's lock stands as one of a live owner does, and so names a run record that cannot be read.
+    const standing = state === 'dead' ? {} : await runStanding(record)
+    if (state === 'alive') state = standing.ended ? 'stale' : 'held'
     const runId = record.owner?.runId ?? null
     out.push({ module: record.module, project: record.project ?? null, issueId: record.issueId ?? null, runId, since: record.acquiredAt ?? null, state,
+      ...(standing.unreadable ? { unreadable: standing.unreadable } : {}),
       ...(waits.some((w) => w.runId === runId) ? { waiting: true } : {}) })
   }
-  return out.sort((a, b) => a.module < b.module ? -1 : a.module > b.module ? 1 : 0)
+  const name = (l) => l.module ?? l.key
+  return out.sort((a, b) => name(a) < name(b) ? -1 : name(a) > name(b) ? 1 : 0)
 }
 
-/** Locks that stand in the way of `modules`: held or unknown, and not the caller's own issue or run. */
+const standsFor = (lock, module) => lock.module ? lock.module === module : lock.key === sha(module)
+const inTheWay = (lock) => ['held', 'unknown', 'unreadable'].includes(lock.state)
+
+/**
+ * Locks that stand in the way of `modules`: held, unknown or unreadable, and not the caller's own issue or run. An
+ * unreadable one stands in everybody's way: whose it is is a note's word, and nothing can take it.
+ */
 export function conflictsWith (locks, modules, { runId = null, project = null, issueId = null } = {}) {
-  const wanted = new Set(normalize(modules))
-  return locks.filter((l) => wanted.has(l.module) && ['held', 'unknown'].includes(l.state) && l.runId !== runId && !(project && l.project === project && l.issueId === issueId))
+  const wanted = normalize(modules)
+  const own = (l) => l.state !== 'unreadable' && ((runId && l.runId === runId) || (project && l.project === project && l.issueId === issueId))
+  return locks.flatMap((l) => {
+    const module = inTheWay(l) && !own(l) ? wanted.find((m) => standsFor(l, m)) : null
+    return module ? [l.module ? l : { ...l, module }] : []
+  })
 }
 
-export async function writeWait (pool, { runId, project = null, issueId = null, startedAt, wants, holders }, { dir = null, clock = systemClock } = {}) {
-  const file = waitFile(pool, runId, dir)
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  await fs.writeFile(temp, JSON.stringify({ runId, project, issueId, startedAt, wants: normalize(wants), holders, since: clock.iso() }))
-  await fs.rename(temp, file)
+export async function writeWait (pool, { runId, project = null, issueId = null, startedAt, wants, holders }, { dir = null, clock = systemClock, disk = durable } = {}) {
+  await disk.writeJson(waitFile(pool, runId, dir), { runId, project, issueId, startedAt, wants: normalize(wants), holders, since: clock.iso() })
 }
 
 export const clearWait = (pool, runId, { dir = null } = {}) => fs.rm(waitFile(pool, runId, dir), { force: true })
 
-/** The runs of a pool waiting for a module now: `[{runId, project, issueId, wants, holders, since}]`. */
+/**
+ * The runs of a pool waiting for a module now: `[{runId, project, issueId, wants, holders, since}]`. One that cannot be
+ * read is left out: it locks nothing, and a live waiter writes it again at its next poll.
+ */
 export async function readWaits (pool, { dir = null } = {}) {
   const directory = path.join(poolDirectory(pool, dir), 'waits')
   const names = await fs.readdir(directory).catch(() => [])
-  return (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => readJson(path.join(directory, n))))).filter(Boolean)
+  return (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => readLockRecord(path.join(directory, n))))).map((r) => r.record).filter(Boolean)
 }
 
 const older = (a, b) => (a.startedAt ?? '') < (b.startedAt ?? '') || ((a.startedAt ?? '') === (b.startedAt ?? '') && a.runId < b.runId)
@@ -159,7 +200,8 @@ const older = (a, b) => (a.startedAt ?? '') < (b.startedAt ?? '') || ((a.started
  * so all agree on the one that yields; the others keep waiting.
  */
 export async function yieldsIn (pool, { runId, startedAt, wants }, { dir = null, platform = hostPlatform() } = {}) {
-  const locks = await readPoolLocks(pool, { dir, platform })
+  // Locks that cannot be listed now show no cycle: the run keeps waiting and looks again at its next poll.
+  const locks = await readPoolLocks(pool, { dir, platform }).catch(() => [])
   const waits = new Map((await readWaits(pool, { dir })).map((w) => [w.runId, w]))
   waits.set(runId, { runId, startedAt, wants: normalize(wants) })
   const holderOf = new Map(locks.filter((l) => l.state === 'held').map((l) => [l.module, l.runId]))
@@ -189,11 +231,6 @@ const stepsOf = (phase) => (phase.loop ? phase.loop.steps : [phase.step])
 
 /** Whether runs of this resolved playbook lock modules: those that record revisions (coding playbooks). */
 export const locksModules = (resolved) => (resolved?.phases ?? []).some((phase) => stepsOf(phase).some((step) => step?.recordsRevision === true))
-
-/** In words, who holds (or, recorded decision waiting for it, reserves) what a start wanted. */
-export const lockedMessage = (conflicts) => conflicts.map((c) => c.reserved
-  ? `module ${c.module} is reserved by run ${c.runId}${c.project ? ` of ${c.project}/${c.issueId}` : ''}, ${c.state === 'interrupted' ? 'whose recorded decision was interrupted by a service shutdown and is carried on at the next start' : `which has waited for it since ${c.since}${c.behind?.length ? ` (behind run ${c.behind.join(', ')})` : ''}`}${c.state === 'unknown' ? ' (its owner is unknown, so the reservation is not dropped)' : ''}`
-  : `module ${c.module} is locked by run ${c.runId ?? '(unknown)'}${c.project ? ` of ${c.project}/${c.issueId}` : ''}${c.liveness === 'unknown' || c.state === 'unknown' ? ' (its owner is unknown, so it is not taken over)' : ''}`).join('; ') + ': this start shares a module with that run, so it waits until the run ends'
 
 /** Give up every lock of an ended run and its wait record; true when anything was held. */
 export async function releaseRunLocks (run, { dir = null, clock = systemClock } = {}) {
@@ -285,18 +322,15 @@ export async function oweEnded (run, { dir = null } = {}) {
  */
 
 /** Write the run's reservation of what it owes and its latest revision still needs; a file already there keeps its date and decision. */
-export async function reserveModules (run, { issuePath, decision, dir = null, clock = systemClock } = {}) {
+export async function reserveModules (run, { issuePath, decision, dir = null, clock = systemClock, disk = durable } = {}) {
   const locks = run?.moduleLocks
   if (!locks?.pool) return false
   const modules = normalize([...(locks.owed ?? []), ...(run.revisions?.at(-1)?.moduleLocks?.pending ?? [])])
   if (!modules.length) return false
   const file = reservationFile(locks.pool, run.runId, dir)
-  const before = await readJson(file)
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  await fs.writeFile(temp, JSON.stringify({ runId: run.runId, project: locks.project ?? null, issueId: locks.issueId ?? null, issuePath, modules,
-    since: before?.runId === run.runId && before.since ? before.since : clock.iso(), decision: before?.runId === run.runId && before.decision ? before.decision : decision }))
-  await fs.rename(temp, file)
+  const { record: before } = await readLockRecord(file)
+  await disk.writeJson(file, { runId: run.runId, project: locks.project ?? null, issueId: locks.issueId ?? null, issuePath, modules,
+    since: before?.runId === run.runId && before.since ? before.since : clock.iso(), decision: before?.runId === run.runId && before.decision ? before.decision : decision })
   return true
 }
 
@@ -308,27 +342,33 @@ export const dropReservation = (pool, runId, { dir = null } = {}) => pool ? fs.r
  * (`unknown`: never dropped, as a lock of an unknown owner is never taken over), or while its run awaits
  * the next start's automatic continuation after a service shutdown (`interrupted`, only when that
  * continuation is on). A dead owner, a lock naming another run, a deleted run or a refused continuation:
- * it does not stand and is ignored.
+ * it does not stand and is ignored. A run record or run lock of the issue that cannot be read is named in
+ * `unreadable`; where nothing else tells whether the reservation stands, it does (state `unreadable`). A reservation that cannot be read itself names its run (its file
+ * name) and no modules: the caller finds those (supervisor/readiness.mjs standingReservations).
  */
 export async function readReservations (pool, { dir = null, platform = hostPlatform(), resumeAfterShutdown = true } = {}) {
   const directory = path.join(poolDirectory(pool, dir), 'reservations')
-  const names = (await fs.readdir(directory).catch(() => [])).filter((n) => n.endsWith('.json'))
+  const names = (await listRecords(directory)).filter((n) => n.endsWith('.json'))
   const out = []
   for (const name of names) {
-    const r = await readJson(path.join(directory, name))
-    if (!r?.runId || !r.issuePath || !Array.isArray(r.modules)) continue
-    const run = await readJson(path.join(r.issuePath, 'runs', r.runId, 'run.json'))
-    if (!run) continue
-    const lock = await readJson(path.join(r.issuePath, '.run.lock'))
+    const { record: r, unreadable } = await readLockRecord(path.join(directory, name), isReservation)
+    if (unreadable) out.push({ runId: path.basename(name, '.json'), project: null, issueId: null, modules: [], since: null, decision: null, state: 'unreadable', unreadable })
+    if (!r) continue
+    const { record: run, unreadable: runBroken } = await readLockRecord(path.join(r.issuePath, 'runs', r.runId, 'run.json'))
+    if (!run && !runBroken) continue
+    const { record: lock, unreadable: lockBroken } = await readLockRecord(path.join(r.issuePath, '.run.lock'))
     let state = null
     if (lock?.owner?.runId === r.runId) {
       const liveness = await ownerLiveness(lock.owner, { platform })
       if (liveness === 'alive') state = 'waiting'
       else if (liveness === 'unknown') state = 'unknown'
     }
-    if (!state && resumeAfterShutdown && awaitsRestart(run)) state = 'interrupted'
+    if (!state && run && resumeAfterShutdown && awaitsRestart(run)) state = 'interrupted'
+    // Named whatever else shows that it stands: a start it refuses has to say which file an operator must clear.
+    const broken = lockBroken ?? runBroken
+    if (broken) state ??= 'unreadable'
     if (!state) continue
-    out.push({ runId: r.runId, project: r.project ?? null, issueId: r.issueId ?? null, modules: normalize(r.modules), since: r.since ?? null, decision: r.decision ?? null, state })
+    out.push({ runId: r.runId, project: r.project ?? null, issueId: r.issueId ?? null, modules: normalize(r.modules), since: r.since ?? null, decision: r.decision ?? null, state, ...(broken ? { unreadable: broken } : {}) })
   }
   return out.sort((a, b) => (a.since ?? '') < (b.since ?? '') ? -1 : 1)
 }
@@ -340,9 +380,9 @@ export function reservedAgainst (reservations, locks, modules) {
   for (const r of reservations ?? []) {
     for (const module of r.modules) {
       if (!wanted.has(module)) continue
-      const holders = (locks ?? []).filter((l) => l.module === module && ['held', 'unknown'].includes(l.state))
+      const holders = (locks ?? []).filter((l) => inTheWay(l) && standsFor(l, module))
       if (holders.some((l) => l.runId === r.runId)) continue
-      out.push({ module, runId: r.runId, project: r.project, issueId: r.issueId, reserved: true, since: r.since, decision: r.decision, state: r.state, behind: [...new Set(holders.map((l) => l.runId).filter(Boolean))] })
+      out.push({ module, runId: r.runId, project: r.project, issueId: r.issueId, reserved: true, since: r.since, decision: r.decision, state: r.state, behind: [...new Set(holders.map((l) => l.runId).filter(Boolean))], ...(r.unreadable ? { unreadable: r.unreadable } : {}) })
     }
   }
   return out

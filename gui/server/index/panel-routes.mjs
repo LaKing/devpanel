@@ -5,6 +5,7 @@ import { getIssue, listIssues } from '../issues.js'
 import * as issues from '../issues.js'
 import { collectWaits, supervisorQuestionHistory } from '../notifications/waits.mjs'
 import { projectPath } from '../project-path.mjs'
+import { unreadableRunRecords } from '../runtime/launch.mjs'
 import { getRun, listPlaybooks, listRuns, preview, readLiveOutput } from '../runs-api.mjs'
 import { selectStagedRelease } from '../release-selection.mjs'
 import { CONFIG_ROOT } from '../decisions/index.mjs'
@@ -217,6 +218,7 @@ export function panelRoutes (ctx) {
       selectRelease: projectRef ? () => selectStagedRelease({ project, projectPath: projectRef.path, listIssues: (p, o) => listIssues(p, o) }) : null,
       pathOverlap: projectRef ? (args) => ctx.supervisor.pathOverlap({ project, projectPath: projectRef.path, issuePath: issue.path, ...args }) : null,
       moduleLocks: projectRef ? () => ctx.supervisor.moduleLockReading({ project, issueId }) : null,
+      runRecords: issue?.path ? () => unreadableRunRecords(issue.path) : null,
       modulesCoverage: projectRef ? (target) => ctx.supervisor.modulesCoverage({ project, projectPath: projectRef.path, issueId, issuePath: issue.path, target }) : null,
       // The Full verification playbook: what the cycle would verify, what changed, what its freeze would pause.
       cyclePreview: () => ctx.cycleRuns.preview() })

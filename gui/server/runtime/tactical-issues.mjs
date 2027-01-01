@@ -7,13 +7,37 @@ import { writeJson } from './persistence.mjs'
 import { withLock } from './lock.mjs'
 import { openedBy } from '../opened-by.mjs'
 
+// How long a publication waits for another one of the same project. Runs that end together queue here, and a run that gives up
+// fails after all its model work is done: seen with 10 s in a project of 1500 issues and ten live runs.
+const PUBLICATION_WAIT_MS = 120000
+const READS_AT_ONCE = 32
+
+// The project's published findings, identity -> issue folder. Read once per publication, under its lock: no other publication
+// creates one meanwhile, and the keys of one publication differ. Reading every issue again for each finding took minutes.
+async function publishedFindings (projectDir) {
+  const names = (await fs.readdir(projectDir,{withFileTypes:true})).filter(entry=>entry.isDirectory()).map(entry=>entry.name)
+  const found = new Map()
+  for (let at=0; at<names.length; at+=READS_AT_ONCE) {
+    await Promise.all(names.slice(at,at+READS_AT_ONCE).map(async name=>{
+      const record = await fs.readFile(path.join(projectDir,name,'issue.json'),'utf8').then(JSON.parse).catch(()=>null)
+      if (record?.findingIdentity) found.set(record.findingIdentity,name)
+    }))
+  }
+  return found
+}
+
 // Scoped to the source issue's project directory. Stable identities survive a
 // crash between creating an issue and recording the coordinator's receipt.
-export async function publishFindings ({ issuePath, runId, project, output }) {
+// `participants` (the run's, by role) turns a finding's `foundBy` roles into the models that held those seats: the issue
+// keeps the models, since a later configuration may give the seat to another one.
+// `onCreated` is called once, after the last write, when at least one issue was created: also when a later finding is refused.
+export async function publishFindings ({ issuePath, runId, project, output, participants = null, onCreated = null }) {
   const projectDir = path.dirname(issuePath)
-  return withLock(path.join(projectDir, '.tactical-issues.lock'), {purpose:'finding-publication',waitMs:10000}, async () => {
+  let created = false
+  return withLock(path.join(projectDir, '.tactical-issues.lock'), {purpose:'finding-publication',waitMs:PUBLICATION_WAIT_MS}, async () => {
     const receipts = []
     const keys = new Set()
+    let published = null
     for (const finding of output.issues) {
       if (!/^[a-z0-9-]+$/.test(finding.key)) throw new Error('invalid finding key')
       if (keys.has(finding.key)) throw new Error(`duplicate finding key: ${finding.key}`)
@@ -28,11 +52,8 @@ export async function publishFindings ({ issuePath, runId, project, output }) {
         const packed = !stat && await packedSummary(path.dirname(projectDir),path.basename(projectDir),id)
         if (!packed && (!stat || !stat.isDirectory() || stat.isSymbolicLink())) throw new Error('existing issue must belong to this project')
       } else {
-        for (const entry of await fs.readdir(projectDir,{withFileTypes:true})) {
-          if (!entry.isDirectory()) continue
-          const record = await fs.readFile(path.join(projectDir,entry.name,'issue.json'),'utf8').then(JSON.parse).catch(()=>null)
-          if (record?.findingIdentity === identity) { id=entry.name; break }
-        }
+        published ??= await publishedFindings(projectDir)
+        id = published.get(identity)
         if (!id) {
           const now = new Date()
           const date = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`
@@ -68,7 +89,11 @@ export async function publishFindings ({ issuePath, runId, project, output }) {
             }
           }
           heldByThisFinding=reuse
-          if(!reuse)await writeJson(path.join(dir,'issue.json'),{name:finding.title,slug:id.slice(11),project,status:'open',kind:finding.kind,openedOn:date,openedAt:new Date().toISOString(),findingIdentity:identity,origin:{issue:path.basename(issuePath),runId,key:finding.key},openedBy:openedBy({user:'engine',from:{project,issueId:path.basename(issuePath),runId,via:'finding'}})})
+          if(!reuse){
+            const foundBy=[...new Set((finding.foundBy??[]).map(role=>participants?.[role]?.model).filter(Boolean))]
+            await writeJson(path.join(dir,'issue.json'),{name:finding.title,slug:id.slice(11),project,status:'open',kind:finding.kind,openedOn:date,openedAt:new Date().toISOString(),findingIdentity:identity,origin:{issue:path.basename(issuePath),runId,key:finding.key},openedBy:openedBy({user:'engine',from:{project,issueId:path.basename(issuePath),runId,via:'finding'}}),...(foundBy.length?{foundBy}:{})})
+            created=true
+          }
         }
       }
       const report = `# ${finding.title}\n\n${finding.description}\n\nKind: ${finding.kind}\n\nEvidence:\n${finding.evidence.map(x=>`- ${x}`).join('\n')}\n\nAcceptance criteria:\n${finding.acceptanceCriteria.map(x=>`- ${x}`).join('\n')}\n\nSource: ${path.basename(issuePath)}, run ${runId}, finding ${finding.key}.\n`
@@ -81,5 +106,5 @@ export async function publishFindings ({ issuePath, runId, project, output }) {
       receipts.push({key:finding.key,kind:finding.kind,title:finding.title,issueId:id,linked:Boolean(finding.existingIssue),archived,evidenceOnSourceIssue:archived})
     }
     return receipts
-  })
+  }).finally(() => { if (created) onCreated?.() })
 }

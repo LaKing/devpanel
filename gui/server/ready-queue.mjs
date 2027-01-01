@@ -142,7 +142,7 @@ function playbookBlocks ({ playbook, facts, wanted, maxCostUsd }, { issueId, lev
   // would be refused as occupied, so it waits, and the release wakes the supervisor (capacity-freed).
   // A holder may be a run whose recorded decision waits for the module (`reserved`, since when, behind whom): it is not overtaken.
   // Only a playbook that writes code takes modules.
-  if (locked.length && facts?.coding !== false) blocks.push({ kind: 'module-lock', modules: [...new Set(locked.map((c) => c.module))], holders: locked.map(({ module, runId, project: p, issueId, reserved, since, behind, state: s }) => ({ module, runId, project: p, issueId, ...(reserved ? { reserved: true, since, behind, state: s } : {}) })), until: until('module-lock') })
+  if (locked.length && facts?.coding !== false) blocks.push({ kind: 'module-lock', modules: [...new Set(locked.map((c) => c.module))], holders: locked.map(({ module, runId, project: p, issueId, reserved, since, behind, state: s, unreadable, basis }) => ({ module, runId, project: p, issueId, ...(unreadable ? { unreadable, ...(basis ? { basis } : {}) } : {}), ...(reserved ? { reserved: true, since, behind, state: s } : {}) })), until: until('module-lock') })
   // Match the exact requested workspace when known. An unspecific offer
   // follows the project's default coding workspace, just as for module locks.
   if (trees && facts?.coding !== false && (facts?.usesHeadTrees ?? trees.byDefault)) {

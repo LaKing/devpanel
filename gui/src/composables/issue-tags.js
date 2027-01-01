@@ -1,4 +1,4 @@
-import { reportTags } from '@/report-tags'
+import { finderTags, reportTags } from '@/report-tags'
 import { familyTags } from '@/issue-tree'
 
 /*
@@ -42,6 +42,7 @@ export function tagsFor (item) {
   if (item.ghost) return [{ key: 'ghost', text: 'not in this list', title: 'The issue these came out of: archived, an inquiry, or in another project' }]
   const tags = []
   tags.push(...reportTags(item.report, opener(item.openedBy)))
+  tags.push(...finderTags(item.foundBy))
   tags.push(...familyTags(item.family))
   if (item.disposition) {
     const d = item.disposition

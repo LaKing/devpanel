@@ -196,6 +196,8 @@ const emitRunEvent = (event) => {
   // Output goes only to the sockets watching that invocation (live-rooms.mjs); everything else to all.
   if (type === 'live') deliverRunLive(ctx.io, event)
   else { ctx.io?.emit('run:event', event); if (type !== 'activity') ctx.notifier?.nudge() }
+  // The issue lists and the drawer's counts follow issues:changed only.
+  if (type === 'issues-created') ctx.io?.emit('issues:changed', { reason: 'issues-created', project })
 }
 
 Object.assign(ctx, { emitProjectAction })
@@ -351,6 +353,7 @@ for (const v of await sweepTesting().catch((error) => { console.warn(`[devpanel]
 // freeze paused are resumed, before anything else can start.
 // A cycle's end is the top-level supervisor's news (verification-ended), created further down.
 ctx.fullVerification = createFullVerification({ supervisor: ctx.supervisor, issues, projectsDir: issues.PROJECTS_DIR, emit: (event) => { ctx.io?.emit('verification:changed', event); ctx.cycleRuns?.noteChanged(event) }, emitAction: emitProjectAction,
+  issuesChanged: (project) => ctx.io?.emit('issues:changed', { reason: 'full-verification', project }),
   // Not ready yet: the notice stays owed (cycle.json `announce: pending`) and announcePending delivers it below.
   onEnded: (notice) => { if (!ctx.topSupervisor) throw new Error('the top-level supervisor is not ready yet'); return ctx.topSupervisor.noteVerification(notice) } })
 await ctx.fullVerification.recover().catch((error) => console.warn(`[devpanel] full verification recovery: ${error.message}`))

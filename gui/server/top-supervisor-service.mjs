@@ -14,6 +14,7 @@ import { summarisePackedRun, summarisePreview, summariseRun } from './supervisor
 import { inspectEnvironment } from './infrastructure.mjs'
 import { inspectHeadTrees, usesHeadTrees } from './runtime/head-trees.mjs'
 import { inspectLaunchState } from './supervisor-launch-state.mjs'
+import { unreadableRunRecords } from './runtime/launch.mjs'
 import { buildOverview } from './supervisor-overview.mjs'
 import { setIssueDependencies, openDependencies } from './issue-dependencies.mjs'
 import { readReporters, reportStartLevel } from './reporters.mjs'
@@ -147,6 +148,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
      resolve:(id,opts)=>resolvePlaybook(id,{...opts,root:configRoot}),inspectLaunch:opts=>inspectLaunchState({...opts,affectedModules:issue?.sizing?.affectedModules??[]}),
      pathOverlap:args=>supervisor.pathOverlap({project:a.project,projectPath:projectPath(a.project),issuePath:issue?.path??null,...args}),
      moduleLocks:()=>supervisor.moduleLockReading({project:a.project,issueId:a.issueId??null}),
+     runRecords:issue&&!issue.packed?()=>unreadableRunRecords(issue.path):null,
      modulesCoverage:target=>supervisor.modulesCoverage({project:a.project,projectPath:projectPath(a.project),issueId:a.issueId??null,issuePath:issue?.path??null,target}),
      stagingSyncs:()=>standingSyncs(),
      refusedSeat:issue?()=>latestRefusal(issue.path):null})
@@ -185,6 +187,7 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
      selectRelease:()=>selectStagedRelease({project:a.project,projectPath:projectPath(a.project),listIssues:(p,o)=>issues.listIssues(p,o)}),
      pathOverlap:args=>supervisor.pathOverlap({project:a.project,projectPath:projectPath(a.project),issuePath:issue.path,...args}),
      moduleLocks:()=>supervisor.moduleLockReading({project:a.project,issueId:a.issueId}),
+     runRecords:issue.packed?null:()=>unreadableRunRecords(issue.path),
      modulesCoverage:target=>supervisor.modulesCoverage({project:a.project,projectPath:projectPath(a.project),issueId:a.issueId,issuePath:issue.path,target})}))
    },
    launchState:async p=>{
@@ -192,7 +195,10 @@ export async function topSupervisorService ({ issues, supervisor, modelPerforman
     if(!resolved.ok)return {blockedReason:resolved.errors.map(e=>e.message).join('; ')}
     if(resolved.resolved.configHash!==p.configHash)return {blockedReason:'Configuration changed since preview; preview again before starting'}
     if(resolved.resolved.kind==='engine-only')return {blockedReason:'engine-only playbooks cannot be started',code:'ENGINE_ONLY_NOT_RUNNABLE'}
-    const issue=resolved.resolved.workspace?.codingHeadTrees?.length&&p.issueId?await issues.getIssue(p.project,p.issueId):null
+    const issue=p.issueId?await issues.getIssue(p.project,p.issueId):null
+    // A record start() could not read refuses here, before the start is counted or a launch reserved.
+    const refused=issue&&!issue.packed?await supervisor.startRecords?.({project:p.project,issueId:p.issueId,issuePath:issue.path,resolved:resolved.resolved}):null
+    if(refused)return {blockedReason:refused.message,code:refused.code,resolvableBy:refused.resolvableBy}
     return inspectLaunchState({projectPath:projectPath(p.project),workspace:resolved.resolved.workspace,configHash:p.configHash,affectedModules:issue?.sizing?.affectedModules??[]})
    },
    start:async p=>{

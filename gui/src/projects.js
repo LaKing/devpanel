@@ -2,7 +2,7 @@ import { ref, watch } from 'vue'
 
 import { api } from '@/api'
 import { isAuthenticated } from '@/auth'
-import { followReads, socket } from '@/socket'
+import { connection, followReads, socket } from '@/socket'
 
 /**
  * One shared project list, taken from the <projects-root>/*-project directories. Reloading
@@ -36,6 +36,8 @@ export function useProjects () {
   if (!subscribed) {
     subscribed = true
     socket.on('issues:changed', loadProjects)
+    // Issues written by another process send no event: a tab coming back reads again.
+    watch(() => connection.resumes, loadProjects)
     // Load once the browser is admitted: by a token, or by a verified proxy login,
     // which has no token at all (src/identity.js), so authToken alone would never fire there.
     watch(isAuthenticated, (ok, _previous, onCleanup) => {

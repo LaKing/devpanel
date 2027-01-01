@@ -2,7 +2,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { acquire, currentOwner } from '../server/runtime/lock.mjs'
+import { acquire, currentOwner, LockHeld } from '../server/runtime/lock.mjs'
+import { writeExclusive } from '../server/runtime/persistence.mjs'
 
 /*
  * AC3: a release, and the cleanup of a dead takeover gate, remove a lock only
@@ -107,6 +108,22 @@ export default async function (t) {
       await fs.rm(gone, { recursive: true, force: true })
       t.eq('a release in a removed folder reports nothing released', await b.release(), false)
       t.ok('and creates nothing', !await fs.stat(gone).then(() => true, () => false))
+    }
+
+    t.section('R3d. a flushed publication that loses the race is refused as held, and its cleanup leaves the winner\'s lock')
+    {
+      const file = path.join(dir, 'r3d.lock')
+      let winner = null
+      const publish = async (target, text) => {
+        // The contender publishes after this caller saw no lock and just before its link.
+        winner ??= await acquire(file, { purpose: 'winner' })
+        return writeExclusive(target, text)
+      }
+      const lost = await acquire(file, { purpose: 'loser', publish }).catch((error) => error)
+      t.eq('refused, naming the live winner', [lost instanceof LockHeld, lost.liveness, lost.owner?.pid], [true, 'alive', process.pid])
+      t.eq('whose lock stands', await tokenAt(file), winner.token)
+      t.eq('and nothing else is left', (await fs.readdir(dir)).filter((n) => n.startsWith('r3d')), ['r3d.lock'])
+      await winner.release()
     }
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
