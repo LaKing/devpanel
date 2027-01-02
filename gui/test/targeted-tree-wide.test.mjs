@@ -8,8 +8,8 @@ import { resolvePlaybook } from '../server/config/load.mjs'
 import { attemptTiming } from '../server/runtime/check-timings.mjs'
 import { EngineClosureEvidence } from '../server/runtime/engine/closure-evidence.mjs'
 import { EngineDriveGuards } from '../server/runtime/engine/drive-guards.mjs'
-import { gatingResult, requirementMet } from '../server/runtime/baseline-failures.mjs'
-import { awaitsModulesDrive } from '../server/runtime/targeted-tier.mjs'
+import { gateReason, gatingResult, requirementMet } from '../server/runtime/baseline-failures.mjs'
+import { awaitsModulesDrive, unregisteredTests } from '../server/runtime/targeted-tier.mjs'
 import { baseRefutes, interruptedModuleProof } from '../server/runtime/module-proof.mjs'
 import { checksOnlyBlock, refreshChecksUnavailable } from '../server/runtime/run-control.mjs'
 import { explainRun } from '../server/runtime/run-explanation.mjs'
@@ -25,7 +25,8 @@ const GUARD = 'guards/tree'
  * The tester of a local modules tier. The author's token in @c/a/x.mjs decides: `own` in it breaks unit/one,
  * `wide` breaks the tree-wide guard in a way the base does not have. Without a token (the base) unit/one passes.
  * The guard fails everywhere unless `<dir>/clean-base` exists. As the framework's tester does, only a drive of
- * modules marks the guard as tree-wide, and each failure is printed with its details before the report.
+ * modules marks the guard as tree-wide, and each failure is printed with its details before the report. No thread
+ * reports a `ghost/…` name; `lost` in the token fails owned/ready on its thread with the same words, and `crash` in the token is a thread that did not run whole.
  */
 async function tools (dir) {
   const selftest = path.join(dir, 'selftest')
@@ -42,11 +43,17 @@ for test in "$@"; do
     case "$tok" in *wide*) error='a new file breaks the rule' ;; esac
     module=@c/guards; extra=$mark
   else module=@c/a; extra=; fi
+  if [ "$test" = owned/ready ]; then
+    case "$tok" in *lost*) error=',"error":"no running thread reported this test during the readiness check"'; echo "FAIL $test"; code=1 ;; esac
+    rows="$rows,{\\"test\\":\\"$test\\",\\"thread\\":\\"worker\\"$error}"; continue
+  fi
+  case "$test" in ghost/*) rows="$rows,{\\"test\\":\\"$test\\",\\"error\\":\\"no running thread reported this test\\"}"; echo "FAIL $test"; code=1; continue ;; esac
   if [ -n "$error" ]; then
     echo "FAIL $test — $error (5ms)"; echo "    details of $test"; code=1
     rows="$rows,{\\"test\\":\\"$test\\",\\"module\\":\\"$module\\",\\"thread\\":\\"worker\\",\\"error\\":\\"$error\\"$extra}"
   else rows="$rows,{\\"test\\":\\"$test\\",\\"module\\":\\"$module\\",\\"thread\\":\\"worker\\"$extra}"; fi
 done
+case "$tok" in *crash*) rows="$rows,{\\"test\\":\\"worker/(suite)\\",\\"error\\":\\"RPC call timed out\\"}"; code=1 ;; esac
 echo "== runtime/selftest.report"
 echo "[\${rows#,}]"
 exit $code
@@ -146,6 +153,73 @@ export default async function (t) {
       }
       t.eq('stopped in the wait for a module: the old pass answers nothing', await refresh(null), [false, true, ['settled']])
       t.eq('stopped after the drive answered', await refresh({ revision: 'r' }), [true, false, ['checks-refresh-completed']])
+    }
+
+    t.section('a name no thread reports: dropped when it is not registered, undecided when a thread did not answer')
+    {
+      const names = (...failingTests) => [{ ...blocking('auditor-1-name'), failingTests }]
+      // Round 0 names the tests; `again` keeps the finding open in round 1. Otherwise it is withdrawn there.
+      const naming = (failingTests, again = false) => ({ round }) => round === 0 || (again && round === 1) ? { verdict: 'changes-needed', findings: names(...failingTests) } : null
+      const clean = async () => { const dir = await temp(); await fs.writeFile(path.join(dir, 'clean-base'), ''); return dir }
+      const authors = (log) => log.filter((l) => l.startsWith('author')).length
+      const GHOST = 'ghost/ready'
+      {
+        const { engine, log, drives } = await scenario({ dir: await clean(), tokens: ['one', 'two'], audit: naming([GHOST]) })
+        t.eq('the approved revision gets its modules drive, with no further author round', [authors(log), drives()], [2, ['targeted unavailable', 'modules passed']])
+        const check = engine.run.checkResults.find((c) => c.tier === 'targeted')
+        t.eq('the drop is recorded with its name', [check.targeted.dropped.map((d) => d.test), engine.run.checkHistory[0].targeted.dropped.map((d) => d.test), check.modules.selftestFailures], [[GHOST], [GHOST], []])
+        t.ok('and its reason', check.targeted.dropped[0].reason.startsWith('not registered') && check.error.includes(GHOST), check.error)
+        t.eq('the run completes on the modules drive', engine.run.status, 'completed', String(engine.run.blockedReason))
+        await releaseWorkspace(engine)
+      }
+      {
+        const { engine, drives } = await scenario({ dir: await clean(), tokens: ['one', 'two', 'three'], audit: naming([GHOST, 'unit/one'], true) })
+        t.eq('a mixed selection is no pass, and a finding still naming it does not bring it back', [drives(), engine.run.checkHistory[1].targeted.tests, engine.run.checkHistory[1].targeted.leftOut.map((d) => d.test)], [['targeted unavailable', 'targeted passed', 'modules passed'], ['unit/one'], [GHOST]])
+        await releaseWorkspace(engine)
+      }
+      {
+        const { engine, drives } = await scenario({ dir: await clean(), tokens: ['one', 'own', 'fixed'], audit: naming([GHOST, 'unit/one']) })
+        const [failed, repaired] = engine.run.checkHistory
+        const reason = gateReason({ tier: 'targeted', result: 'failed', commands: [{ id: 'module-selftest-1', passed: false, exitCode: 1 }], modules: { tests: [{ id: 'module-selftest-1', slot: 'test', names: [GHOST, 'unit/one'] }], selftestFailures: failed.namedFailures }, targeted: failed.targeted }, {})
+        t.ok('the gate\'s reason names the failed test and not the dropped name', reason.includes('unit/one') && !reason.includes(GHOST), reason)
+        t.eq('a registered test that fails beside it still blocks, and alone is driven again', [drives(), failed.namedFailures.map((f) => f.test), repaired.targeted.tests], [['targeted failed', 'targeted passed', 'modules passed'], ['unit/one'], ['unit/one']])
+        await releaseWorkspace(engine)
+      }
+      {
+        const { engine, log, drives } = await scenario({ dir: await clean(), tokens: ['one', 'crash', 'three'], audit: naming([GHOST]) })
+        const [failed] = engine.run.checkHistory
+        t.eq('a thread that did not run whole: nothing is dropped and the failure stands', [failed.gating, failed.targeted.dropped ?? null, failed.targeted.undecided.map((u) => u.test), authors(log)], ['failed', null, [GHOST], 3])
+        t.ok('the record says what is not known', failed.targeted.undecided[0].reason.includes('worker/(suite)'), failed.targeted.undecided[0].reason)
+        const reason = gateReason({ tier: 'targeted', result: 'failed', commands: [], modules: { selftestFailures: [] }, targeted: failed.targeted }, {})
+        t.ok('and so does the gate\'s reason', reason.includes(GHOST) && reason.includes('not known whether it is registered'), reason)
+        t.ok('the withdrawn finding\'s name is not driven again', engine.run.checkHistory.slice(1).every((h) => !h.targeted?.tests?.includes(GHOST)), JSON.stringify(drives()))
+        await releaseWorkspace(engine)
+      }
+      {
+        const { engine, log, drives } = await scenario({ dir: await clean(), tokens: ['one', 'lost', 'fixed'], audit: naming(['owned/ready']) })
+        const [failed] = engine.run.checkHistory
+        t.eq('a failure that states its thread blocks, though its text begins with the tester\'s words', [drives(), authors(log), failed.namedFailures.map((f) => f.test), failed.targeted.dropped ?? null], [['targeted failed', 'targeted passed', 'modules passed'], 3, ['owned/ready'], null])
+        await releaseWorkspace(engine)
+      }
+      // The report alone: what keeps a name that no thread reported from being dropped.
+      const runDir = await temp()
+      const target = { commands: [{ id: 'collect', report: 'selftest' }] }
+      const judged = async (rows, { commands = [], earlier = null } = {}) => {
+        for (const [dir, list] of [['now', rows], ['before', earlier ?? []]]) {
+          await fs.mkdir(path.join(runDir, dir), { recursive: true })
+          await fs.writeFile(path.join(runDir, dir, 'collect.stdout'), `== runtime/selftest.report\n${JSON.stringify(list)}\n`)
+        }
+        const r = await unregisteredTests({ runDir, target, check: { dir: 'now', commands: [{ id: 'collect', passed: true }, ...commands] }, tests: [GHOST], history: earlier ? [{ dir: 'before' }] : [] })
+        return [r.dropped.length, r.undecided.length]
+      }
+      const ghost = { test: GHOST, error: 'no running thread reported this test' }
+      t.eq('a complete report: dropped', await judged([ghost, { test: 'unit/one' }]), [1, 0])
+      for (const suite of ['worker/(suite)', '(suite-busy)', 'admin/(thread-ready)']) t.eq(`${suite}: undecided`, await judged([ghost, { test: suite, error: 'x' }]), [0, 1])
+      t.eq('another command failed: undecided', await judged([ghost], { commands: [{ id: 'ready', passed: false, exitCode: 1 }] }), [0, 1])
+      t.eq('an earlier drive reported it: undecided', await judged([ghost], { earlier: [{ test: GHOST }] }), [0, 1])
+      t.eq('the tester knows its module: undecided', await judged([{ ...ghost, module: '@c/a' }]), [0, 1])
+      t.eq('the entry states its thread: that test\'s own failure', await judged([{ ...ghost, thread: 'worker' }]), [0, 0])
+      t.eq('an ordinary failure is neither', await judged([{ test: GHOST, error: 'broken' }]), [0, 0])
     }
 
     t.section('the same with a reviewer that only waits for the modules drive')

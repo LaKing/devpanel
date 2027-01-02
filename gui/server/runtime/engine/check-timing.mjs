@@ -3,7 +3,7 @@ import { reproducedSelftests } from '../selftest-retry.mjs'
 import { fingerprint, candidateProjection } from '../fingerprint.mjs'
 import * as store from '../store.mjs'
 import { tierTarget } from '../baseline-cache.mjs'
-import { selectTargeted, targetedConfig, hasNamedChecks, browserVerdicts, namedCheckEvidence, namedFailuresOf, awaitsModulesDrive, unprovenOwed } from '../targeted-tier.mjs'
+import { selectTargeted, targetedConfig, hasNamedChecks, browserVerdicts, namedCheckEvidence, namedFailuresOf, awaitsModulesDrive, unprovenOwed, unregisteredTests } from '../targeted-tier.mjs'
 import { driveFilters, failedFilters, isModulesTarget, lintFiles, moduleChecksums, modulesDrive, moduleScope, revisionFiles, scopeDifference, widenAffected } from '../modules-tier.mjs'
 import { failureIdentities, gatingResult, inconclusiveBase } from '../baseline-failures.mjs'
 import { instanceName } from '../instance-drive.mjs'
@@ -68,9 +68,20 @@ export class EngineCheckTiming {
       // A filter that matched nothing passes: only a report naming every test proves the drive ran them.
       const evidence = await namedCheckEvidence({ runDir: store.runDir(this.issuePath, this.runId), target, check: result, selection })
       const { command, always } = targetedConfig(configured)
-      result.targeted = { ...(command ? { command, always } : {}), ...evidence, sources: selection.sources }
-      const missing = [...evidence.missing, ...(evidence.missingScenarios ?? [])]
-      if (missing.length && result.result === 'passed') {
+      const { dropped, undecided, alone } = await unregisteredTests({ runDir: store.runDir(this.issuePath, this.runId), target, check: result, tests: evidence.tests, command, history: this.run.checkHistory })
+      result.targeted = { ...(command ? { command, always } : {}), ...evidence, sources: selection.sources,
+        ...(selection.leftOut ? { leftOut: selection.leftOut } : {}), ...(dropped.length ? { dropped } : {}), ...(undecided.length ? { undecided } : {}) }
+      if (dropped.length && result.modules) result.modules.selftestFailures = result.modules.selftestFailures.filter((f) => !dropped.some((d) => d.test === f.test))
+      // A name that is no test says nothing of the candidate, neither a failure nor a pass: the wider drive decides.
+      // Nor may the gate pass it, or an undecided one, as a failure the base shares: it did not run.
+      const passes = gatingResult(result, this.run) === 'passed'
+      if (dropped.length && (passes || (alone && ['passed', 'failed'].includes(result.result))) && !result.modules?.selftestFailures?.length) {
+        result.result = 'unavailable'
+        result.error = `the targeted drive does not prove its selection: ${dropped.map((d) => `${d.test} (${d.reason})`).join(', ')}. Later revisions leave ${dropped.length === 1 ? 'this name' : 'these names'} out; the wider drive is still required.`
+      }
+      const unproven = passes ? undecided.map((u) => `${u.test} (${u.reason})`) : []
+      const missing = [...evidence.missing, ...(evidence.missingScenarios ?? []), ...unproven]
+      if (missing.length && (result.result === 'passed' || (unproven.length && result.result === 'failed'))) {
         result.result = 'unavailable'
         result.error = `the targeted drive passed, but its reports do not show these named checks as run: ${missing.join(', ')}`
       }
@@ -138,7 +149,7 @@ export class EngineCheckTiming {
       ...(result.modules ? { modules: { tests: result.modules.tests.length, unlisted: result.modules.affected?.unlisted ?? [], failedFilters: failedFilters(result) } } : {}),
       // Survives a new revision, so the next one's targeted decision can read what failed.
       ...(namedFailures.length ? { namedFailures } : {}), ...(failedScenarios.length ? { failedScenarios } : {}) })
-    await this.persist({ type: 'checks', revision: current, ...tierOf, ...namedTests, result: result.result, commands: result.commands?.length ?? 0,
+    await this.persist({ type: 'checks', revision: current, ...tierOf, ...namedTests, result: result.result, commands: result.commands?.length ?? 0, ...(result.targeted?.dropped ? { dropped: result.targeted.dropped } : {}),
       ...(result.continuedFrom ? { continuedFrom: result.continuedFrom.dir } : {}), ...(result.continuation ? { continuation: result.continuation.reason } : {}) })
     if (level === 'full' || level === 'modules') await this.recordTargetedMiss(result, current)
   }

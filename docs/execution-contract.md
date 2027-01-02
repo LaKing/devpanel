@@ -352,7 +352,23 @@ allowed round (`checks.latest.failedTargeted` then keeps it in sight) and for a
 tree-wide failure on the modules tier ("The modules tier"). A passing
 drive whose selftest reports do not show every named test as run is `unavailable`
 (`targeted.missing`): a filter matching nothing proves nothing. A test that ran and
-failed is a failure, not a missing test. **A targeted result
+failed is a failure, not a missing test.
+
+A name the tester failed with `no running thread reported this test` did not run
+(`unregisteredTests`). No such test is registered when the drive completed, its report
+holds no failed suite-level entry (a thread that crashed, timed out, was busy or never
+started), the entry states neither thread nor module and no earlier drive of the run reported the name.
+An entry that states its thread is that test's own failure, whatever its text says.
+An unregistered name is in `targeted.dropped` with the reason, on the check, its history and the
+`checks` event. It is neither a failure nor a pass. With no other failure the result is
+`unavailable`, so an approved revision still gets its full or modules drive, and only that
+drive can satisfy the gate. Later revisions leave the name out where a finding still gives
+it (`targeted.leftOut`, or `targetedDeclined.reason: unregistered-names` when none is
+left). When the drive does not show whether such a test is registered, the name is in
+`targeted.undecided` with what speaks against dropping it, the gate's reason says so, and its failure stands. An undecided name that only
+findings gave leaves the selection when none of them is open any more.
+
+**A targeted result
 never counts for closure**: every reader of the closure evidence takes the full tier
 only, so approval still drives the whole target, from scratch, since no smoke kept an
 instance (`continuation.reason: smoke-not-kept`). A targeted drive is a target of its

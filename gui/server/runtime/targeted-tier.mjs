@@ -1,6 +1,7 @@
 import { isSelftestReport, isSuiteLevel, selftestEntries, selftestStates } from './baseline-failures.mjs'
 import { collectionMatcher, printedReport } from './modules-tier.mjs'
 import { baseRefutes } from './module-proof.mjs'
+import { exitedOnItsOwn } from './instance-drive.mjs'
 
 /*
  * Which tests a repair revision's targeted tier runs (`tiers.targeted`,
@@ -50,9 +51,10 @@ export function browserVerdicts (check, prefix) {
 /** The failures a drive gated on, by name: new ones and those no comparison could judge, each with the module the tester stated, if any. */
 export const namedFailuresOf = (check) => {
   const selftest = check?.baselineComparison?.selftest
+  const dropped = new Set((check?.targeted?.dropped ?? []).map((d) => d.test))
   return [...(check?.modules?.selftestFailures ?? []), ...(selftest?.newFailures ?? []), ...(selftest?.unjudged ?? [])]
     // A module the stored-results answer failed names no test that could be run by name.
-    .filter((f) => !f.fromAnswer).map(({ command, test, module, modules, treeWide }) => ({ command, test, ...(modules ? { modules } : module ? { module } : {}), ...(treeWide ? { treeWide } : {}) }))
+    .filter((f) => !f.fromAnswer && !dropped.has(f.test)).map(({ command, test, module, modules, treeWide }) => ({ command, test, ...(modules ? { modules } : module ? { module } : {}), ...(treeWide ? { treeWide } : {}) }))
 }
 
 /**
@@ -76,12 +78,20 @@ export function selectTargeted ({ target, run, revision }) {
   // a failed smoke) supersedes what failed, and a revision that only asked for a diagnostic drive has none.
   const drive = (run.checkHistory ?? []).filter((h) => h.revision !== revision && h.result !== 'not-run').at(-1)
   if (drive?.gating === 'failed' && !drive.inconclusive) {
-    const tests = (drive.namedFailures ?? []).map((f) => f.test)
+    // A name no thread reported is no failure seen in that drive: when only findings gave it, it stays while one of them is open.
+    const onlyFromFindings = (test) => drive.targeted?.undecided?.some((u) => u.test === test) && drive.targeted.sources.every((s) => s.from === 'finding' || !s.tests.includes(test))
+    const tests = (drive.namedFailures ?? []).map((f) => f.test).filter((test) => !onlyFromFindings(test))
     const scenarios = target.modules?.targeted?.browser ? drive.failedScenarios ?? [] : []
     if (tests.length || scenarios.length) sources.push({ from: 'drive', revision: drive.revision, ...(drive.tier ? { tier: drive.tier } : {}), dir: drive.dir ?? null, tests, ...(scenarios.length ? { scenarios } : {}) })
   }
+  // A finding may go on naming a test an earlier drive of this run showed not to exist (unregisteredTests).
+  const unregistered = new Map((run.checkHistory ?? []).flatMap((h) => (h.targeted?.dropped ?? []).map((d) => [d.test, { ...d, revision: h.revision }])))
+  const leftOut = new Map()
   for (const f of run.outstandingFindings ?? []) {
-    if (f.blocking === true && f.failingTests?.length) sources.push({ from: 'finding', id: f.id, tests: f.failingTests })
+    if (f.blocking !== true || !f.failingTests?.length) continue
+    const tests = f.failingTests.filter((test) => !unregistered.has(test))
+    for (const test of f.failingTests) if (unregistered.has(test)) leftOut.set(test, unregistered.get(test))
+    if (tests.length) sources.push({ from: 'finding', id: f.id, tests })
   }
   // Fill spare capacity with recent failures in the affected modules only.
   // Never displace a required test or resurrect a superseded full drive.
@@ -105,11 +115,11 @@ export function selectTargeted ({ target, run, revision }) {
   }
   const names = [...new Set(sources.flatMap((s) => s.tests))].sort()
   const scenarios = [...new Set(sources.flatMap((s) => s.scenarios ?? []))].sort()
-  if (!names.length && !scenarios.length) return { declined: { reason: 'no-named-tests' } }
+  if (!names.length && !scenarios.length) return { declined: leftOut.size ? { reason: 'unregistered-names', names: [...leftOut.keys()].slice(0, 10) } : { reason: 'no-named-tests' } }
   const unusable = [...names.filter((name) => !usableTestName(name)), ...scenarios.filter((name) => !usableScenario(name))]
   if (unusable.length) return { declined: { reason: 'unusable-name', names: unusable.slice(0, 10).map((name) => String(name).slice(0, MAX_NAME_LENGTH)) } }
   if (names.length + scenarios.length > (declared.maxTests ?? DEFAULT_MAX_TESTS)) return { declined: { reason: 'too-many', names: [...names, ...scenarios].slice(0, 10) } }
-  return { tests: names, ...(scenarios.length ? { scenarios } : {}), sources }
+  return { tests: names, ...(scenarios.length ? { scenarios } : {}), sources, ...(leftOut.size ? { leftOut: [...leftOut.values()] } : {}) }
 }
 
 /** The signature an earlier modules drive recorded for each of its failed tests that scan the whole tree. */
@@ -133,7 +143,7 @@ function knownTreeWide (drive) {
 export function awaitsModulesDrive ({ check, pattern, history = [] }) {
   const failures = check.modules?.selftestFailures ?? []
   if (check.tier !== 'targeted' || check.result !== 'failed' || !pattern?.signatures || !failures.length) return false
-  if (check.targeted?.missing?.length || check.targeted?.missingScenarios?.length) return false
+  if (check.targeted?.missing?.length || check.targeted?.missingScenarios?.length || check.targeted?.undecided?.length) return false
   // The latest one, usable or not: evidence of a drive before one that could not run may be out of date.
   const earlier = history.findLast((h) => h.tier === 'modules' && h.result !== 'not-run')
   if (!['passed', 'failed'].includes(earlier?.result)) return false
@@ -166,6 +176,39 @@ export async function unprovenOwed ({ runDir, target, check, history = [], revis
     const places = left.filter((e) => e.test === test).map(place)
     return !places.length || !rows.length || !rows.every(ran) || !places.every((p) => rows.some((e) => place(e) === p))
   })
+}
+
+/**
+ * The selection's names the tester failed only because no running thread reported them. `dropped`: no such test is
+ * registered, which a drive shows only when every thread answered, since a thread that crashed, timed out, was busy or
+ * never started leaves the same words on its tests (beside a suite-level entry). Anything that speaks against it leaves
+ * the name `undecided`, with the reason, and its failure stands. `alone`: nothing else of the drive failed.
+ */
+export async function unregisteredTests ({ runDir, target, check, tests, command = null, history = [] }) {
+  const ids = [...(target.commands ?? []), ...(target.finallyCommands ?? [])].filter((c) => isSelftestReport(c.report)).map((c) => c.id)
+  const read = async (of, from) => (await Promise.all(from.map(async (id) => selftestEntries(await printedReport(runDir, of, id))))).flat()
+  const rows = await read(check, ids)
+  const rowsOf = (test) => rows.filter((e) => e.test === test)
+  const unreported = tests.filter((test) => rowsOf(test).length && rowsOf(test).every((e) => e.unreported))
+  if (!unreported.length) return { dropped: [], undecided: [], alone: false }
+  const suites = [...new Set(rows.filter((e) => e.suite && e.state === 'FAIL').map((e) => e.test))]
+  // The commands that run the names or print their report; any other failure leaves the instance in doubt.
+  const own = new Set([...ids, command])
+  const broken = (check.commands ?? []).filter((c) => c.required !== false && !c.passed && !(own.has(c.id) && exitedOnItsOwn(c))).map((c) => c.id)
+  // The history keeps a drive's directory and its number of test commands, not their records (unprovenOwed).
+  const seen = new Set()
+  for (const h of history.filter((h) => h.dir)) {
+    const all = [...new Set([...ids, ...Array.from({ length: target.modules ? h.modules?.tests ?? 0 : 0 }, (_, i) => `${target.modules.test.id}-${i + 1}`)])]
+    for (const e of await read({ dir: h.dir, commands: all.map((id) => ({ id, passed: true })) }, all)) if (!e.unreported) seen.add(e.test)
+  }
+  const doubt = (test) => suites.length ? `a suite or thread did not run whole (${suites.join(', ')})`
+    : broken.length ? `the drive did not complete (${broken.join(', ')} failed)`
+      : seen.has(test) ? 'an earlier drive of this run reported it'
+        : rowsOf(test).some((e) => e.module) ? 'the tester states a module for it' : null
+  const dropped = unreported.filter((test) => !doubt(test)).map((test) => ({ test, reason: 'not registered: no running thread reported this test, and the report shows no thread that failed to answer' }))
+  const names = new Set(dropped.map((d) => d.test))
+  return { dropped, undecided: unreported.filter(doubt).map((test) => ({ test, reason: doubt(test) })),
+    alone: !broken.length && rows.every((e) => e.state !== 'FAIL' || names.has(e.test)) }
 }
 
 /** Inspect the selected commands' evidence, including browser-only module repairs. */

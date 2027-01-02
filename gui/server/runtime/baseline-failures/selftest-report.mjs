@@ -63,6 +63,12 @@ function jsonEnd (text) {
 /** A tester entry for a whole suite or thread, not one test: the last name segment is parenthesised. */
 export const isSuiteLevel = (test) => /(^|\/)\([a-z-]+\)$/.test(test)
 
+/**
+ * The tester's own failure for a requested name that none of its running threads answered: the test did not run.
+ * An entry that states its thread was reported by one, so it is that test's failure whatever its text says.
+ */
+const isUnreported = (o) => !o.skipped && (o.thread ?? '') === '' && [o.error?.message ?? o.error, o.stack].some((text) => typeof text === 'string' && /^(?:Error: )?no running thread reported this test\b/i.test(text.trim()))
+
 /** A test that did not run because a stored result of the same content was taken: the tester marks such a skip with `reused`. */
 const isReused = (o) => Boolean(o.reused) && typeof o.reused === 'object' && !o.error && !o.stack
 
@@ -98,7 +104,7 @@ export function selftestEntries (report, { threads = false } = {}) {
     if (typeof o.test === 'string') {
       out.push({ test: o.test, ...(threads ? { thread: o.thread, conflicting: Boolean((o.skipped || o.reused) && (o.error || o.stack)) || Boolean(o.reused && o.selfSkipped) } : {}), module: typeof o.module === 'string' ? o.module : null, suite: isSuiteLevel(o.test),
         state: isReused(o) ? 'REUSED' : o.skipped ? 'SKIP' : (o.error || o.stack) ? 'FAIL' : 'PASS',
-        ...(o.treeWide === true ? { treeWide: true } : {}),
+        ...(o.treeWide === true ? { treeWide: true } : {}), ...(isUnreported(o) ? { unreported: true } : {}),
         // Both together: the test's own word that it skipped itself. A reason alone is also given to a test the runner did not start.
         ...(o.skipped && o.selfSkipped === true && (typeof o.reason === 'string' && o.reason.trim()) ? { selfSkipped: true } : {}) })
     }

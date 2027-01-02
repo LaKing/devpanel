@@ -84,11 +84,13 @@ export function failedModuleTests (check) {
   const byId = new Map((check.commands ?? []).map((c) => [c.id, c]))
   // The module a tester states beside a failed test, else the test name's first segment.
   const namedPrefixes = new Set((check.modules.selftestFailures ?? []).flatMap((f) => [f.module, String(f.test).split('/')[0]]).filter(Boolean))
-  const coverage = (t) => t.names ? { names: t.names } : t.filters ? { filters: t.filters } : t.module ? { module: t.module } : { core: t.core }
+  // A name dropped as no registered test (targeted-tier.mjs) did not fail; `targeted.dropped` lists it.
+  const dropped = new Set((check.targeted?.dropped ?? []).map((d) => d.test))
+  const coverage = (t) => t.names ? { names: t.names.filter((n) => !dropped.has(n)) } : t.filters ? { filters: t.filters } : t.module ? { module: t.module } : { core: t.core }
   const failed = []
   for (const t of tests) {
     const c = byId.get(t.id)
-    if (!c || c.passed) continue
+    if (!c || c.passed || t.names?.every((n) => dropped.has(n))) continue
     const how = { slot: t.slot, command: t.id, exitCode: c.exitCode ?? null, ...(c.timedOut ? { timedOut: true } : {}), ...(c.signal ? { signal: c.signal } : {}) }
     if (!t.filters) { failed.push({ ...coverage(t), ...how }); continue }
     const hit = (t.modules ?? []).filter((m) => namedPrefixes.has(m) || namedPrefixes.has(m.slice(m.lastIndexOf('/') + 1)))
@@ -157,6 +159,8 @@ export const requirementMet = (requirement, gating, check) =>
 export function gateReason (check, run) {
   if (gatingResult(check, run) === 'passed') return null
   if (!['passed', 'failed'].includes(check?.result)) return `the check did not complete (${check?.result ?? 'no result'})${check?.error ? `: ${check.error}` : ''}`
+  // Names no thread reported, where the drive does not show whether such a test exists (targeted-tier.mjs).
+  const undecided = (check.targeted?.undecided ?? []).map((u) => `${u.test} was reported by no thread, and it is not known whether it is registered: ${u.reason}`)
   const named = (list) => `${list.slice(0, 5).map((f) => `${f.command ?? '?'}: ${f.test}${f.message ? ` (${f.message})` : ''}`).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`
   if (check.tier === 'modules' || (check.tier === 'targeted' && check.modules)) {
     const parts = []
@@ -171,6 +175,7 @@ export function gateReason (check, run) {
     else if (check.modules?.reportUnreadable?.length) parts.push(`selftest report unreadable: ${check.modules.reportUnreadable.map((r) => `${r.command} (${r.error})`).join(', ')}`)
     const interrupted = interruptedModuleProof(check)
     if (interrupted) parts.push(interrupted)
+    parts.push(...undecided)
     return parts.join('; ') + ' (no base proof of an identical failure)'
   }
   const parts = []
@@ -186,6 +191,7 @@ export function gateReason (check, run) {
   const selftest = check.baselineComparison?.selftest
   if (selftest?.verdict === 'new-failures') parts.push(`selftest verdict new-failures: ${named(selftest.newFailures)}`)
   else if (selftest?.verdict === 'not-made') parts.push(`selftest verdict not-made: ${selftest.reason}`)
+  parts.push(...undecided)
   return parts.join('; ')
 }
 
